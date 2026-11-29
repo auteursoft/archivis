@@ -934,7 +934,9 @@ It takes the index lock, so it doesn't run alongside an index: if one is
 running, it says so and stops. While it runs, the nightly index can't start
 either and waits for the next night, so give a long backfill `--for` to end
 before 2:30, or let that night's index be skipped. A photo's file that is missing (an unmounted drive) is skipped
-and tried again next time. Each photo's technical and overall scores update
+and tried again next time, and one whose read stalls (a hung network
+drive) is left behind within a minute of the time limit, so the backfill
+never holds up the night's index. Each photo's technical and overall scores update
 as it is scored; bursts, stacks and album covers follow on the next regroup.
 
 ### Bursts and duplicates

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/auteursoft/archivis/internal/imageio"
@@ -23,6 +22,7 @@ type BackfillStats struct {
 	Missing int // files not there (an offline drive, or deleted)
 	Failed  int // files that could not be read or scored
 	Stale   int // files changed on disk since they were indexed (the next index reads them again)
+	Stuck   int // files still being read when the run had to stop (tried again later)
 	Left    int // photos still unscored afterwards
 	Took    time.Duration
 	Stopped bool // the time ran out (or ctx was cancelled) before every photo was tried
@@ -45,6 +45,9 @@ func (b BackfillStats) String() string {
 	if b.Stale > 0 {
 		s += fmt.Sprintf("; %d files changed since they were indexed (the next index reads them again)", b.Stale)
 	}
+	if b.Stuck > 0 {
+		s += fmt.Sprintf("; %d files still being read when time ran out (tried again later)", b.Stuck)
+	}
 	return s + fmt.Sprintf("; %d left", b.Left)
 }
 
@@ -55,6 +58,13 @@ var backfillBatch = 50
 // tried, so a run stopped by its time limit is continued by the next one
 // rather than started over (0: start from the beginning).
 const backfillCursor = "musiq_backfill_after"
+
+// backfillGrace is how long past its deadline a backfill waits for photos
+// still being read (a stalled network drive, a hung converter) before it
+// leaves them and stops: it must not hold the index lock into the night's
+// index run. On Ctrl-C it waits cancelGrace, for the photos about to
+// finish. Variables so tests can change them.
+var backfillGrace, cancelGrace = time.Minute, 5 * time.Second
 
 // errFileChanged means a photo's file is no longer the one indexed.
 var errFileChanged = errors.New("file changed since it was indexed")
@@ -85,6 +95,31 @@ func BackfillMUSIQ(ctx context.Context, st *store.Store, m MUSIQScorer, deadline
 		return ctx.Err() != nil || (!deadline.IsZero() && time.Now().After(deadline))
 	}
 	workers = max(1, workers)
+	// stop closes when the run must end even with photos still in flight:
+	// cancelGrace after Ctrl-C (ctx), or backfillGrace after the deadline
+	stop, runDone := make(chan struct{}), make(chan struct{})
+	defer close(runDone)
+	go func() {
+		defer close(stop)
+		var limit <-chan time.Time
+		if !deadline.IsZero() {
+			t := time.NewTimer(time.Until(deadline) + backfillGrace)
+			defer t.Stop()
+			limit = t.C
+		}
+		select {
+		case <-ctx.Done():
+			t := time.NewTimer(cancelGrace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+			case <-limit:
+			case <-runDone:
+			}
+		case <-limit:
+		case <-runDone:
+		}
+	}()
 	lastReport := time.Now()
 	from, _ := strconv.ParseInt(st.GetMeta(backfillCursor), 10, 64)
 	after, wrapped := from, from <= 0
@@ -110,44 +145,78 @@ func BackfillMUSIQ(ctx context.Context, st *store.Store, m MUSIQScorer, deadline
 			continue
 		}
 		// score the batch workers at a time; photos not started when the
-		// time is up stay for the next run
+		// time is up stay for the next run. Workers report on results only,
+		// so one abandoned on a stalled read touches nothing afterwards
 		type result struct {
+			i   int
 			u   store.MUSIQUpdate
 			err error
-			ran bool
 		}
-		res := make([]result, len(batch))
+		results := make(chan result, len(batch))
 		sem := make(chan struct{}, workers)
-		var wg sync.WaitGroup
+		started, stuck := 0, false
+	launch:
 		for i, p := range batch {
-			sem <- struct{}{}
 			if done() {
+				break
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-stop: // every worker busy, and the run must end
+				stuck = true
+				break launch
+			}
+			if done() { // the time ran out while waiting for a worker
 				<-sem
 				break
 			}
 			after = p.ID
-			wg.Add(1)
+			started++
 			go func() {
-				defer func() { <-sem; wg.Done() }()
+				defer func() { <-sem }()
 				u, err := scoreFile(p, m)
-				res[i] = result{u, err, true}
+				results <- result{i, u, err}
 			}()
 		}
-		wg.Wait()
 		var ups []store.MUSIQUpdate
-		for i, r := range res {
+		take := func(r result) {
 			switch {
-			case !r.ran:
 			case errors.Is(r.err, fs.ErrNotExist):
 				b.Missing++
 			case errors.Is(r.err, errFileChanged):
 				b.Stale++
 			case r.err != nil:
 				b.Failed++
-				fmt.Fprintf(w, "warning: MUSIQ: %s: %v\n", batch[i].Path, r.err)
+				fmt.Fprintf(w, "warning: MUSIQ: %s: %v\n", batch[r.i].Path, r.err)
 			default:
 				ups = append(ups, r.u)
 			}
+		}
+		got := 0
+	collect:
+		for got < started {
+			select {
+			case r := <-results:
+				take(r)
+				got++
+			case <-stop:
+				for got < started { // keep what has finished
+					select {
+					case r := <-results:
+						take(r)
+						got++
+					default:
+						break collect
+					}
+				}
+			}
+		}
+		if got < started {
+			// still reading when the run had to end: left unscored, and the
+			// cursor is past them, so a later pass tries them again
+			b.Stuck += started - got
+			fmt.Fprintf(w, "warning: MUSIQ: stopping with %d files still being read (a stalled drive?); they are tried again later\n", started-got)
+			stuck = true
 		}
 		n, err := st.SetMUSIQ(ups, Overall)
 		if err != nil {
@@ -159,8 +228,11 @@ func BackfillMUSIQ(ctx context.Context, st *store.Store, m MUSIQScorer, deadline
 			lastReport = time.Now()
 			fmt.Fprintf(w, "MUSIQ: %d photos scored so far\n", b.Scored)
 		}
+		if stuck {
+			break
+		}
 	}
-	b.Stopped = done()
+	b.Stopped = done() || b.Stuck > 0
 	if err := st.SetMeta(backfillCursor, strconv.FormatInt(after, 10)); err != nil {
 		return b, err
 	}

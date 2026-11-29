@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -382,5 +383,89 @@ func TestAnalyzeKeepsPhotoWhenMUSIQFails(t *testing.T) {
 	want := round1(quality.Technical(quality.Rate(d.Img), a.Metrics, d.Blockiness))
 	if a.MUSIQErr == nil || ph.MUSIQ.Valid || ph.Technical != want {
 		t.Fatalf("MUSIQErr %v, musiq %v, technical %v (want %v from the measurements)", a.MUSIQErr, ph.MUSIQ, ph.Technical, want)
+	}
+}
+
+// blockingMUSIQ stalls on images of one size until released (a hung drive
+// or converter), and scores the rest.
+type blockingMUSIQ struct {
+	stallW, stallH int
+	release        chan struct{}
+	stalled        chan struct{} // closed once a call has stalled
+	once           sync.Once
+}
+
+func (b *blockingMUSIQ) Score(img *imageio.RGB) (float64, error) {
+	if img.W == b.stallW && img.H == b.stallH {
+		b.once.Do(func() { close(b.stalled) })
+		<-b.release
+	}
+	return 70, nil
+}
+
+// A file whose read stalls cannot keep a backfill past its time (holding the
+// index lock into the night's index): what finished is saved, the stalled
+// photo is left for a later pass, and the run stops; on Ctrl-C too.
+func TestBackfillMUSIQStopsOnTimeDespiteAStalledRead(t *testing.T) {
+	oldGrace, oldCancel := backfillGrace, cancelGrace
+	backfillGrace, cancelGrace = 100*time.Millisecond, 100*time.Millisecond
+	defer func() { backfillGrace, cancelGrace = oldGrace, oldCancel }()
+	for _, how := range []string{"deadline", "ctrl-c"} {
+		t.Run(how, func(t *testing.T) {
+			st, ps := backfillFixture(t, 4)    // the last file is missing
+			writeJPEG(t, ps[1].Path, 700, 500) // photo 1 stalls (its 512x366 rating image)
+			fi, err := os.Stat(ps[1].Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.DB.Exec(`UPDATE photos SET size = ?, mtime = ? WHERE id = ?`, fi.Size(), fi.ModTime().Unix(), ps[1].ID); err != nil {
+				t.Fatal(err)
+			}
+			m := &blockingMUSIQ{stallW: 512, stallH: 366, release: make(chan struct{}), stalled: make(chan struct{})}
+			defer close(m.release) // let the abandoned read end
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var deadline time.Time
+			if how == "deadline" {
+				deadline = time.Now().Add(300 * time.Millisecond)
+			} else {
+				go func() { <-m.stalled; cancel() }()
+			}
+			type out struct {
+				b   BackfillStats
+				err error
+			}
+			ch := make(chan out, 1)
+			start := time.Now()
+			go func() {
+				b, err := BackfillMUSIQ(ctx, st, m, deadline, 1, nil)
+				ch <- out{b, err}
+			}()
+			var o out
+			select {
+			case o = <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the backfill is still waiting on the stalled read")
+			}
+			if o.err != nil || o.b.Stuck != 1 || !o.b.Stopped || o.b.Scored != 1 {
+				t.Fatalf("%+v %v", o.b, o.err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("stopped only after %s", took)
+			}
+			got, _ := st.Photos([]int64{ps[0].ID, ps[1].ID})
+			if !got[0].MUSIQ.Valid || got[1].MUSIQ.Valid {
+				t.Fatalf("want photo 0 saved and the stalled photo 1 unscored: %v %v", got[0].MUSIQ, got[1].MUSIQ)
+			}
+			// the next run carries on past the stalled photo
+			m2 := &stubMUSIQ{score: 60}
+			b, err := BackfillMUSIQ(context.Background(), st, m2, time.Now().Add(-time.Second), 1, nil)
+			if err != nil || b.Scored != 0 {
+				t.Fatalf("out of time at once: %+v %v", b, err)
+			}
+			if st.GetMeta(backfillCursor) != fmt.Sprint(ps[1].ID) {
+				t.Fatalf("cursor %q, want past the stalled photo %d", st.GetMeta(backfillCursor), ps[1].ID)
+			}
+		})
 	}
 }
