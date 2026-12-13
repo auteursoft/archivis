@@ -2,10 +2,15 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrNotDecided means the deciders no longer agree on the flag a move was
+// made for (one changed or cleared theirs meanwhile): the move is undone.
+var ErrNotDecided = errors.New("the photo is no longer flagged that way")
 
 // Flags: what an account wants done with a photo: keep it, move it to slow
 // storage, or delete it. Each account has its own, as with stars (user_id 0
@@ -339,6 +344,94 @@ func (s *Store) Decided(flag int) ([]DecidedPhoto, error) {
 	return out, nil
 }
 
+// decidedIn reports whether, as tx sees it now, every decider who flagged
+// the photo gave it flag (and at least one did).
+func decidedIn(tx *sql.Tx, deciders []int64, id int64, flag int) (bool, error) {
+	if len(deciders) == 0 {
+		return false, nil
+	}
+	var lo, hi sql.NullInt64
+	err := tx.QueryRow(`SELECT MIN(flag), MAX(flag) FROM flags WHERE photo_id = ? AND user_id IN (`+placeholders(len(deciders))+`)`,
+		append([]any{id}, int64sToAny(deciders)...)...).Scan(&lo, &hi)
+	if err != nil {
+		return false, err
+	}
+	return lo.Valid && lo.Int64 == int64(flag) && hi.Int64 == int64(flag), nil
+}
+
+// StillDecided reports whether the photo is decided as flag right now.
+func (s *Store) StillDecided(id int64, flag int) (bool, error) {
+	ds, err := s.Deciders()
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	return decidedIn(tx, ds, id, flag)
+}
+
+// AcceptSuggestions gives user's flag to each of the photos ids that, as
+// one transaction sees them, still waits to be decided (no decider has
+// flagged it) and whose other flags all agree: the flag they suggest. It
+// returns how many it flagged. A photo a decider flagged or cleared
+// meanwhile, or whose suggestions differ, is left as it is.
+func (s *Store) AcceptSuggestions(user int64, ids []int64) (int, error) {
+	ds, err := s.Deciders()
+	if err != nil {
+		return 0, err
+	}
+	decider := map[int64]bool{}
+	for _, d := range ds {
+		decider[d] = true
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	now := time.Now().Unix()
+	for _, id := range ids {
+		rows, err := tx.Query(`SELECT user_id, flag FROM flags WHERE photo_id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		suggested, ok := FlagNone, true
+		for rows.Next() {
+			var u int64
+			var f int
+			if err := rows.Scan(&u, &f); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			switch {
+			case decider[u]:
+				ok = false // decided, or in dispute: not a suggestion to accept
+			case suggested != FlagNone && f != suggested:
+				ok = false // the suggestions differ
+			default:
+				suggested = f
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if !ok || suggested == FlagNone {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO flags (user_id, photo_id, flag, at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (user_id, photo_id) DO UPDATE SET flag = excluded.flag, at = excluded.at`, user, id, suggested, now); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, tx.Commit()
+}
+
 // FlagMove is a file moved on a decision.
 type FlagMove struct {
 	At       int64
@@ -349,13 +442,24 @@ type FlagMove struct {
 
 // MovedToSlow records that the photo's file now is at newPath, in slow
 // storage: its path changes, the flags on it are cleared (they are done)
-// and the move is logged. Only if the photo is still at from.
+// and the move is logged. Only if the photo is still at from and still
+// decided for slow storage: ErrNotDecided if a decider changed their flag
+// while the file was being moved (the caller puts the file back).
 func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided string) error {
+	ds, err := s.Deciders()
+	if err != nil {
+		return err
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if ok, err := decidedIn(tx, ds, id, FlagSlow); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotDecided
+	}
 	r, err := tx.Exec(`UPDATE photos SET path = ?, mtime = ? WHERE id = ? AND path = ?`, newPath, mtime, id, from)
 	if err != nil {
 		return err
@@ -375,14 +479,25 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 // MovedToDelete records that the photo's file was moved to the delete
 // location, at to: the photo leaves the catalogue as a pruned one does
 // (what a person gave it passes to an identical photo still there, if
-// any; res counts that), and the move is logged.
+// any; res counts that), and the move is logged. Only if the photo is still
+// at from and still decided for deletion (else ErrNotDecided, as for
+// MovedToSlow).
 func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, error) {
 	var res PruneResult
+	ds, err := s.Deciders()
+	if err != nil {
+		return res, err
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return res, err
 	}
 	defer tx.Rollback()
+	if ok, err := decidedIn(tx, ds, id, FlagDelete); err != nil {
+		return res, err
+	} else if !ok {
+		return res, ErrNotDecided
+	}
 	var cur string
 	switch err := tx.QueryRow(`SELECT path FROM photos WHERE id = ?`, id).Scan(&cur); {
 	case err != nil:
@@ -433,31 +548,62 @@ func (s *Store) FlagMoves(limit, offset int) ([]FlagMove, int, error) {
 }
 
 // The locations files are moved to, set by the operator (archivis flags
-// set-cold / set-delete): absolute folders, "" when not set.
-const (
-	metaColdDir   = "flags_cold_dir"
-	metaDeleteDir = "flags_delete_dir"
-)
+// set-cold / set-delete).
 
-// FlagDir is the location for a flag (FlagSlow: slow storage; FlagDelete:
-// the delete location), or "".
-func (s *Store) FlagDir(flag int) string {
-	switch flag {
-	case FlagSlow:
-		return s.GetMeta(metaColdDir)
-	case FlagDelete:
-		return s.GetMeta(metaDeleteDir)
-	}
-	return ""
+// FlagLocation is where a flag's files are moved to.
+type FlagLocation struct {
+	Dir string // an absolute folder, symlinks resolved; "" when not set
+	// Token is the random text the location's marker file must hold: a
+	// folder with a marker from elsewhere, or with none (a drive not
+	// mounted), is not the location that was set.
+	Token string
+	// SystemDisk: the operator said the folder is on the disk the system
+	// (or the catalogue, or the home folder) is on. Otherwise finding it
+	// there means its drive is not mounted.
+	SystemDisk bool
 }
 
-// SetFlagDir sets a flag's location ("" unsets it).
-func (s *Store) SetFlagDir(flag int, dir string) error {
-	switch flag {
-	case FlagSlow:
-		return s.SetMeta(metaColdDir, dir)
-	case FlagDelete:
-		return s.SetMeta(metaDeleteDir, dir)
+var flagDirKeys = map[int]string{FlagSlow: "flags_cold", FlagDelete: "flags_delete"}
+
+// FlagLocation is the location for a flag (FlagSlow: slow storage;
+// FlagDelete: the delete location).
+func (s *Store) FlagLocation(flag int) FlagLocation {
+	k, ok := flagDirKeys[flag]
+	if !ok {
+		return FlagLocation{}
 	}
-	return fmt.Errorf("flag %d has no location", flag)
+	return FlagLocation{Dir: s.GetMeta(k + "_dir"), Token: s.GetMeta(k + "_token"), SystemDisk: s.GetMeta(k+"_system") == "1"}
+}
+
+// FlagDir is the folder of a flag's location, or "".
+func (s *Store) FlagDir(flag int) string { return s.FlagLocation(flag).Dir }
+
+// SetFlagLocation sets a flag's location (the zero value unsets it).
+func (s *Store) SetFlagLocation(flag int, l FlagLocation) error {
+	k, ok := flagDirKeys[flag]
+	if !ok {
+		return fmt.Errorf("flag %d has no location", flag)
+	}
+	system := ""
+	if l.SystemDisk {
+		system = "1"
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, v := range map[string]string{k + "_dir": l.Dir, k + "_token": l.Token, k + "_system": system} {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, key, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// File is the path of the catalogue's database file ("" if unknown).
+func (s *Store) File() string {
+	var file string
+	s.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file)
+	return file
 }

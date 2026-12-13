@@ -238,6 +238,21 @@ func TestFlagMoves(t *testing.T) {
 	if err := st.MovedToSlow(cold, "/elsewhere.jpg", "/cold/a/cold.jpg", 9, "amy"); err == nil {
 		t.Fatal("moved a photo that is not at the path given")
 	}
+	// a flag changed while the file was being moved: nothing is recorded
+	st.SetFlag(0, cold, FlagKeep)
+	if err := st.MovedToSlow(cold, "/a/cold.jpg", "/cold/a/cold.jpg", 9, "amy"); !errors.Is(err, ErrNotDecided) {
+		t.Fatalf("a photo no longer flagged for slow storage was recorded as moved: %v", err)
+	}
+	if got, _ := st.Photos([]int64{cold}); len(got) != 1 || got[0].Path != "/a/cold.jpg" {
+		t.Fatalf("the catalogue changed all the same: %+v", got)
+	}
+	if ok, err := st.StillDecided(cold, FlagSlow); ok || err != nil {
+		t.Fatalf("still decided: %v %v", ok, err)
+	}
+	st.SetFlag(0, cold, FlagSlow)
+	if ok, err := st.StillDecided(cold, FlagSlow); !ok || err != nil {
+		t.Fatalf("decided again: %v %v", ok, err)
+	}
 	if err := st.MovedToSlow(cold, "/a/cold.jpg", "/cold/a/cold.jpg", 9, "amy"); err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +269,17 @@ func TestFlagMoves(t *testing.T) {
 	if _, err := st.MovedToDelete(del, "/wrong.jpg", "/trash/a/del.jpg", ""); err == nil {
 		t.Fatal("removed a photo that is not at the path given")
 	}
+	st.SetFlag(0, del, FlagNone)
+	if _, err := st.MovedToDelete(del, "/a/del.jpg", "/trash/a/del.jpg", ""); !errors.Is(err, ErrNotDecided) {
+		t.Fatalf("a photo no longer flagged for deletion was removed: %v", err)
+	}
+	if got, _ := st.Photos([]int64{del}); len(got) != 1 {
+		t.Fatal("the photo left the catalogue all the same")
+	}
+	if total := func() int { _, n, _ := st.FlagMoves(10, 0); return n }(); total != 1 {
+		t.Fatalf("%d moves logged, want 1", total)
+	}
+	st.SetFlag(0, del, FlagDelete)
 	res, err := st.MovedToDelete(del, "/a/del.jpg", "/trash/a/del.jpg", "")
 	if err != nil || res.StarsMoved != 1 {
 		t.Fatalf("%+v %v", res, err)
@@ -276,6 +302,42 @@ func TestFlagMoves(t *testing.T) {
 	}
 }
 
+// Accepting takes the flag the others suggest, for photos that still wait:
+// not where the suggestions differ, and never over a flag an admin (the
+// accepting one included) has set meanwhile.
+func TestAcceptSuggestions(t *testing.T) {
+	st, ps := flagFixture(t, 6)
+	amy, bo := mustUser(t, st, "amy", RoleAdmin), mustUser(t, st, "bo", RoleAdmin)
+	vi, ed := mustUser(t, st, "vi", RoleViewer), mustUser(t, st, "ed", RoleEditor)
+	id := func(i int) int64 { return ps[i].ID }
+	st.SetFlag(vi, id(0), FlagDelete) // agreed: accepted
+	st.SetFlag(ed, id(0), FlagDelete)
+	st.SetFlag(vi, id(1), FlagDelete) // they differ
+	st.SetFlag(ed, id(1), FlagKeep)
+	st.SetFlag(vi, id(2), FlagDelete) // amy chose Keep after the page was shown
+	st.SetFlag(amy, id(2), FlagKeep)
+	st.SetFlag(vi, id(3), FlagSlow) // the other admin decided meanwhile
+	st.SetFlag(bo, id(3), FlagDelete)
+	st.SetFlag(vi, id(4), FlagSlow) // accepted
+	// id(5): nobody flagged it
+	n, err := st.AcceptSuggestions(amy, []int64{id(0), id(1), id(2), id(3), id(4), id(5), 9999})
+	if err != nil || n != 2 {
+		t.Fatalf("accepted %d, %v; want 2", n, err)
+	}
+	got, _ := st.Flags(amy, []int64{id(0), id(1), id(2), id(3), id(4), id(5)})
+	want := map[int64]int{id(0): FlagDelete, id(2): FlagKeep, id(4): FlagSlow}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("amy's flags: %v, want %v", got, want)
+	}
+	if got, _ := st.Flags(bo, []int64{id(3)}); got[id(3)] != FlagDelete {
+		t.Fatalf("the other admin's flag changed: %v", got)
+	}
+	// nothing left to accept
+	if n, err := st.AcceptSuggestions(amy, []int64{id(0), id(1), id(2), id(3), id(4)}); err != nil || n != 0 {
+		t.Fatalf("second time: %d %v", n, err)
+	}
+}
+
 func TestFlagNamesAndDirs(t *testing.T) {
 	for f, n := range map[int]string{FlagKeep: "keep", FlagSlow: "slow", FlagDelete: "delete"} {
 		if FlagName(f) != n || FlagByName(n) != f {
@@ -289,16 +351,25 @@ func TestFlagNamesAndDirs(t *testing.T) {
 	if st.FlagDir(FlagSlow) != "" || st.FlagDir(FlagDelete) != "" {
 		t.Fatal("locations set on a new catalogue")
 	}
-	if err := st.SetFlagDir(FlagSlow, "/cold"); err != nil {
+	if err := st.SetFlagLocation(FlagSlow, FlagLocation{Dir: "/cold", Token: "abc"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetFlagDir(FlagDelete, "/trash"); err != nil {
+	if err := st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash", Token: "def", SystemDisk: true}); err != nil {
 		t.Fatal(err)
 	}
 	if st.FlagDir(FlagSlow) != "/cold" || st.FlagDir(FlagDelete) != "/trash" || st.FlagDir(FlagKeep) != "" {
 		t.Fatalf("locations: %q %q", st.FlagDir(FlagSlow), st.FlagDir(FlagDelete))
 	}
-	if err := st.SetFlagDir(FlagKeep, "/x"); err == nil {
+	if got := st.FlagLocation(FlagSlow); got != (FlagLocation{Dir: "/cold", Token: "abc"}) {
+		t.Fatalf("slow storage: %+v", got)
+	}
+	if got := st.FlagLocation(FlagDelete); got != (FlagLocation{Dir: "/trash", Token: "def", SystemDisk: true}) {
+		t.Fatalf("delete location: %+v", got)
+	}
+	if err := st.SetFlagLocation(FlagDelete, FlagLocation{}); err != nil || st.FlagLocation(FlagDelete) != (FlagLocation{}) {
+		t.Fatalf("unset: %v %+v", err, st.FlagLocation(FlagDelete))
+	}
+	if err := st.SetFlagLocation(FlagKeep, FlagLocation{Dir: "/x"}); err == nil {
 		t.Fatal("Keep was given a location")
 	}
 }

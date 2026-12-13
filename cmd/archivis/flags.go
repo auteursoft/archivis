@@ -20,18 +20,23 @@ review the others' flags on the web interface's Flags page.
   flags set-cold FOLDER     where "slow storage" photos are moved to
   flags set-delete FOLDER   where "delete" photos are moved to (nothing is
                             erased: empty that folder yourself)
+                            Both refuse a folder on the system's own disk
+                            (what a drive that isn't mounted leaves behind)
+                            unless you add --on-system-disk
   flags apply               move the decided files now (index --apply-flags
                             does this after a nightly index)
 A location is a folder apart from the indexed folders; setting it leaves a
 ` + indexer.StorageMarker + ` file there, without which nothing is moved to it (a drive
 that isn't mounted). Files keep their folders under it: /Volumes/Archive1/
-2024/trip/a.NEF goes to FOLDER/Archive1/2024/trip/a.NEF. Slow-storage photos
+2024/trip/a.NEF goes to FOLDER/Archive1/2024/trip/a.NEF, and nothing
+already there is ever replaced. Slow-storage photos
 stay in the catalogue at their new path; deleted ones leave it.`
 
 func runFlags(g *globals, args []string) error {
 	fs := newFlagSet("flags", flagsHelp)
 	dry := fs.Bool("dry-run", false, "with apply: list what would move, and move nothing")
 	only := fs.String("only", "", "with apply: cold or delete alone")
+	system := fs.Bool("on-system-disk", false, "with set-cold or set-delete: the folder belongs on the disk the system, your home folder or the catalogue is on")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
@@ -67,7 +72,7 @@ func runFlags(g *globals, args []string) error {
 		if pos[0] == "set-delete" {
 			flag, what = store.FlagDelete, "the delete location"
 		}
-		dir, err := indexer.SetFlagDir(st, flag, pos[1])
+		dir, err := indexer.SetFlagDir(st, flag, pos[1], *system)
 		if err != nil {
 			return err
 		}
@@ -81,7 +86,7 @@ func runFlags(g *globals, args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: flags [status] | set-cold FOLDER | set-delete FOLDER | apply [--dry-run] [--only cold|delete]")
+	return fmt.Errorf("usage: flags [status] | set-cold [--on-system-disk] FOLDER | set-delete [--on-system-disk] FOLDER | apply [--dry-run] [--only cold|delete]")
 }
 
 func flagsStatus(st *store.Store, w io.Writer) error {
@@ -96,7 +101,7 @@ func flagsStatus(st *store.Store, w io.Writer) error {
 		name, set string
 	}{{store.FlagSlow, "slow storage", "set-cold"}, {store.FlagDelete, "delete location", "set-delete"}} {
 		dir := st.FlagDir(x.flag)
-		switch err := indexer.CheckFlagDir(dir); {
+		switch err := indexer.FlagDirProblem(st, st.FlagLocation(x.flag)); {
 		case dir == "":
 			fmt.Fprintf(w, "%s: not set (archivis flags %s FOLDER)\n", x.name, x.set)
 		case err != nil:

@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -58,7 +59,10 @@ func withStore(t *testing.T, g *globals, fn func(st *store.Store)) {
 // and flags apply moves what was decided; a dry run moves nothing.
 func TestFlagsCommand(t *testing.T) {
 	g, root, ids := flagsCatalogue(t)
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir()) // as a location is saved: links followed
+	if err != nil {
+		t.Fatal(err)
+	}
 	cold, trash := filepath.Join(base, "cold"), filepath.Join(base, "trash")
 	os.MkdirAll(cold, 0o755)
 	os.MkdirAll(trash, 0o755)
@@ -70,7 +74,17 @@ func TestFlagsCommand(t *testing.T) {
 	if err := runFlags(g, []string{"set-cold", filepath.Join(base, "missing")}); err == nil {
 		t.Fatal("a missing folder was accepted")
 	}
-	if err := runFlags(g, []string{"set-cold", cold}); err != nil {
+	// the test's folders are on the disk the catalogue is on: where disks
+	// can be told apart, that takes saying so
+	if runtime.GOOS != "windows" {
+		if err := runFlags(g, []string{"set-cold", cold}); err == nil || !strings.Contains(err.Error(), "--on-system-disk") {
+			t.Fatalf("a folder on the system's disk: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(cold, indexer.StorageMarker)); err == nil {
+			t.Fatal("the refused folder was given a marker")
+		}
+	}
+	if err := runFlags(g, []string{"set-cold", "--on-system-disk", cold}); err != nil {
 		t.Fatal(err)
 	}
 	withStore(t, g, func(st *store.Store) {
@@ -96,7 +110,7 @@ func TestFlagsCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "b.jpg")); err != nil {
 		t.Fatal("b.jpg moved with no delete location set")
 	}
-	if err := runFlags(g, []string{"set-delete", trash}); err != nil {
+	if err := runFlags(g, []string{"set-delete", trash, "--on-system-disk"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runFlags(g, []string{"apply", "--dry-run"}); err != nil {
@@ -142,7 +156,7 @@ func TestApplyFlagsReport(t *testing.T) {
 		if got := log.String(); !strings.Contains(got, "error: flags: 1 photos wait for slow storage, but no location is set (archivis flags set-cold FOLDER)") {
 			t.Fatalf("log: %q", got)
 		}
-		if _, err := indexer.SetFlagDir(st, store.FlagSlow, cold); err != nil {
+		if _, err := indexer.SetFlagDir(st, store.FlagSlow, cold, true); err != nil {
 			t.Fatal(err)
 		}
 		st.SetFlag(0, ids["b.jpg"], store.FlagSlow)

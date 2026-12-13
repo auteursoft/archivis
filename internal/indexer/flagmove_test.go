@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,7 +27,7 @@ type flagMoveFixture struct {
 
 func newFlagMoveFixture(t *testing.T, files map[string]string) *flagMoveFixture {
 	t.Helper()
-	base := t.TempDir()
+	base := realTempDir(t)
 	f := &flagMoveFixture{t: t, root: filepath.Join(base, "Archive1"), cold: filepath.Join(base, "cold"),
 		trash: filepath.Join(base, "trash"), ids: map[string]int64{}}
 	st, err := store.Open(filepath.Join(base, "c.db"))
@@ -71,11 +72,71 @@ func newFlagMoveFixture(t *testing.T, files map[string]string) *flagMoveFixture 
 		f.ids[rels[i]] = r.Photo.ID
 	}
 	for flag, d := range map[int]string{store.FlagSlow: f.cold, store.FlagDelete: f.trash} {
-		if _, err := SetFlagDir(st, flag, d); err != nil {
+		if _, err := SetFlagDir(st, flag, d, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return f
+}
+
+// realTempDir is a temporary folder with symbolic links followed, as a
+// location is saved (macOS's is behind one).
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// otherDisk makes moves between different folders fail as they do between
+// disks, so that files are copied: only names in one folder can be linked
+// or renamed.
+func otherDisk(t *testing.T) {
+	t.Helper()
+	oldLink, oldRename := linkFile, renameFile
+	t.Cleanup(func() { linkFile, renameFile = oldLink, oldRename })
+	linkFile = func(a, b string) error {
+		if filepath.Dir(a) != filepath.Dir(b) {
+			return &os.LinkError{Op: "link", Old: a, New: b, Err: syscall.EXDEV}
+		}
+		return oldLink(a, b)
+	}
+	renameFile = func(a, b string) error {
+		if filepath.Dir(a) != filepath.Dir(b) {
+			return &os.LinkError{Op: "rename", Old: a, New: b, Err: syscall.EXDEV}
+		}
+		return oldRename(a, b)
+	}
+}
+
+// noHardLinks makes linking fail as on a disk without hard links (exFAT).
+func noHardLinks(t *testing.T) {
+	t.Helper()
+	old := linkFile
+	t.Cleanup(func() { linkFile = old })
+	linkFile = func(a, b string) error { return &os.LinkError{Op: "link", Old: a, New: b, Err: syscall.EPERM} }
+}
+
+// order is the catalogued files flagged flag, as paths below root, in the
+// order they are moved.
+func (f *flagMoveFixture) order(flag int) []string {
+	f.t.Helper()
+	ps, err := f.st.Decided(flag)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for _, p := range ps {
+		rel, _ := filepath.Rel(f.root, p.Path)
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out
+}
+
+func (f *flagMoveFixture) src(rel string) string {
+	return filepath.Join(f.root, filepath.FromSlash(rel))
 }
 
 func (f *flagMoveFixture) flag(rel string, flag int) {
@@ -182,7 +243,7 @@ func TestApplyFlagsNeedsTheMarker(t *testing.T) {
 	if ents, _ := os.ReadDir(f.cold); len(ents) != 0 {
 		t.Fatalf("the unmarked location was written to: %v", ents)
 	}
-	if err := f.st.SetFlagDir(store.FlagSlow, ""); err != nil {
+	if err := f.st.SetFlagLocation(store.FlagSlow, store.FlagLocation{}); err != nil {
 		t.Fatal(err)
 	}
 	if a := f.apply(FlagApplyOptions{}); len(a.NotReady) != 1 || !strings.Contains(a.NotReady[0], "no location is set") || !strings.Contains(a.NotReady[0], "set-cold") {
@@ -243,9 +304,7 @@ func TestApplyFlagsSkips(t *testing.T) {
 // original removed: a copy that turns out different is discarded and the
 // original stays.
 func TestApplyFlagsBetweenDisks(t *testing.T) {
-	old := renameFile
-	defer func() { renameFile = old }()
-	renameFile = func(a, b string) error { return &os.LinkError{Op: "rename", Old: a, New: b, Err: syscall.EXDEV} }
+	otherDisk(t)
 
 	f := newFlagMoveFixture(t, map[string]string{"x/a.jpg": strings.Repeat("a", 5000)})
 	f.flag("x/a.jpg", store.FlagSlow)
@@ -276,7 +335,7 @@ func TestCopyVerifiedNeverReplaces(t *testing.T) {
 	src, dst := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	os.WriteFile(src, []byte("new"), 0o644)
 	os.WriteFile(dst, []byte("old"), 0o644)
-	if err := copyVerified(src, dst); err == nil {
+	if _, err := copyVerified(src, dst, nil); !errors.Is(err, errExists) {
 		t.Fatal("copied over an existing file")
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "old" {
@@ -285,8 +344,11 @@ func TestCopyVerifiedNeverReplaces(t *testing.T) {
 	if exists(dst + ".archivis-moving") {
 		t.Fatal("the working copy was left behind")
 	}
-	if err := moveFile(src, dst); err == nil || !exists(src) {
+	if err := moveFile(src, dst, nil); !errors.Is(err, errExists) || !exists(src) {
 		t.Fatal("moved over an existing file, or lost the original")
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "old" {
+		t.Fatalf("the existing file now holds %q", b)
 	}
 }
 
@@ -396,7 +458,7 @@ func TestFlagDest(t *testing.T) {
 // A location must exist, be apart from the indexed folders and from the
 // other location; setting it leaves the marker.
 func TestSetFlagDir(t *testing.T) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	st, err := store.Open(filepath.Join(base, "c.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -411,27 +473,409 @@ func TestSetFlagDir(t *testing.T) {
 		"missing": filepath.Join(base, "nope"), "inside an indexed folder": filepath.Join(root, "inside"),
 		"the indexed folder": root, "holding the indexed folder": base,
 	} {
-		if _, err := SetFlagDir(st, store.FlagSlow, dir); err == nil {
+		if _, err := SetFlagDir(st, store.FlagSlow, dir, true); err == nil {
 			t.Errorf("%s (%s) was accepted", name, dir)
 		}
 	}
 	if st.FlagDir(store.FlagSlow) != "" {
 		t.Fatal("a refused folder was saved")
 	}
-	got, err := SetFlagDir(st, store.FlagSlow, filepath.Join(base, "cold")+string(filepath.Separator))
-	if err != nil || got != filepath.Join(base, "cold") || st.FlagDir(store.FlagSlow) != got || CheckFlagDir(got) != nil {
-		t.Fatalf("%q %v %v", got, err, CheckFlagDir(got))
+	got, err := SetFlagDir(st, store.FlagSlow, filepath.Join(base, "cold")+string(filepath.Separator), true)
+	loc := st.FlagLocation(store.FlagSlow)
+	if err != nil || got != filepath.Join(base, "cold") || loc.Dir != got || loc.Token == "" || FlagDirProblem(st, loc) != nil {
+		t.Fatalf("%q %v %+v %v", got, err, loc, FlagDirProblem(st, loc))
 	}
-	if _, err := SetFlagDir(st, store.FlagDelete, filepath.Join(base, "cold", "trash")); err == nil {
+	if _, err := SetFlagDir(st, store.FlagDelete, filepath.Join(base, "cold", "trash"), true); err == nil {
 		t.Error("the delete location was accepted inside slow storage")
 	}
-	if _, err := SetFlagDir(st, store.FlagDelete, filepath.Join(base, "trash")); err != nil {
+	if _, err := SetFlagDir(st, store.FlagDelete, filepath.Join(base, "trash"), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckFlagDir(filepath.Join(base, "pics")); err == nil || !strings.Contains(err.Error(), StorageMarker) {
+	if err := FlagDirProblem(st, store.FlagLocation{Dir: filepath.Join(base, "pics"), Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), StorageMarker) {
 		t.Fatalf("a folder without the marker: %v", err)
 	}
-	if err := CheckFlagDir(""); err == nil {
+	if err := FlagDirProblem(st, store.FlagLocation{}); err == nil {
 		t.Fatal("no location checked out")
+	}
+	// the marker must be the one left when the location was set: one from
+	// another location (another drive at the same mount point), or one
+	// set again since, is not
+	other := st.FlagLocation(store.FlagDelete)
+	if err := FlagDirProblem(st, store.FlagLocation{Dir: other.Dir, Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), "not the one left") {
+		t.Fatalf("another location's marker: %v", err)
+	}
+	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := st.FlagLocation(store.FlagSlow); again.Token == loc.Token || FlagDirProblem(st, again) != nil || FlagDirProblem(st, loc) == nil {
+		t.Fatalf("set again: %+v %v %v", again, FlagDirProblem(st, again), FlagDirProblem(st, loc))
+	}
+}
+
+// A location is judged by where it really is: a link that leads into an
+// indexed folder is refused, one that leads elsewhere is saved as the
+// folder it leads to, and a location later swapped for a link is not used.
+func TestSetFlagDirFollowsLinks(t *testing.T) {
+	base := realTempDir(t)
+	st, err := store.Open(filepath.Join(base, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	root, real := filepath.Join(base, "pics"), filepath.Join(base, "real")
+	for _, d := range []string{filepath.Join(root, "2024"), real, filepath.Join(base, "links")} {
+		os.MkdirAll(d, 0o755)
+	}
+	st.RecordRoots([]string{root})
+	into, out, holds := filepath.Join(base, "links", "into"), filepath.Join(base, "links", "out"), filepath.Join(base, "links", "holds")
+	if err := os.Symlink(filepath.Join(root, "2024"), into); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	os.Symlink(real, out)
+	os.Symlink(base, holds)
+	if _, err := SetFlagDir(st, store.FlagSlow, into, true); err == nil || !strings.Contains(err.Error(), "inside the indexed folder") {
+		t.Fatalf("a link into an indexed folder: %v", err)
+	}
+	if exists(filepath.Join(root, "2024", StorageMarker)) {
+		t.Fatal("the indexed folder was given a marker")
+	}
+	if _, err := SetFlagDir(st, store.FlagSlow, holds, true); err == nil || !strings.Contains(err.Error(), "holds the indexed folder") {
+		t.Fatalf("a link to a folder holding an indexed one: %v", err)
+	}
+	got, err := SetFlagDir(st, store.FlagSlow, out, true)
+	if err != nil || got != real || st.FlagDir(store.FlagSlow) != real {
+		t.Fatalf("a link elsewhere: %q %v, saved %q; want %q", got, err, st.FlagDir(store.FlagSlow), real)
+	}
+	// the other location may not be the same folder by another name
+	if _, err := SetFlagDir(st, store.FlagDelete, out, true); err == nil {
+		t.Fatal("both locations were given one folder")
+	}
+	// an indexed folder that is itself a link
+	linked := filepath.Join(base, "links", "pics2")
+	target := filepath.Join(base, "target")
+	os.MkdirAll(filepath.Join(target, "sub"), 0o755)
+	os.Symlink(target, linked)
+	st.RecordRoots([]string{linked})
+	if _, err := SetFlagDir(st, store.FlagDelete, filepath.Join(target, "sub"), true); err == nil {
+		t.Fatal("a folder inside what an indexed link leads to was accepted")
+	}
+	// the location is replaced by a link to an indexed folder
+	loc := st.FlagLocation(store.FlagSlow)
+	if err := FlagDirProblem(st, loc); err != nil {
+		t.Fatal(err)
+	}
+	os.Rename(real, real+".away")
+	if err := os.Symlink(filepath.Join(root, "2024"), real); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "2024", StorageMarker), []byte("token: "+loc.Token+"\n"), 0o644)
+	if err := FlagDirProblem(st, loc); err == nil || !strings.Contains(err.Error(), "leads elsewhere") {
+		t.Fatalf("a location swapped for a link: %v", err)
+	}
+}
+
+// disks lays out which disk each folder is on, for the test: those under
+// one of ext are apart from everything else.
+func disks(t *testing.T, ext ...string) func(...string) {
+	t.Helper()
+	old := deviceOf
+	t.Cleanup(func() { deviceOf = old })
+	set := func(ext ...string) {
+		deviceOf = func(p string) (uint64, bool) {
+			for i, e := range ext {
+				if store.InDir(p, e) {
+					return uint64(i + 2), true
+				}
+			}
+			return 1, true
+		}
+	}
+	set(ext...)
+	return set
+}
+
+// A folder on the system's own disk is what a drive that is not mounted
+// leaves at its mount point: it is not taken for a location unless the
+// operator says it belongs there, and a location that turns up on the
+// system's disk later is not used.
+func TestFlagDirOnTheSystemDisk(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.root)
+	drive := filepath.Join(base, "drive")
+	mnt := filepath.Join(drive, "cold")
+	os.MkdirAll(mnt, 0o755)
+	mounted := disks(t) // the drive is not mounted: its folder is on the system's disk
+	if _, err := SetFlagDir(f.st, store.FlagSlow, mnt, false); err == nil || !strings.Contains(err.Error(), "--on-system-disk") {
+		t.Fatalf("a folder on the system's disk: %v", err)
+	}
+	if exists(filepath.Join(mnt, StorageMarker)) || f.st.FlagDir(store.FlagSlow) == mnt {
+		t.Fatal("the refused folder was given a marker, or saved")
+	}
+	mounted(drive)
+	if _, err := SetFlagDir(f.st, store.FlagSlow, mnt, false); err != nil {
+		t.Fatalf("a folder on another disk: %v", err)
+	}
+	loc := f.st.FlagLocation(store.FlagSlow)
+	if loc.SystemDisk || FlagDirProblem(f.st, loc) != nil {
+		t.Fatalf("%+v %v", loc, FlagDirProblem(f.st, loc))
+	}
+	// the drive goes away, and its mount point (here with a marker, as if
+	// one had been left there) is on the system's disk again
+	mounted()
+	if err := FlagDirProblem(f.st, loc); err == nil || !strings.Contains(err.Error(), "drive not mounted?") {
+		t.Fatalf("the location on the system's disk: %v", err)
+	}
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 0 || len(a.NotReady) != 1 || !exists(f.src("a.jpg")) {
+		t.Fatalf("%+v", a)
+	}
+	// said to belong there, it is used
+	if _, err := SetFlagDir(f.st, store.FlagSlow, mnt, true); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.NotReady) != 0 || !exists(filepath.Join(mnt, "Archive1", "a.jpg")) {
+		t.Fatalf("on the system's disk, as said: %+v", a)
+	}
+}
+
+// during runs fn once, when the first file is about to get its new name:
+// what another program, or an admin, does while a run is under way.
+func during(t *testing.T, fn func(from, to string)) {
+	t.Helper()
+	old := linkFile
+	t.Cleanup(func() { linkFile = old })
+	done := false
+	linkFile = func(a, b string) error {
+		if !done {
+			done = true
+			fn(a, b)
+		}
+		return old(a, b)
+	}
+}
+
+// The decision is checked again before each file and as the catalogue is
+// updated: a flag an admin changes during the run moves nothing, and a
+// file already moved for it is put back.
+func TestApplyFlagsRechecksTheDecision(t *testing.T) {
+	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
+		t.Run(store.FlagName(flag), func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb", "c.jpg": "ccccc", "d.jpg": "dddddd"})
+			for rel := range f.ids {
+				f.flag(rel, flag)
+			}
+			o := f.order(flag)
+			moving, next, stopped, last := o[0], o[1], o[2], o[3]
+			loc := f.st.FlagDir(flag)
+			dst := func(rel string) string { return filepath.Join(loc, "Archive1", rel) }
+			// an earlier run moved one file and was stopped before saying so
+			os.MkdirAll(filepath.Dir(dst(stopped)), 0o755)
+			if err := os.Rename(f.src(stopped), dst(stopped)); err != nil {
+				t.Fatal(err)
+			}
+			during(t, func(_, _ string) {
+				f.flag(moving, store.FlagKeep) // the file being moved right now
+				f.flag(next, store.FlagNone)   // one whose turn has not come
+				f.flag(stopped, store.FlagKeep)
+			})
+			a := f.apply(FlagApplyOptions{})
+			moved := append(a.Slow, a.Deleted...)
+			if !reflect.DeepEqual(moved, []string{f.src(last)}) || len(a.Failed) != 0 || a.Finished != 0 || len(a.Skipped) != 3 {
+				t.Fatalf("%+v", a)
+			}
+			for _, rel := range []string{moving, next, stopped} {
+				if !exists(f.src(rel)) || exists(dst(rel)) {
+					t.Errorf("%s is not where it was", rel)
+				}
+				if f.path(f.ids[rel]) != f.src(rel) {
+					t.Errorf("%s: catalogued at %q", rel, f.path(f.ids[rel]))
+				}
+			}
+			why := map[string]string{}
+			for _, s := range a.Skipped {
+				why[s.Path] = s.Why
+			}
+			for rel, want := range map[string]string{
+				moving:  "its flag changed while it was being moved; the file was put back",
+				next:    "its flag changed while files were being moved",
+				stopped: "its flag changed while files were being moved; an earlier run, stopped in the middle, had moved the file; the file was put back",
+			} {
+				if why[f.src(rel)] != want {
+					t.Errorf("%s: %q, want %q", rel, why[f.src(rel)], want)
+				}
+			}
+			if _, total, _ := f.st.FlagMoves(10, 0); total != 1 {
+				t.Errorf("%d moves logged, want 1", total)
+			}
+		})
+	}
+}
+
+// The location is checked again before each file: once its marker is
+// gone, or is another's (the drive went away, or another took its place),
+// the rest waits.
+func TestApplyFlagsRechecksTheLocation(t *testing.T) {
+	for name, spoil := range map[string]func(marker string){
+		"marker gone":    func(m string) { os.Remove(m) },
+		"another marker": func(m string) { os.WriteFile(m, []byte(markerText+"token: 00000000000000000000000000000000\n"), 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb", "c.jpg": "ccccc"})
+			for rel := range f.ids {
+				f.flag(rel, store.FlagSlow)
+			}
+			o := f.order(store.FlagSlow)
+			during(t, func(_, _ string) { spoil(filepath.Join(f.cold, StorageMarker)) })
+			a := f.apply(FlagApplyOptions{})
+			if !reflect.DeepEqual(a.Slow, []string{f.src(o[0])}) || len(a.NotReady) != 1 || !strings.Contains(a.NotReady[0], "2 photos still wait for slow storage") {
+				t.Fatalf("%+v", a)
+			}
+			for _, rel := range o[1:] {
+				if !exists(f.src(rel)) || f.path(f.ids[rel]) != f.src(rel) {
+					t.Errorf("%s moved after the location stopped being ready", rel)
+				}
+			}
+		})
+	}
+}
+
+// A file that changes between the check and the move is not moved: it is
+// checked again under its new name (and, copied, against the catalogue's
+// fingerprint), and stays where it was.
+func TestApplyFlagsFileChangesDuringTheMove(t *testing.T) {
+	edit := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte("edited just now, and longer"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sameSizeAndTime := func(t *testing.T, p string) { // other content, nothing else to tell by
+		t.Helper()
+		fi, _ := os.Stat(p)
+		if err := os.WriteFile(p, []byte(strings.Repeat("z", int(fi.Size()))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	}
+	for name, c := range map[string]struct {
+		disk   func(*testing.T)
+		change func(*testing.T, string)
+		holds  string
+	}{
+		"one disk":                    {func(*testing.T) {}, edit, "edited just now, and longer"},
+		"one disk without hard links": {noHardLinks, edit, "edited just now, and longer"},
+		"another disk":                {otherDisk, edit, "edited just now, and longer"},
+		"another disk, same size":     {otherDisk, sameSizeAndTime, "zzzzzz"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+			f.flag("a.jpg", store.FlagSlow)
+			src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+			c.disk(t)
+			// as the move begins: after the file was checked
+			inner := renameFile
+			t.Cleanup(func() { renameFile = inner })
+			changed := false
+			change := func() {
+				if !changed {
+					changed = true
+					c.change(t, src)
+				}
+			}
+			renameFile = func(a, b string) error { change(); return inner(a, b) }
+			during(t, func(_, _ string) { change() })
+			a := f.apply(FlagApplyOptions{})
+			if len(a.Slow) != 0 || len(a.Failed) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "changed since it was indexed") {
+				t.Fatalf("%+v", a)
+			}
+			if b, _ := os.ReadFile(src); string(b) != c.holds {
+				t.Fatalf("the file holds %q, want %q", b, c.holds)
+			}
+			if exists(dst) || exists(dst+".archivis-moving") || f.path(f.ids["a.jpg"]) != src {
+				t.Fatalf("something was left at the destination, or the catalogue changed (%q)", f.path(f.ids["a.jpg"]))
+			}
+		})
+	}
+}
+
+// Nothing at a destination is replaced, however late it appears: a file
+// another program puts there between the check and the move stays, and
+// the photo stays where it was.
+func TestApplyFlagsNeverReplaces(t *testing.T) {
+	for name, disk := range map[string]func(*testing.T){
+		"one disk":                    func(*testing.T) {},
+		"one disk without hard links": noHardLinks,
+		"another disk":                otherDisk,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa", "b.jpg": "bbb"})
+			f.flag("a.jpg", store.FlagSlow)
+			src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+			disk(t)
+			// the last moment: as the file (or its checked copy) is given
+			// its name at the destination
+			inner := linkFile
+			t.Cleanup(func() { linkFile = inner })
+			linkFile = func(a, b string) error {
+				if b == dst && !exists(dst) {
+					if err := os.WriteFile(dst, []byte("someone else's"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return inner(a, b)
+			}
+			a := f.apply(FlagApplyOptions{})
+			if len(a.Slow) != 0 || len(a.Failed) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "something is already at "+dst) {
+				t.Fatalf("%+v", a)
+			}
+			if b, _ := os.ReadFile(dst); string(b) != "someone else's" {
+				t.Fatalf("the file at the destination now holds %q", b)
+			}
+			if b, _ := os.ReadFile(src); string(b) != "aaaaaa" || f.path(f.ids["a.jpg"]) != src || exists(dst+".archivis-moving") {
+				t.Fatalf("the photo: %q, catalogued at %q", b, f.path(f.ids["a.jpg"]))
+			}
+			// and with nothing in the way, this kind of disk moves it
+			linkFile = inner
+			f.flag("b.jpg", store.FlagSlow)
+			os.Remove(dst)
+			a = f.apply(FlagApplyOptions{})
+			if len(a.Slow) != 2 || len(a.Skipped)+len(a.Failed) != 0 {
+				t.Fatalf("unhindered: %+v", a)
+			}
+			for _, n := range []string{"a.jpg", "b.jpg"} {
+				at := filepath.Join(f.cold, "Archive1", n)
+				if exists(f.src(n)) || !exists(at) || f.path(f.ids[n]) != at {
+					t.Errorf("%s was not moved", n)
+				}
+			}
+			if ents, _ := os.ReadDir(filepath.Join(f.cold, "Archive1")); len(ents) != 2 {
+				t.Errorf("left behind at the destination: %v", ents)
+			}
+		})
+	}
+}
+
+// A run stopped when the file had its new name and still its old one is
+// finished by the next; an empty file at the destination is left for the
+// operator, not written over.
+func TestApplyFlagsAfterAStoppedLink(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	f.flag("a.jpg", store.FlagSlow)
+	f.flag("b.jpg", store.FlagSlow)
+	dst := func(n string) string { return filepath.Join(f.cold, "Archive1", n) }
+	os.MkdirAll(filepath.Dir(dst("a.jpg")), 0o755)
+	if err := os.Link(f.src("a.jpg"), dst("a.jpg")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	os.WriteFile(dst("b.jpg"), nil, 0o600)
+	a := f.apply(FlagApplyOptions{})
+	if !reflect.DeepEqual(a.Slow, []string{f.src("a.jpg")}) || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "an empty file is already at") {
+		t.Fatalf("%+v", a)
+	}
+	if exists(f.src("a.jpg")) || !exists(dst("a.jpg")) || f.path(f.ids["a.jpg"]) != dst("a.jpg") {
+		t.Fatal("the stopped move was not finished")
+	}
+	if fi, _ := os.Stat(dst("b.jpg")); fi == nil || fi.Size() != 0 || !exists(f.src("b.jpg")) {
+		t.Fatal("the empty file was written over, or the photo moved")
 	}
 }

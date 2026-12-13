@@ -1096,11 +1096,26 @@ archivis flags                                      # what waits, and whether th
 ```
 
 Each must be an existing folder apart from the folders you index (indexing
-would catalogue the moved files again) and from the other location. Setting
-one leaves a small `.archivis-storage` file in it. Without that file
-nothing is moved there: an unplugged drive leaves an empty folder where it
-was mounted, and files must not be moved into that. On macOS, the cold
-drive needs Full Disk Access like the others (step 4).
+would catalogue the moved files again) and from the other location. A
+symbolic link is followed first: the folder it leads to is what is checked
+and saved. On macOS, the cold drive needs Full Disk Access like the others
+(step 4).
+
+An unplugged drive leaves an empty folder where it was mounted, on the
+system's own disk, and files must not be moved into that. Three things
+guard against it:
+
+- Setting a location leaves a small `.archivis-storage` file in it, holding
+  a code the catalogue remembers. Nothing is moved to a folder without that
+  file, or with another's. It is checked again before every file, so a
+  drive unplugged halfway stops the rest. After replacing the drive, set
+  the location again.
+- A folder on the same disk as the system, your home folder or the
+  catalogue is refused when you set a location (plug the drive in first).
+  If the folder really belongs on that disk, say so:
+  `archivis flags set-delete --on-system-disk ~/archivis-to-delete`.
+- A location that later turns up on the system's disk is not used, unless
+  it was set with `--on-system-disk`.
 
 **The files move** when the server applies the flags: after each nightly
 index (`--apply-flags`, in the job above), or now:
@@ -1123,11 +1138,18 @@ archivis flags apply               # move it
   yourself. Names, ratings and stars a person gave the photo pass to an
   identical copy, if one is still catalogued.
 - A file is moved only if it is still the one that was indexed (same size
-  and date) and nothing is already at its destination. Between drives it is
-  copied, the copy is checked against the original, and only then is the
-  original removed. A photo inside an Apple Photos, iPhoto, Aperture or
-  Capture One library is never moved: remove it in that app. Anything left
-  where it was is listed in the log with the reason.
+  and date, checked before the move and again on the moved file) and
+  nothing is at its destination. Nothing there is ever replaced, even a
+  file that appears at the last moment. Between drives it is copied, the
+  copy is checked against the original and against the catalogue's
+  fingerprint, and only then is the original removed. A photo inside an
+  Apple Photos, iPhoto, Aperture or Capture One library is never moved:
+  remove it in that app. Anything left where it was is listed in the log
+  with the reason.
+- A flag changed while files are being moved counts: the decision is
+  checked again before each file and once more as the catalogue is
+  updated, and a file already moved for a flag that has changed is put
+  back.
 
 To bring a photo back from slow storage, move its file back by hand to
 where it was (the Flags page's *Moved* list has both paths); the next index

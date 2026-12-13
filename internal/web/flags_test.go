@@ -184,11 +184,16 @@ func TestFlagReview(t *testing.T) {
 	mustContain(t, "conflict", body, `>Admins disagree <small>1</small>`, "/st/3.jpg", "<b>al</b>: delete", "<b>root</b>: slow storage")
 
 	// locations and the Moved tab
-	cold := filepath.Join(t.TempDir(), "cold")
-	os.MkdirAll(cold, 0o755)
-	if _, err := indexer.SetFlagDir(st, store.FlagSlow, cold); err != nil {
+	base, err := filepath.EvalSymlinks(t.TempDir()) // as the location is saved: links followed
+	if err != nil {
 		t.Fatal(err)
 	}
+	cold := filepath.Join(base, "cold")
+	os.MkdirAll(cold, 0o755)
+	if _, err := indexer.SetFlagDir(st, store.FlagSlow, cold, true); err != nil {
+		t.Fatal(err)
+	}
+	flag(admin, ids[4], "slow")
 	if err := st.MovedToSlow(ids[4], "/st/4.jpg", filepath.Join(cold, "st", "4.jpg"), 1, "root"); err != nil {
 		t.Fatal(err)
 	}

@@ -202,7 +202,7 @@ func (s *Server) handleFlagReview(w http.ResponseWriter, r *http.Request) {
 	}{{store.FlagSlow, "Slow storage", "set-cold"}, {store.FlagDelete, "Delete location", "set-delete"}} {
 		loc := flagLocation{Name: x.name, Dir: st.FlagDir(x.flag), Set: x.set}
 		if loc.Dir != "" {
-			if err := indexer.CheckFlagDir(loc.Dir); err != nil {
+			if err := indexer.FlagDirProblem(st, st.FlagLocation(x.flag)); err != nil {
 				loc.Problem = err.Error()
 			}
 		}
@@ -249,41 +249,20 @@ func (s *Server) acceptFlags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.cat.Store
-	want := map[int64]bool{}
+	var ids []int64
+	seen := map[int64]bool{}
 	for _, v := range r.PostForm["id"] {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 && len(want) < 500 {
-			want[id] = true
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 && !seen[id] && len(ids) < 500 {
+			seen[id] = true
+			ids = append(ids, id)
 		}
 	}
-	// what waits now, not what the page showed: the list may have changed.
-	// Read all of it first: accepting takes photos off the list.
-	type accept struct {
-		id   int64
-		flag int
-	}
-	var todo []accept
-	for offset := 0; len(want) > 0; offset += 500 {
-		items, _, err := st.ReviewPage(store.ReviewTodo, 500, offset)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, it := range items {
-			if flag := store.FlagByName(suggested(it.Flags)); want[it.Photo.ID] && flag != store.FlagNone {
-				todo = append(todo, accept{it.Photo.ID, flag})
-			}
-		}
-		if len(items) < 500 {
-			break
-		}
-	}
-	n := 0
-	for _, a := range todo {
-		if err := st.SetFlag(starUser(r), a.id, a.flag); err != nil && !errors.Is(err, store.ErrNoPhoto) {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		n++
+	// what waits now, not what the page showed, and checked and flagged in
+	// one transaction: a flag an admin sets meanwhile is not written over
+	n, err := st.AcceptSuggestions(starUser(r), ids)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	log.Printf("%s accepted %d flag suggestions", rater(r), n)
 	http.Redirect(w, r, "/admin/flags?list="+store.ReviewTodo+"&accepted="+strconv.Itoa(n), http.StatusSeeOther)
