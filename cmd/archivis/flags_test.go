@@ -202,3 +202,35 @@ func TestFlagsFailureHoldsPrune(t *testing.T) {
 		}
 	})
 }
+
+// A flagged file that could not be moved, or put back, counts against the
+// run: applyFlags reports failure whenever anything is listed as failed.
+func TestApplyFlagsReportsFailedMoves(t *testing.T) {
+	g, root, ids := flagsCatalogue(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold := filepath.Join(base, "cold")
+	os.MkdirAll(cold, 0o755)
+	withStore(t, g, func(st *store.Store) {
+		if _, err := indexer.SetFlagDir(st, store.FlagSlow, cold, true); err != nil {
+			t.Fatal(err)
+		}
+		st.SetFlag(0, ids["a.jpg"], store.FlagSlow)
+		// the destination's folder can't be made: a link to nowhere has its name
+		if err := os.Symlink(filepath.Join(base, "nowhere"), filepath.Join(cold, "Archive1")); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+		var log bytes.Buffer
+		if applyFlags(context.Background(), st, indexer.FlagApplyOptions{}, &log) {
+			t.Fatalf("a failed move was reported as success: %q", log.String())
+		}
+		if !strings.Contains(log.String(), "error: flags: could not move 1 photos") {
+			t.Fatalf("log: %q", log.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, "a.jpg")); err != nil {
+			t.Fatal("the file is gone")
+		}
+	})
+}

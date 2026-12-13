@@ -1075,3 +1075,81 @@ func TestApplyFlagsStoppedLinkOfAChangedFile(t *testing.T) {
 		t.Fatalf("the file lost a name, or the catalogue changed (%q)", f.path(f.ids["a.jpg"]))
 	}
 }
+
+// A file that can't be put back after its flag changed is missing from
+// where the catalogue has it: that is a failure, not a file left alone, so
+// that the run reports it and nothing is pruned.
+func TestApplyFlagsPutBackFails(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	for rel := range f.ids {
+		f.flag(rel, store.FlagSlow)
+	}
+	o := f.order(store.FlagSlow)
+	moving, stopped := o[0], o[1]
+	dst := func(rel string) string { return filepath.Join(f.cold, "Archive1", rel) }
+	os.MkdirAll(filepath.Dir(dst(stopped)), 0o755)
+	if err := os.Rename(f.src(stopped), dst(stopped)); err != nil { // an earlier run, stopped
+		t.Fatal(err)
+	}
+	inner := linkFile
+	t.Cleanup(func() { linkFile = inner })
+	first := true
+	linkFile = func(a, b string) error {
+		if first { // while the first file is moved, both flags change
+			first = false
+			f.flag(moving, store.FlagKeep)
+			f.flag(stopped, store.FlagKeep)
+		}
+		if b == f.src(moving) || b == f.src(stopped) { // as each is put back, its old place is taken
+			os.WriteFile(b, []byte("in the way"), 0o644)
+		}
+		return inner(a, b)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 0 || len(a.Skipped) != 0 || len(a.Failed) != 2 {
+		t.Fatalf("%+v", a)
+	}
+	for _, x := range a.Failed {
+		if !strings.Contains(x.Why, "could not be put back") || !strings.Contains(x.Why, "its flag changed") {
+			t.Errorf("%s: %q", x.Path, x.Why)
+		}
+	}
+	for _, rel := range []string{moving, stopped} {
+		if !exists(dst(rel)) || f.path(f.ids[rel]) != f.src(rel) {
+			t.Errorf("%s: not at the destination, or the catalogue changed", rel)
+		}
+		if b, _ := os.ReadFile(f.src(rel)); string(b) != "in the way" {
+			t.Errorf("%s: what was in the way now holds %q", rel, b)
+		}
+	}
+}
+
+// The same for a file found changed under its new name, on a disk where
+// it has to be moved back: if it can't be, that is a failure.
+func TestApplyFlagsChangedFileCannotGoBack(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+	noHardLinks(t)
+	inner := renameFile
+	t.Cleanup(func() { renameFile = inner })
+	renameFile = func(a, b string) error {
+		if a != src {
+			return inner(a, b)
+		}
+		os.WriteFile(src, []byte("edited just now, and longer"), 0o644) // changed after it was checked
+		err := inner(a, b)
+		os.WriteFile(src, []byte("in the way"), 0o644) // and its old place is taken at once
+		return err
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 0 || len(a.Skipped) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "could not be put back") {
+		t.Fatalf("%+v", a)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "edited just now, and longer" {
+		t.Fatalf("the file at the destination holds %q", b)
+	}
+	if b, _ := os.ReadFile(src); string(b) != "in the way" || f.path(f.ids["a.jpg"]) != src {
+		t.Fatalf("what was in the way holds %q; catalogued at %q", b, f.path(f.ids["a.jpg"]))
+	}
+}

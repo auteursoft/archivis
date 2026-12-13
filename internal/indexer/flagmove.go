@@ -375,11 +375,19 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				return a, err
 			}
 			if !still {
-				why := "its flag changed while files were being moved"
+				why, back := "its flag changed while files were being moved", true
 				if finish && !o.DryRun {
-					why += putBack(dest, p.Path, "; an earlier run, stopped in the middle, had moved the file")
+					var said string
+					said, back = putBack(dest, p.Path, "; an earlier run, stopped in the middle, had moved the file")
+					why += said
 				}
-				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
+				if back {
+					a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
+				} else {
+					// the file is not where the catalogue has it: a
+					// failure, so that nothing takes it for deleted
+					a.Failed = append(a.Failed, SkippedMove{p.Path, why})
+				}
 				continue
 			}
 			switch {
@@ -413,7 +421,13 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("moved to %s, but %v; the catalogue was not changed", dest, err)})
 					continue
 				case errors.Is(err, store.ErrNotDecided):
-					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its flag changed while it was being moved" + putBack(dest, p.Path, "")})
+					said, back := putBack(dest, p.Path, "")
+					why := "its flag changed while it was being moved" + said
+					if back {
+						a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
+					} else {
+						a.Failed = append(a.Failed, SkippedMove{p.Path, why}) // as above
+					}
 					continue
 				case err != nil:
 					msg := fmt.Sprintf("moved to %s, but the catalogue could not be updated: %v", dest, err)
@@ -446,12 +460,14 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 }
 
 // putBack moves a file whose move is no longer wanted from dest back to
-// path, and says so (after: what led to it being at dest).
-func putBack(dest, path, after string) string {
+// path, and says so (after: what led to it being at dest). It reports
+// whether the file is back: if not, it is missing from where the catalogue
+// has it, which callers count as a failure.
+func putBack(dest, path, after string) (said string, ok bool) {
 	if err := moveFile(dest, path, nil); err != nil {
-		return fmt.Sprintf("%s; it is at %s and could not be put back: %v", after, dest, err)
+		return fmt.Sprintf("%s; it is at %s and could not be put back: %v", after, dest, err), false
 	}
-	return after + "; the file was put back"
+	return after + "; the file was put back", true
 }
 
 // matchesFingerprint reports whether the file's content has the catalogue's
@@ -550,6 +566,9 @@ var (
 	errChanged = errors.New("the file changed while it was being moved")
 	// errExists: the destination is taken.
 	errExists = errors.New("something is already there")
+	// errStranded: the file was given its new name, turned out not to be
+	// the one expected, and could not be given its old name back.
+	errStranded = errors.New("the file is not where the catalogue has it")
 )
 
 func taken(path string) error { return fmt.Errorf("something is already at %s (%w)", path, errExists) }
@@ -635,7 +654,8 @@ func putAt(from, to string, check func(string) error) error {
 	if check != nil {
 		if cerr := check(to); cerr != nil {
 			if back := putAt(to, from, nil); back != nil {
-				return fmt.Errorf("%w; it is at %s and could not be put back: %v", cerr, to, back)
+				// not errChanged to callers: the file is not where it was
+				return fmt.Errorf("%v; it is at %s and could not be put back (%v): %w", cerr, to, back, errStranded)
 			}
 			return cerr
 		}
@@ -658,8 +678,8 @@ func moveFile(src, dst string, want *expect) error {
 		check = want.unchanged
 	}
 	merr := putAt(src, dst, check)
-	if merr == nil || errors.Is(merr, errExists) || errors.Is(merr, errChanged) {
-		return merr
+	if merr == nil || errors.Is(merr, errExists) || errors.Is(merr, errChanged) || errors.Is(merr, errStranded) {
+		return merr // moved, or not to be moved: copying is no answer
 	}
 	// most likely another disk (EXDEV; Windows and network drives report
 	// it in other ways): copy instead. If that fails too, say both.
