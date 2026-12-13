@@ -1460,7 +1460,7 @@ func TestApplyFlagsUndoesAStoppedLink(t *testing.T) {
 	f.flag("a.jpg", store.FlagSlow)
 	src, dst = f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
 	os.MkdirAll(filepath.Dir(dst), 0o755)
-	os.WriteFile(dst, []byte("aaa"), 0o644)
+	os.WriteFile(dst, []byte("zzz"), 0o644)
 	f.st.StartMove(f.ids["a.jpg"], store.FlagSlow, src, dst)
 	f.flag("a.jpg", store.FlagKeep)
 	f.apply(FlagApplyOptions{})
@@ -1555,4 +1555,115 @@ func TestMoveCleansUpOnlyItsOwn(t *testing.T) {
 			t.Fatalf("%v; link left: %v", err, exists(dst))
 		}
 	})
+}
+
+// stoppedCopy leaves rel as a run between drives leaves a file when it is
+// cut short after the copy has its name and before the original is
+// removed: at both places, noted as being moved. It returns the two.
+func (f *flagMoveFixture) stoppedCopy(rel string, flag int) (src, dst string) {
+	f.t.Helper()
+	src = f.src(rel)
+	dst = filepath.Join(f.st.FlagDir(flag), "Archive1", filepath.FromSlash(rel))
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	b, err := os.ReadFile(src)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.st.StartMove(f.ids[rel], flag, src, dst); err != nil {
+		f.t.Fatal(err)
+	}
+	return src, dst
+}
+
+// A move between drives that was cut short after the copy was in place
+// and before the original was removed leaves the file in both places. The
+// next run settles it: still flagged, the move is made again and recorded;
+// no longer flagged, the copy goes. Only the noted copy of the file as
+// catalogued is ever removed.
+func TestApplyFlagsAfterAStoppedCopy(t *testing.T) {
+	t.Run("still flagged", func(t *testing.T) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+		f.flag("a.jpg", store.FlagSlow)
+		src, dst := f.stoppedCopy("a.jpg", store.FlagSlow)
+		if dry := f.apply(FlagApplyOptions{DryRun: true}); len(dry.Slow) != 1 || len(dry.Skipped) != 0 || !exists(src) || !exists(dst) {
+			t.Fatalf("dry run: %+v", dry)
+		}
+		otherDisk(t)
+		a := f.apply(FlagApplyOptions{})
+		if !reflect.DeepEqual(a.Slow, []string{src}) || len(a.Skipped) != 0 || len(a.Failed) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		if b, _ := os.ReadFile(dst); string(b) != "aaaaaa" || exists(src) || f.path(f.ids["a.jpg"]) != dst || len(f.movesStarted()) != 0 {
+			t.Fatalf("the destination holds %q; original left: %v; catalogued at %q; noted: %v", b, exists(src), f.path(f.ids["a.jpg"]), f.movesStarted())
+		}
+	})
+	t.Run("no longer flagged", func(t *testing.T) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+		f.flag("a.jpg", store.FlagDelete)
+		src, dst := f.stoppedCopy("a.jpg", store.FlagDelete)
+		f.flag("a.jpg", store.FlagKeep)
+		if a := f.apply(FlagApplyOptions{}); len(a.Failed) != 0 || len(a.Deleted) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		if b, _ := os.ReadFile(src); string(b) != "aaaaaa" || exists(dst) || len(f.movesStarted()) != 0 || f.path(f.ids["a.jpg"]) != src {
+			t.Fatalf("the original holds %q; copy left: %v; noted: %v", b, exists(dst), f.movesStarted())
+		}
+	})
+	t.Run("the flag changes during the next run", func(t *testing.T) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa", "b.jpg": "bbbb"})
+		f.flag("a.jpg", store.FlagSlow)
+		f.flag("b.jpg", store.FlagSlow)
+		o := f.order(store.FlagSlow)
+		first, second := o[0], o[1]
+		src, dst := f.stoppedCopy(second, store.FlagSlow)
+		during(t, func(_, _ string) { f.flag(second, store.FlagKeep) }) // as the first is moved
+		if a := f.apply(FlagApplyOptions{}); !reflect.DeepEqual(a.Slow, []string{f.src(first)}) || len(a.Failed) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		// the copy is still noted, so the next run knows it and removes it
+		if ms := f.movesStarted(); len(ms) != 1 || !exists(src) {
+			t.Fatalf("noted: %+v", ms)
+		}
+		if a := f.apply(FlagApplyOptions{}); len(a.Failed) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		if exists(dst) || !exists(src) || len(f.movesStarted()) != 0 {
+			t.Fatalf("copy left: %v; original: %v; noted: %v", exists(dst), exists(src), f.movesStarted())
+		}
+	})
+	// what is not the noted copy of the file as catalogued stays
+	for name, c := range map[string]struct {
+		spoil  func(f *flagMoveFixture, src, dst string)
+		reflag int
+		why    string
+	}{
+		"no note, still flagged":                       {func(f *flagMoveFixture, _, _ string) { f.st.EndMove(f.ids["a.jpg"]) }, 0, "something is already at"},
+		"another file there, still flagged":            {func(_ *flagMoveFixture, _, dst string) { os.WriteFile(dst, []byte("zzzzzz"), 0o644) }, 0, "something is already at"},
+		"another file there, no longer flagged":        {func(_ *flagMoveFixture, _, dst string) { os.WriteFile(dst, []byte("zzzzzz"), 0o644) }, store.FlagKeep, "is not a copy of it as it is now"},
+		"the original edited since, no longer flagged": {func(_ *flagMoveFixture, src, _ string) { os.WriteFile(src, []byte("edited since, and longer"), 0o644) }, store.FlagKeep, "is not a copy of it as it is now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+			f.flag("a.jpg", store.FlagSlow)
+			src, dst := f.stoppedCopy("a.jpg", store.FlagSlow)
+			c.spoil(f, src, dst)
+			if c.reflag != 0 {
+				f.flag("a.jpg", c.reflag)
+			}
+			was, _ := os.ReadFile(dst)
+			if dry := f.apply(FlagApplyOptions{DryRun: true}); len(dry.Slow) != 0 {
+				t.Fatalf("a dry run would move it: %+v", dry)
+			}
+			a := f.apply(FlagApplyOptions{})
+			if len(a.Slow) != 0 || len(a.Failed) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, c.why) {
+				t.Fatalf("%+v", a)
+			}
+			if now, _ := os.ReadFile(dst); string(now) != string(was) || !exists(src) || f.path(f.ids["a.jpg"]) != src {
+				t.Fatalf("the destination held %q and now holds %q; original there: %v", was, now, exists(src))
+			}
+		})
+	}
 }

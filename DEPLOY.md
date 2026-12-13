@@ -1168,6 +1168,11 @@ archivis flags apply               # move it
   merely sits at a destination, with no such note, is never taken for a
   photo's, however alike, and neither is a hard link to the photo's own
   file: the log says to remove it.
+- Between drives, a run cut short after the copy was in place and before
+  the original was removed leaves the file in both places. The next run
+  removes that copy (only if the move was noted, and copy and original
+  both still match the catalogue) and moves the file again, or just
+  removes the copy if the flag has changed.
 - If a move that was cut short can be neither finished nor undone (the
   file is no longer at the destination, or was changed there, or the
   photo's own drive is unplugged), the photo is listed as an error on

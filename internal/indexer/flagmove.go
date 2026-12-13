@@ -404,9 +404,11 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			}
 			// whatever happens next, the note of a move goes once the
 			// file is (still, or again) where the catalogue has it, and
-			// under that name only
+			// what a stopped run left at dest (a second name of the
+			// file, or a copy) is no longer there: that waits for the
+			// next run, which knows it by the note
 			settle := func() {
-				if exists(p.Path) && !sameFile(p.Path, dest) {
+				if exists(p.Path) && !(ours && exists(dest)) {
 					st.EndMove(p.ID)
 				}
 			}
@@ -449,6 +451,15 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				// the file at dest for this photo's
 				if err := st.StartMove(p.ID, flag, p.Path, dest); err != nil {
 					return a, err
+				}
+				// the copy an earlier run made, and was stopped before
+				// it removed the original: the move is made again
+				if ours && stoppedCopy(p.Path, dest, p.Size, p.MTime, p.Fingerprint) {
+					if err := os.Remove(dest); err != nil {
+						a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("the copy a stopped run left at %s can't be removed to move the file again: %v", dest, err)})
+						continue
+					}
+					logf("moving %s again: an earlier run was stopped after copying it\n", p.Path)
 				}
 				want := &expect{Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint}
 				err := moveFile(p.Path, dest, want)
@@ -596,11 +607,21 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 			continue
 		}
 		if exists(m.From) {
-			// where the catalogue has it. If the run was stopped between
-			// giving it its new name and taking away the old one, the
-			// new name goes: the file keeps the old
-			if sameFile(m.From, m.To) {
-				os.Remove(m.To)
+			// where the catalogue has it. What the stopped run left at
+			// its destination goes: the second name it gave the file,
+			// or its copy of it, the original being still as catalogued
+			switch {
+			case !exists(m.To):
+			case sameFile(m.From, m.To), stoppedCopy(m.From, m.To, p.Size, p.MTime, p.Fingerprint):
+				if err := os.Remove(m.To); err != nil {
+					a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be removed: %v", m.To, err)})
+					continue
+				}
+				logf("removed %s, left by a move that was stopped and is no longer wanted\n", m.To)
+			default:
+				// not known for that run's copy of the file as it is
+				// now: left alone, and said
+				a.Skipped = append(a.Skipped, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; the file is where it was, and what is at %s is not a copy of it as it is now: look at it, and remove it yourself", m.To)})
 			}
 			st.EndMove(m.Photo)
 			continue
@@ -658,6 +679,23 @@ func sameFile(a, b string) bool {
 func isStill(path string, was os.FileInfo) bool {
 	now, err := os.Lstat(path)
 	return err == nil && was != nil && os.SameFile(was, now) && now.Size() == was.Size() && now.ModTime().Equal(was.ModTime())
+}
+
+// stoppedCopy reports whether dest holds the copy a run made of the file
+// at path and was stopped before it removed the original: a regular file
+// of its own, with the catalogued size and content, while the original is
+// still as catalogued too (size, time and content). Callers have the note
+// of that move; with it, such a copy can be removed and nothing is lost.
+func stoppedCopy(path, dest string, size, mtime int64, fingerprint string) bool {
+	fi, err := os.Lstat(path)
+	di, derr := os.Lstat(dest)
+	if err != nil || derr != nil || os.SameFile(fi, di) || !fi.Mode().IsRegular() || !di.Mode().IsRegular() {
+		return false
+	}
+	if fi.Size() != size || fi.ModTime().Unix() != mtime || di.Size() != size {
+		return false
+	}
+	return matchesFingerprint(dest, size, fingerprint) && matchesFingerprint(path, size, fingerprint)
 }
 
 // putBack moves a file whose move is no longer wanted from dest back to
@@ -725,6 +763,9 @@ func canMove(p store.DecidedPhoto, loc, dest string, ours bool) (why string, fin
 	case derr == nil && os.SameFile(fi, di) && ours:
 		// a run stopped between giving the file its new name and taking
 		// away the old one: the move finishes that
+	case derr == nil && ours && stoppedCopy(p.Path, dest, p.Size, p.MTime, p.Fingerprint):
+		// a run stopped after copying the file there and before removing
+		// the original: the copy goes and the move is made again
 	case derr == nil && os.SameFile(fi, di):
 		return fmt.Sprintf("%s is already another name of this very file (a hard link), and not one a move by Archivis left: remove it", dest), false
 	case derr == nil && di.Mode().IsRegular() && di.Size() == 0:
