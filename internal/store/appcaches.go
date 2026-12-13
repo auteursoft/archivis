@@ -276,3 +276,17 @@ func twinOf(tx *sql.Tx, id int64, phash uint64, at int64, make, model string) (i
 	}
 	return best.id, nil
 }
+
+// InAppLibrary reports whether path is inside a photo app's library (an
+// Apple Photos, iPhoto or Aperture library, a Capture One catalog), its
+// originals included, or in an app's cache folder: files the app keeps
+// track of, which only the app may move or remove.
+func InAppLibrary(path string) bool {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	for _, p := range parts[:max(0, len(parts)-1)] { // folders only: not the file's own name
+		if _, ok := appPackages[strings.ToLower(filepath.Ext(p))]; ok {
+			return true
+		}
+	}
+	return InAppCache(path)
+}

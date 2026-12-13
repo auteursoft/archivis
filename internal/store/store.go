@@ -285,6 +285,30 @@ CREATE TABLE IF NOT EXISTS stars (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS stars_photo ON stars(photo_id);
 
+-- What each account wants done with a photo (flags.go): 1 keep, 2 move to
+-- slow storage, 3 delete (user_id 0: everyone, without accounts). Only the
+-- admins' flags decide; the others' are suggestions for them.
+CREATE TABLE IF NOT EXISTS flags (
+	user_id  INTEGER NOT NULL,
+	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+	flag     INTEGER NOT NULL,
+	at       INTEGER NOT NULL,
+	PRIMARY KEY (user_id, photo_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS flags_photo ON flags(photo_id);
+
+-- Files moved on those decisions: to slow storage (kind 2, still
+-- catalogued, at to_path) or to the delete location (kind 3, no longer
+-- catalogued).
+CREATE TABLE IF NOT EXISTS flag_moves (
+	id        INTEGER PRIMARY KEY,
+	at        INTEGER NOT NULL,
+	kind      INTEGER NOT NULL,
+	from_path TEXT NOT NULL,
+	to_path   TEXT NOT NULL,
+	decided   TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,
