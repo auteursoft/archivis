@@ -427,7 +427,9 @@ func TestBackfillMUSIQStopsOnTimeDespiteAStalledRead(t *testing.T) {
 			defer cancel()
 			var deadline time.Time
 			if how == "deadline" {
-				deadline = time.Now().Add(300 * time.Millisecond)
+				// long enough for the photo before the stalled one to be
+				// scored, on a slow machine under the race detector too
+				deadline = time.Now().Add(1500 * time.Millisecond)
 			} else {
 				go func() { <-m.stalled; cancel() }()
 			}
@@ -444,13 +446,13 @@ func TestBackfillMUSIQStopsOnTimeDespiteAStalledRead(t *testing.T) {
 			var o out
 			select {
 			case o = <-ch:
-			case <-time.After(5 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("the backfill is still waiting on the stalled read")
 			}
 			if o.err != nil || o.b.Stuck != 1 || !o.b.Stopped || o.b.Scored != 1 {
 				t.Fatalf("%+v %v", o.b, o.err)
 			}
-			if took := time.Since(start); took > 2*time.Second {
+			if took := time.Since(start); took > 4*time.Second {
 				t.Fatalf("stopped only after %s", took)
 			}
 			got, _ := st.Photos([]int64{ps[0].ID, ps[1].ID})

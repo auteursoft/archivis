@@ -28,6 +28,9 @@ everything runs locally, nothing leaves your machine.
   one scene by visual similarity; also per album), zero-shot categories (protest, speech, sports, crowd,
   portrait, document/screenshot, …; editable), EXIF/camera/lens/date filters,
   export of picks as symlinks or copies (e.g. to import into Lightroom).
+  Flag photos keep / slow storage / delete as you go; admins review the
+  flags, and the server moves the files to the folders you name (nothing is
+  erased).
   Albums browse the indexed folders, with every Apple Photos library together
   as one "iPhone" album. Memes and screenshots (no camera in the metadata,
   and they look like one) are left out unless asked for. Each account stars the
@@ -116,6 +119,8 @@ archivis retag          # after editing ~/.archivis/categories.txt
 archivis prune /Volumes/Archive1   # forget files deleted from that drive
 archivis index --prune /Volumes/Archive1 /Volumes/Archive2   # index, then forget deleted files if both drives are there
 archivis quality backfill   # MUSIQ-score photos indexed before it was installed (or nightly: index --backfill 2h)
+archivis flags set-cold /Volumes/Cold/archivis   # where photos flagged "slow storage" go (set-delete: "delete")
+archivis flags apply --dry-run   # what the flags would move (apply moves it; nightly: index --apply-flags)
 archivis stats ; archivis errors
 archivis inspect --previews ~/Desktop/check /Volumes/Card/DCIM   # what Archivis reads from your camera's files
 ```

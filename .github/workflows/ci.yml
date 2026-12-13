@@ -186,6 +186,27 @@ jobs:
           case "$(args)" in *--backfill*|*" 2h "*) echo "::error::--backfill not deleted"; exit 1 ;; esac
           tools/deploy-test/block.sh backfill-on | zsh
           check
+      - name: Turn on applying flags (already on, then on a job set up without it)
+        shell: zsh -e -o pipefail {0}
+        run: |
+          p=~/Library/LaunchAgents/com.archivis.index.plist
+          args() { plutil -extract ProgramArguments json -o - "$p" | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))'; }
+          check() {
+            a=$(args)
+            [ "$(grep -o -- ' --apply-flags ' <<<" $a " | wc -l | tr -d ' ')" = 1 ] || { echo "::error::want one --apply-flags: $a"; exit 1; }
+            case "$a" in *" index "*"--apply-flags"*) ;; *) echo "::error::--apply-flags not after index: $a"; exit 1 ;; esac
+            [ "$(grep -o -- ' --prune ' <<<" $a " | wc -l | tr -d ' ')" = 1 ] || { echo "::error::--prune lost: $a"; exit 1; }
+            [ "$(grep -o -- ' --backfill 2h ' <<<" $a " | wc -l | tr -d ' ')" = 1 ] || { echo "::error::--backfill lost: $a"; exit 1; }
+            launchctl print gui/$(id -u)/com.archivis.index >/dev/null || { echo "::error::the index agent is not loaded"; exit 1; }
+            echo "apply-flags: ok ($a)"
+          }
+          tools/deploy-test/block.sh flags-on | zsh   # the agent from step 7 has it: nothing changes
+          check
+          i=$(plutil -extract ProgramArguments json -o - "$p" | python3 -c 'import json,sys; print(json.load(sys.stdin).index("--apply-flags"))')
+          /usr/libexec/PlistBuddy -c "Delete :ProgramArguments:$i" "$p"   # as set up before it
+          case "$(args)" in *--apply-flags*) echo "::error::--apply-flags not deleted"; exit 1 ;; esac
+          tools/deploy-test/block.sh flags-on | zsh
+          check
       - name: Move to system services
         shell: zsh {0}
         run: |
