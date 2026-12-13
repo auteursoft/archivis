@@ -46,6 +46,7 @@ Commands:
   stats        catalogue summary
   groups       bursts, stacks, duplicates and folders: status | rebuild
   quality      MUSIQ scores of photos indexed before it was installed: status | backfill
+  flags        photos flagged keep / slow storage / delete: status | set-cold | set-delete | apply
   roots        the indexed folders Albums starts from: list | add | remove | name
   errors       show files that failed to index
   inspect      show what Archivis reads from photo files (camera, lens, preview, rotation)
@@ -264,7 +265,7 @@ func main() {
 		"setup": runSetup, "index": runIndex, "serve": runServe, "search": runSearch,
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
-		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality,
+		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
 		"roots": runRoots,
 	}
 	fn, ok := cmds[cmd]
@@ -367,6 +368,7 @@ func runIndex(g *globals, args []string) error {
 	noMatch := fs.Bool("no-match", false, "don't auto-label people after indexing")
 	minBytes := fs.Int64("min-bytes", 4096, "skip files smaller than this many bytes (icons, tiny thumbnails)")
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
+	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)
 	roots := parseInterleaved(fs, args)
@@ -433,6 +435,11 @@ func runIndex(g *globals, args []string) error {
 		var pj *pruneJob
 		if *prune && runErr == nil {
 			pj = &pruneJob{folders: asked, notReady: notReady, gaps: ix.Stats.Gaps.Load()}
+		}
+		if *applyFl {
+			// before pruning: a moved file's entry is updated or removed
+			// here, so nothing of it is left for prune to judge
+			applyFlags(ctx, cat.Store, indexer.FlagApplyOptions{}, os.Stderr)
 		}
 		cleanUpAfterIndex(ctx, cat.Store, pj, os.Stderr)
 	}

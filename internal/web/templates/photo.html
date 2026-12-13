@@ -11,7 +11,8 @@
       </a>
       {{end}}
     </div>
-    <p class="path"><button type="button" class="star inline" data-star="{{.Photo.ID}}" aria-pressed="false" aria-label="Star this photo" title="Star"></button> {{if $.CanEdit}}<a href="/original/{{.Photo.ID}}" target="_blank">{{.Photo.Path}}</a>{{else}}{{.Photo.Path}}{{end}}</p>
+    <p class="path"><button type="button" class="star inline" data-star="{{.Photo.ID}}" aria-pressed="false" aria-label="Star this photo" title="Star"></button> {{if $.CanEdit}}<a href="/original/{{.Photo.ID}}" target="_blank">{{.Photo.Path}}</a>{{else}}{{.Photo.Path}}{{end}}{{if .Slow}} <span class="slowbadge" title="This photo's file was moved to slow storage; it may be offline">in slow storage</span>{{end}}</p>
+    <p class="triage-row"><span class="triage words" data-flag="{{.Photo.ID}}" data-keys="1" role="group" aria-label="Flag this photo"><button type="button" data-set="keep" aria-pressed="false" title="Keep (k)">Keep</button><button type="button" data-set="slow" aria-pressed="false" title="Move to slow storage (s)">Slow storage</button><button type="button" data-set="delete" aria-pressed="false" title="Delete (d)">Delete</button></span> <small class="hint">Your flag: what you want done with this photo (keys k, s, d; x clears). {{if $.User}}{{if $.Admin}}As an admin, yours decides: files move when the server next applies flags.{{else}}An admin decides whether it happens.{{end}}{{else}}Files move when the server next applies flags.{{end}}</small></p>
   </div>
   <aside class="info">
     <h2>Quality</h2>

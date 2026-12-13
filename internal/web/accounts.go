@@ -62,8 +62,10 @@ func requiredRole(r *http.Request) string {
 		return store.RoleAdmin
 	case strings.HasPrefix(p, "/original/"):
 		return store.RoleEditor
-	case strings.HasPrefix(p, "/api/star/"):
-		return store.RoleViewer // stars are the account's own: anyone signed in keeps theirs
+	case strings.HasPrefix(p, "/api/star/"), strings.HasPrefix(p, "/api/flag/"):
+		// stars and flags are the account's own: anyone signed in keeps
+		// theirs (a flag moves nothing until an admin gives the same)
+		return store.RoleViewer
 	case r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(p, "/api/"):
 		return store.RoleEditor
 	}

@@ -1,0 +1,45 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Flags</h1>
+<p class="hint">Everyone can flag a photo <b>Keep</b>, <b>Slow storage</b> or <b>Delete</b> (the K, S and D buttons on each photo). {{if .Accounts}}Only what an admin flags is acted on: the others' flags wait here, under <i>To decide</i>, until an admin gives the photo a flag of their own.{{else}}Without accounts, there is one shared list, and what it says is acted on.{{end}} Nothing happens to a file until the server applies the flags (<code>archivis flags apply</code>, or the nightly index with <code>--apply-flags</code>): photos for slow storage are moved there and stay in the catalogue; photos to delete are moved to the delete location and leave the catalogue. Nothing is erased: empty the delete location yourself.</p>
+<table class="flaglocs">
+  {{range .Locations}}<tr><th>{{.Name}}</th><td>{{if .Dir}}<code>{{.Dir}}</code> {{if .Problem}}<b class="bad">not ready</b>: {{.Problem}}{{else}}<span class="good">ready</span>{{end}}{{else}}<b class="bad">not set</b>: on the server, run <code>archivis flags {{.Set}} FOLDER</code>{{end}}</td></tr>{{end}}
+  <tr><th>Waiting to be moved</th><td>{{.Waiting}} photos{{if .Waiting}} (<code>archivis flags apply --dry-run</code> on the server lists them){{end}}</td></tr>
+</table>
+<nav class="albumtabs" aria-label="Lists">{{range .Tabs}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Name}} <small>{{.Count}}</small></a>{{end}}</nav>
+{{if .Accepted}}<p class="newlink" role="status">Accepted {{.Accepted}} suggestions.</p>{{end}}
+{{if eq .Kind "moved"}}
+  {{if .Moves}}
+  <table class="flagmoves">
+    <tr><th>When</th><th>What</th><th>From</th><th>To</th><th>Decided by</th></tr>
+    {{range .Moves}}<tr><td>{{date .At}}</td><td>{{if eq .Kind 3}}deleted{{else}}slow storage{{end}}</td><td class="path">{{.From}}</td><td class="path">{{.To}}</td><td>{{.Decided}}</td></tr>{{end}}
+  </table>
+  {{else}}<p class="empty">Nothing has been moved yet.</p>{{end}}
+{{else}}
+  {{if eq .Kind "todo"}}<p class="hint">Photos others flagged that no admin has flagged yet. Give each your own flag (K, S or D) to decide it; <i>Accept</i> gives every photo on this page the flag suggested for it, where those who flagged it agree.</p>
+    {{if .Acceptable}}<form method="post" action="/admin/flags/accept" class="acceptall">{{range .Items}}{{if .Suggested}}<input type="hidden" name="id" value="{{.Photo.ID}}">{{end}}{{end}}<button class="btn primary">Accept the {{.Acceptable}} suggestions on this page</button></form>{{end}}
+  {{else if eq .Kind "conflict"}}<p class="hint">Admins gave these photos different flags, so nothing is moved. They are settled when the admins' flags agree (change yours, or clear it).</p>
+  {{else if eq .Kind "keep"}}<p class="hint">Decided: keep. These photos stay where they are.</p>
+  {{else}}<p class="hint">Decided, and waiting for the server to move them. To take one back, change your flag on it or clear it (click the lit button).</p>{{end}}
+  <div class="grid review">
+  {{range .Items}}
+    <div class="reviewcell">
+      <div class="cell">
+      <a class="card" href="/photo/{{.Photo.ID}}" title="{{.Photo.Path}}">
+        <img loading="lazy" src="/t/{{.Photo.Fingerprint}}.jpg" alt="{{base .Photo.Path}}">
+        <span class="badge {{scoreClass .Photo.Overall}}">{{f0 .Photo.Overall}}</span>
+        <span class="meta"><i>{{.Photo.Path}}</i></span>
+      </a>
+      {{template "triage" .Photo}}
+      </div>
+      <ul class="who">{{range .Flags}}<li{{if .Decider}} class="decider"{{end}}><b>{{.Who}}</b>: {{if eq .Flag "slow"}}slow storage{{else}}{{.Flag}}{{end}}</li>{{end}}</ul>
+    </div>
+  {{else}}<p class="empty">Nothing here.</p>{{end}}
+  </div>
+{{end}}
+<div class="pager">
+  {{with .Prev}}<a class="btn ghost" href="{{.}}">← Previous</a>{{end}}
+  {{with .Next}}<a class="btn ghost" href="{{.}}">Next →</a>{{end}}
+</div>
+{{end}}
+{{end}}
