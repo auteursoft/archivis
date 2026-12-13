@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 )
 
 func flagFixture(t *testing.T, n int) (*Store, []Photo) {
@@ -335,6 +336,51 @@ func TestAcceptSuggestions(t *testing.T) {
 	// nothing left to accept
 	if n, err := st.AcceptSuggestions(amy, []int64{id(0), id(1), id(2), id(3), id(4)}); err != nil || n != 0 {
 		t.Fatalf("second time: %d %v", n, err)
+	}
+}
+
+// Who decides is read in the transaction that records a move: an admin
+// disabled while the move waited for its turn at the catalogue no longer
+// counts, and the move is not recorded.
+func TestMoveRecordedByTheDecidersOfTheMoment(t *testing.T) {
+	for _, flag := range []int{FlagSlow, FlagDelete} {
+		t.Run(FlagName(flag), func(t *testing.T) {
+			st, ps := flagFixture(t, 1)
+			amy := mustUser(t, st, "amy", RoleAdmin)
+			mustUser(t, st, "bo", RoleAdmin)
+			id, path := ps[0].ID, ps[0].Path
+			st.SetFlag(amy, id, flag)
+			if ok, _ := st.StillDecided(id, flag); !ok {
+				t.Fatal("not decided to begin with")
+			}
+			// another writer holds the catalogue: the move waits for it
+			tx, err := st.DB.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				if flag == FlagSlow {
+					done <- st.MovedToSlow(id, path, "/cold"+path, 1, "amy")
+				} else {
+					_, err := st.MovedToDelete(id, path, "/trash"+path, "amy")
+					done <- err
+				}
+			}()
+			time.Sleep(300 * time.Millisecond) // long enough for it to be waiting
+			if _, err := tx.Exec(`UPDATE users SET disabled_at = 1 WHERE id = ?`, amy); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrNotDecided) {
+				t.Fatalf("a move was recorded on a disabled admin's flag: %v", err)
+			}
+			if got, _ := st.Photos([]int64{id}); len(got) != 1 || got[0].Path != path {
+				t.Fatalf("the catalogue changed: %+v", got)
+			}
+		})
 	}
 }
 

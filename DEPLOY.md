@@ -1117,6 +1117,10 @@ guard against it:
 - A location that later turns up on the system's disk is not used, unless
   it was set with `--on-system-disk`.
 
+A location must also stay apart from the folders you index: if you later
+index a folder that holds it (or is inside it), nothing is moved there
+until one of the two changes, and `archivis flags` says so.
+
 **The files move** when the server applies the flags: after each nightly
 index (`--apply-flags`, in the job above), or now:
 
@@ -1146,6 +1150,16 @@ archivis flags apply               # move it
   Apple Photos, iPhoto, Aperture or Capture One library is never moved:
   remove it in that app. Anything left where it was is listed in the log
   with the reason.
+- A photo already in slow storage that is then flagged **Delete** keeps
+  the same folders in the delete location
+  (`/Volumes/Cold/to-delete/Archive1/2024/trip/a.NEF`).
+- A run that is killed while copying between drives can leave a partial
+  file named like `a.NEF.archivis-moving-123456` in the location. It is
+  never used or removed by a later run; delete it.
+- With `index --prune --apply-flags`, a night on which the flags can't all
+  be applied (a location's drive is unplugged, or a move fails) prunes
+  nothing: a file that was moved but not recorded must not be taken for a
+  deleted one. Pruning resumes once the flags apply cleanly.
 - A flag changed while files are being moved counts: the decision is
   checked again before each file and once more as the catalogue is
   updated, and a file already moved for a flag that has changed is put

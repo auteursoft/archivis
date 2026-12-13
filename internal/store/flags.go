@@ -105,17 +105,28 @@ func (s *Store) Flags(user int64, ids []int64) (map[int64]int, error) {
 	return out, nil
 }
 
+// queryer is a database or a transaction on it.
+type queryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 // Deciders are the accounts whose flags decide what is moved: the active
 // admins, or the shared list (0) when there are no accounts.
-func (s *Store) Deciders() ([]int64, error) {
-	has, err := s.HasUsers()
-	if err != nil {
+func (s *Store) Deciders() ([]int64, error) { return deciders(s.DB) }
+
+// deciders reads the deciders as q sees them: inside a transaction, the
+// ones of the moment it decides for (an admin disabled or demoted just
+// before no longer counts).
+func deciders(q queryer) ([]int64, error) {
+	var n int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
 		return nil, err
 	}
-	if !has {
+	if n == 0 {
 		return []int64{0}, nil
 	}
-	rows, err := s.DB.Query(`SELECT id FROM users WHERE role = ? AND disabled_at IS NULL ORDER BY id`, RoleAdmin)
+	rows, err := q.Query(`SELECT id FROM users WHERE role = ? AND disabled_at IS NULL ORDER BY id`, RoleAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -345,13 +356,15 @@ func (s *Store) Decided(flag int) ([]DecidedPhoto, error) {
 }
 
 // decidedIn reports whether, as tx sees it now, every decider who flagged
-// the photo gave it flag (and at least one did).
-func decidedIn(tx *sql.Tx, deciders []int64, id int64, flag int) (bool, error) {
-	if len(deciders) == 0 {
-		return false, nil
+// the photo gave it flag (and at least one did). Who decides is read in tx
+// too.
+func decidedIn(tx *sql.Tx, id int64, flag int) (bool, error) {
+	deciders, err := deciders(tx)
+	if err != nil || len(deciders) == 0 {
+		return false, err
 	}
 	var lo, hi sql.NullInt64
-	err := tx.QueryRow(`SELECT MIN(flag), MAX(flag) FROM flags WHERE photo_id = ? AND user_id IN (`+placeholders(len(deciders))+`)`,
+	err = tx.QueryRow(`SELECT MIN(flag), MAX(flag) FROM flags WHERE photo_id = ? AND user_id IN (`+placeholders(len(deciders))+`)`,
 		append([]any{id}, int64sToAny(deciders)...)...).Scan(&lo, &hi)
 	if err != nil {
 		return false, err
@@ -361,16 +374,12 @@ func decidedIn(tx *sql.Tx, deciders []int64, id int64, flag int) (bool, error) {
 
 // StillDecided reports whether the photo is decided as flag right now.
 func (s *Store) StillDecided(id int64, flag int) (bool, error) {
-	ds, err := s.Deciders()
-	if err != nil {
-		return false, err
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	return decidedIn(tx, ds, id, flag)
+	return decidedIn(tx, id, flag)
 }
 
 // AcceptSuggestions gives user's flag to each of the photos ids that, as
@@ -379,7 +388,12 @@ func (s *Store) StillDecided(id int64, flag int) (bool, error) {
 // returns how many it flagged. A photo a decider flagged or cleared
 // meanwhile, or whose suggestions differ, is left as it is.
 func (s *Store) AcceptSuggestions(user int64, ids []int64) (int, error) {
-	ds, err := s.Deciders()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	ds, err := deciders(tx)
 	if err != nil {
 		return 0, err
 	}
@@ -387,11 +401,6 @@ func (s *Store) AcceptSuggestions(user int64, ids []int64) (int, error) {
 	for _, d := range ds {
 		decider[d] = true
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	n := 0
 	now := time.Now().Unix()
 	for _, id := range ids {
@@ -446,16 +455,12 @@ type FlagMove struct {
 // decided for slow storage: ErrNotDecided if a decider changed their flag
 // while the file was being moved (the caller puts the file back).
 func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided string) error {
-	ds, err := s.Deciders()
-	if err != nil {
-		return err
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if ok, err := decidedIn(tx, ds, id, FlagSlow); err != nil {
+	if ok, err := decidedIn(tx, id, FlagSlow); err != nil {
 		return err
 	} else if !ok {
 		return ErrNotDecided
@@ -484,16 +489,12 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 // MovedToSlow).
 func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, error) {
 	var res PruneResult
-	ds, err := s.Deciders()
-	if err != nil {
-		return res, err
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return res, err
 	}
 	defer tx.Rollback()
-	if ok, err := decidedIn(tx, ds, id, FlagDelete); err != nil {
+	if ok, err := decidedIn(tx, id, FlagDelete); err != nil {
 		return res, err
 	} else if !ok {
 		return res, ErrNotDecided

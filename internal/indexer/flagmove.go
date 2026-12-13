@@ -82,8 +82,8 @@ func markerToken(dir string) (string, error) {
 
 // FlagDirProblem reports why nothing can be moved to a location, or nil:
 // it must be set, be the folder it was when set (not a link elsewhere),
-// hold the marker file with the token the catalogue has, and not have
-// turned up on the system disk.
+// hold the marker file with the token the catalogue has, be apart from the
+// folders indexed now, and not have turned up on the system disk.
 func FlagDirProblem(st *store.Store, l store.FlagLocation) error {
 	dir := l.Dir
 	if dir == "" {
@@ -108,6 +108,22 @@ func FlagDirProblem(st *store.Store, l store.FlagLocation) error {
 		return fmt.Errorf("%s has no %s file (drive not mounted? else set the location again)", dir, StorageMarker)
 	case l.Token == "" || token != l.Token:
 		return fmt.Errorf("the %s file in %s is not the one left when the location was set (another drive, or a copy? set the location again)", StorageMarker, dir)
+	}
+	// the indexed folders now, not those of when the location was set: one
+	// added since may hold it
+	roots, err := st.Roots()
+	if err != nil {
+		return err
+	}
+	for _, r := range roots {
+		for _, rr := range []string{r, resolved(r)} {
+			if store.InDir(dir, rr) {
+				return fmt.Errorf("%s is inside the indexed folder %s: indexing would catalogue the moved files again (index another folder, or set the location elsewhere)", dir, r)
+			}
+			if store.InDir(rr, dir) {
+				return fmt.Errorf("%s holds the indexed folder %s (set the location elsewhere)", dir, r)
+			}
+		}
 	}
 	if !l.SystemDisk {
 		if sys, on := onSystemDisk(st, dir); on {
@@ -222,8 +238,16 @@ func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string,
 // FlagDest is where a photo at path goes under location loc: below the
 // name of the indexed folder (root) that holds it, with its path under
 // that folder kept. A photo under no root, or under a root whose name
-// another root shares, keeps its whole path below loc.
-func FlagDest(loc, path string, roots []string) string {
+// another root shares, keeps its whole path below loc. A photo already in
+// another location (moved, one of which may hold it: slow storage, when it
+// is then flagged for deletion) keeps the path it has below that one,
+// which is the layout it was given there.
+func FlagDest(loc, path string, roots []string, moved ...string) string {
+	for _, m := range moved {
+		if m != "" && path != m && store.InDir(path, m) {
+			return filepath.Join(loc, strings.TrimLeft(path[len(store.TrimDir(m)):], `/\`))
+		}
+	}
 	best := ""
 	for _, r := range roots {
 		if store.InDir(path, r) && path != r && len(r) > len(best) {
@@ -319,6 +343,12 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		what := map[int]string{store.FlagSlow: "slow storage", store.FlagDelete: "the delete location"}[flag]
 		set := map[int]string{store.FlagSlow: "set-cold", store.FlagDelete: "set-delete"}[flag]
 		loc := st.FlagLocation(flag)
+		var others []string // the other location: a photo in it keeps its layout
+		for _, f := range []int{store.FlagSlow, store.FlagDelete} {
+			if f != flag {
+				others = append(others, st.FlagDir(f))
+			}
+		}
 		for i, p := range photos {
 			if err := ctx.Err(); err != nil {
 				return a, err
@@ -333,8 +363,8 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				a.NotReady = append(a.NotReady, fmt.Sprintf("%d photos %s for %s, but %v (archivis flags %s FOLDER)", len(photos)-i, wait, what, err, set))
 				break
 			}
-			dest := FlagDest(loc.Dir, p.Path, roots)
-			why, finish := checkMove(p, loc.Dir, dest)
+			dest := FlagDest(loc.Dir, p.Path, roots, others...)
+			why, finish, at := checkMove(p, loc.Dir, dest)
 			if why != "" {
 				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
 				continue
@@ -359,7 +389,9 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				// an earlier run moved the file and was stopped before it
 				// could say so
 			default:
-				err := moveFile(p.Path, dest, &expect{Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint})
+				want := &expect{Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint}
+				err := moveFile(p.Path, dest, want)
+				at = want.at
 				switch {
 				case errors.Is(err, errChanged):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed; the next index reads it again"})
@@ -373,8 +405,13 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				}
 			}
 			if !o.DryRun {
-				err := recordMove(st, flag, p, dest, &a)
+				err := recordMove(st, flag, p, dest, at, &a)
 				switch {
+				case errors.Is(err, errNotOurs):
+					// what is at dest is not what was moved: nothing to
+					// record, and nothing of ours to put back
+					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("moved to %s, but %v; the catalogue was not changed", dest, err)})
+					continue
 				case errors.Is(err, store.ErrNotDecided):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its flag changed while it was being moved" + putBack(dest, p.Path, "")})
 					continue
@@ -432,8 +469,17 @@ func matchesFingerprint(path string, size int64, want string) bool {
 
 // checkMove says why the photo's file can't be moved to dest ("" if it
 // can), or that an earlier, interrupted run already moved it there
-// (finish): the file is gone from its path and dest holds that very file.
-func checkMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool) {
+// (finish): the file is gone from its path and dest holds that very file,
+// which at describes.
+func checkMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool, at os.FileInfo) {
+	why, finish = canMove(p, loc, dest)
+	if finish {
+		at, _ = os.Lstat(dest)
+	}
+	return why, finish, at
+}
+
+func canMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool) {
 	if store.InAppLibrary(p.Path) {
 		return "it is inside a photo app's library, which only the app may change: remove it there", false
 	}
@@ -469,13 +515,20 @@ func checkMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool)
 	return "", false
 }
 
-// recordMove updates the catalogue for a file now at dest.
-func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, a *FlagApply) error {
+// errNotOurs: what is at a destination is not the file that was moved
+// there.
+var errNotOurs = errors.New("what is there now is not the file that was moved (another program changed or replaced it?)")
+
+// recordMove updates the catalogue for a file now at dest, where the move
+// left it as at: first it checks that dest still is that very file (the
+// same file, size and time), so the catalogue is never pointed at
+// something else that has taken its place since.
+func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at os.FileInfo, a *FlagApply) error {
+	fi, err := os.Lstat(dest)
+	if err != nil || at == nil || !fi.Mode().IsRegular() || !os.SameFile(at, fi) || fi.Size() != p.Size || !fi.ModTime().Equal(at.ModTime()) {
+		return errNotOurs
+	}
 	if flag == store.FlagSlow {
-		fi, err := os.Stat(dest)
-		if err != nil {
-			return err
-		}
 		return st.MovedToSlow(p.ID, p.Path, dest, fi.ModTime().Unix(), p.By)
 	}
 	res, err := st.MovedToDelete(p.ID, p.Path, dest, p.By)
@@ -489,6 +542,7 @@ func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, a 
 type expect struct {
 	Size, MTime int64
 	Fingerprint string
+	at          os.FileInfo // the file as it was checked under its new name
 }
 
 var (
@@ -509,6 +563,7 @@ func (e *expect) unchanged(path string) error {
 	if !fi.Mode().IsRegular() || fi.Size() != e.Size || fi.ModTime().Unix() != e.MTime {
 		return errChanged
 	}
+	e.at = fi
 	return nil
 }
 
@@ -542,6 +597,11 @@ func putAt(from, to string, check func(string) error) error {
 		a, aerr := os.Lstat(from)
 		b, berr := os.Lstat(to)
 		if aerr == nil && berr == nil && os.SameFile(a, b) {
+			if check != nil {
+				if cerr := check(to); cerr != nil {
+					return cerr // both names stay: it is not the file expected
+				}
+			}
 			return os.Remove(from)
 		}
 		return taken(to)
@@ -603,7 +663,7 @@ func moveFile(src, dst string, want *expect) error {
 	}
 	// most likely another disk (EXDEV; Windows and network drives report
 	// it in other ways): copy instead. If that fails too, say both.
-	was, err := copyVerified(src, dst, want)
+	was, placed, err := copyVerified(src, dst, want)
 	if err != nil {
 		if errors.Is(merr, syscall.EXDEV) || errors.Is(err, errExists) || errors.Is(err, errChanged) {
 			return err
@@ -616,6 +676,10 @@ func moveFile(src, dst string, want *expect) error {
 		os.Remove(dst) // our copy, of what the file was
 		return errChanged
 	}
+	// and only while the copy is still there, as it was checked
+	if at, err := os.Lstat(dst); err != nil || !os.SameFile(placed, at) || at.Size() != placed.Size() || !at.ModTime().Equal(placed.ModTime()) {
+		return fmt.Errorf("the copy at %s was changed or replaced by another program; the original stays", dst)
+	}
 	if err := os.Remove(src); err != nil {
 		os.Remove(dst) // one copy only: the original, where the catalogue has it
 		return fmt.Errorf("copied, but the original could not be removed: %w", err)
@@ -623,78 +687,96 @@ func moveFile(src, dst string, want *expect) error {
 	return nil
 }
 
+// workingSuffix marks the working copy of a file being copied to a
+// location; a random part follows it.
+const workingSuffix = ".archivis-moving-"
+
 // copyVerified copies src to dst, keeping its modification time, and
 // checks the copy is the same size and content as the original and, with
 // want, as the catalogue has it. dst is never replaced (see putAt). It
-// returns the original as it was when read.
-func copyVerified(src, dst string, want *expect) (was os.FileInfo, err error) {
+// returns the original as it was when read, and the copy as it was
+// checked.
+func copyVerified(src, dst string, want *expect) (was, placed os.FileInfo, err error) {
 	li, err := os.Lstat(src)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer in.Close()
 	fi, err := in.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !fi.Mode().IsRegular() || !os.SameFile(li, fi) { // a link put in its place
-		return nil, errChanged
+		return nil, nil, errChanged
 	}
 	if want != nil && (fi.Size() != want.Size || fi.ModTime().Unix() != want.MTime) {
-		return nil, errChanged
+		return nil, nil, errChanged
 	}
-	tmp := dst + ".archivis-moving"
-	os.Remove(tmp) // a working copy a stopped run left
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	// a working copy under a name of its own, made exclusively: nothing
+	// that is there is ever removed to make room for it, not even what a
+	// stopped run left (it stays, named ….archivis-moving-…)
+	out, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+workingSuffix+"*")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	tmp := out.Name()
 	defer func() {
 		if err != nil {
 			out.Close()
-			os.Remove(tmp)
+			os.Remove(tmp) // made by this call
 		}
 	}()
 	if _, err = io.Copy(out, in); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err = out.Sync(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err = out.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err = os.Chtimes(tmp, time.Now(), fi.ModTime()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	os.Chmod(tmp, fi.Mode().Perm()) // as the original, where the disk has permissions
 	a, err := Fingerprint(src, fi.Size())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	b, err := Fingerprint(tmp, fi.Size())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ti, err := os.Stat(tmp)
+	// described through an open file, so that it can be told to be the
+	// same file once it has its final name (Windows asks by name otherwise)
+	tf, err := os.Open(tmp)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	ti, err := tf.Stat()
+	tf.Close()
+	if err != nil {
+		return nil, nil, err
 	}
 	if a != b || ti.Size() != fi.Size() {
 		err = fmt.Errorf("the copy at %s differs from the original", tmp)
-		return nil, err
+		return nil, nil, err
 	}
 	if want != nil && want.Fingerprint != "" && b != want.Fingerprint && !(len(want.Fingerprint) == 24 && matchesFingerprint(tmp, ti.Size(), want.Fingerprint)) {
 		err = errChanged // same size and time as catalogued, other content
-		return nil, err
+		return nil, nil, err
 	}
 	if err = putAt(tmp, dst, nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return fi, nil
+	if want != nil {
+		want.at = ti
+	}
+	return fi, ti, nil
 }
 
 // dirNames is a folder's file names, read once per run.
@@ -773,7 +855,7 @@ func moveSidecars(src, dst string, cache map[string]*dirNames, logf func(string,
 		from := filepath.Join(dir, n)
 		var err error
 		if copyOnly {
-			_, err = copyVerified(from, to, nil)
+			_, _, err = copyVerified(from, to, nil)
 		} else if err = moveFile(from, to, nil); err == nil {
 			delete(d.names, n)
 		}

@@ -436,12 +436,7 @@ func runIndex(g *globals, args []string) error {
 		if *prune && runErr == nil {
 			pj = &pruneJob{folders: asked, notReady: notReady, gaps: ix.Stats.Gaps.Load()}
 		}
-		if *applyFl {
-			// before pruning: a moved file's entry is updated or removed
-			// here, so nothing of it is left for prune to judge
-			applyFlags(ctx, cat.Store, indexer.FlagApplyOptions{}, os.Stderr)
-		}
-		cleanUpAfterIndex(ctx, cat.Store, pj, os.Stderr)
+		flagsThenCleanUp(ctx, cat.Store, *applyFl, pj, os.Stderr)
 	}
 	if !*noMatch && ctx.Err() == nil {
 		// The photos are indexed either way; a failure here only means named

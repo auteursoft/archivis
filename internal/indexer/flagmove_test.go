@@ -321,8 +321,8 @@ func TestApplyFlagsBetweenDisks(t *testing.T) {
 	if err != nil || exists(src) || fi.Size() != 5000 || fi.ModTime().Unix() != mtime.Unix() {
 		t.Fatalf("after the copy: %v %v", fi, err)
 	}
-	if exists(dst + ".archivis-moving") {
-		t.Fatal("the working copy was left behind")
+	if left := working(dst); len(left) != 0 {
+		t.Fatalf("the working copy was left behind: %v", left)
 	}
 	ps, _ := f.st.Photos([]int64{f.ids["x/a.jpg"]})
 	if ps[0].Path != dst || ps[0].MTime != mtime.Unix() {
@@ -335,14 +335,14 @@ func TestCopyVerifiedNeverReplaces(t *testing.T) {
 	src, dst := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	os.WriteFile(src, []byte("new"), 0o644)
 	os.WriteFile(dst, []byte("old"), 0o644)
-	if _, err := copyVerified(src, dst, nil); !errors.Is(err, errExists) {
+	if _, _, err := copyVerified(src, dst, nil); !errors.Is(err, errExists) {
 		t.Fatal("copied over an existing file")
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "old" {
 		t.Fatalf("the existing file now holds %q", b)
 	}
-	if exists(dst + ".archivis-moving") {
-		t.Fatal("the working copy was left behind")
+	if left := working(dst); len(left) != 0 {
+		t.Fatalf("the working copy was left behind: %v", left)
 	}
 	if err := moveFile(src, dst, nil); !errors.Is(err, errExists) || !exists(src) {
 		t.Fatal("moved over an existing file, or lost the original")
@@ -450,6 +450,16 @@ func TestFlagDest(t *testing.T) {
 		{j("elsewhere", "q.jpg"), j("cold", "elsewhere", "q.jpg")}, // under no indexed folder
 	} {
 		if got := FlagDest(j("cold"), c.path, roots); got != c.want {
+			t.Errorf("%s -> %s, want %s", c.path, got, c.want)
+		}
+	}
+	// from slow storage to the delete location: the layout it has there
+	for _, c := range []struct{ path, want string }{
+		{j("cold", "Archive1", "2024", "x.jpg"), j("trash", "Archive1", "2024", "x.jpg")},
+		{j("cold", "a", "Photos", "z.jpg"), j("trash", "a", "Photos", "z.jpg")},
+		{j("vol", "Archive1", "2024", "x.jpg"), j("trash", "Archive1", "2024", "x.jpg")}, // not in slow storage
+	} {
+		if got := FlagDest(j("trash"), c.path, roots, "", j("cold")+sep); got != c.want {
 			t.Errorf("%s -> %s, want %s", c.path, got, c.want)
 		}
 	}
@@ -791,7 +801,7 @@ func TestApplyFlagsFileChangesDuringTheMove(t *testing.T) {
 			if b, _ := os.ReadFile(src); string(b) != c.holds {
 				t.Fatalf("the file holds %q, want %q", b, c.holds)
 			}
-			if exists(dst) || exists(dst+".archivis-moving") || f.path(f.ids["a.jpg"]) != src {
+			if exists(dst) || len(working(dst)) != 0 || f.path(f.ids["a.jpg"]) != src {
 				t.Fatalf("something was left at the destination, or the catalogue changed (%q)", f.path(f.ids["a.jpg"]))
 			}
 		})
@@ -831,7 +841,7 @@ func TestApplyFlagsNeverReplaces(t *testing.T) {
 			if b, _ := os.ReadFile(dst); string(b) != "someone else's" {
 				t.Fatalf("the file at the destination now holds %q", b)
 			}
-			if b, _ := os.ReadFile(src); string(b) != "aaaaaa" || f.path(f.ids["a.jpg"]) != src || exists(dst+".archivis-moving") {
+			if b, _ := os.ReadFile(src); string(b) != "aaaaaa" || f.path(f.ids["a.jpg"]) != src || len(working(dst)) != 0 {
 				t.Fatalf("the photo: %q, catalogued at %q", b, f.path(f.ids["a.jpg"]))
 			}
 			// and with nothing in the way, this kind of disk moves it
@@ -877,5 +887,191 @@ func TestApplyFlagsAfterAStoppedLink(t *testing.T) {
 	}
 	if fi, _ := os.Stat(dst("b.jpg")); fi == nil || fi.Size() != 0 || !exists(f.src("b.jpg")) {
 		t.Fatal("the empty file was written over, or the photo moved")
+	}
+}
+
+// working lists the working copies left beside dst.
+func working(dst string) []string {
+	m, _ := filepath.Glob(dst + workingSuffix + "*")
+	return m
+}
+
+// The catalogue is updated only for the very file the move left at the
+// destination: if something else has taken its place since (or it is
+// gone), nothing is recorded.
+func TestRecordMoveChecksTheFile(t *testing.T) {
+	for name, spoil := range map[string]func(dst string){
+		"replaced": func(dst string) {
+			os.Remove(dst)
+			os.WriteFile(dst, []byte("something else entirely"), 0o644)
+		},
+		"gone": func(dst string) { os.Remove(dst) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+			f.flag("a.jpg", store.FlagSlow)
+			ps, _ := f.st.Decided(store.FlagSlow)
+			p := ps[0]
+			dst := filepath.Join(f.cold, "Archive1", "a.jpg")
+			want := &expect{Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint}
+			if err := moveFile(p.Path, dst, want); err != nil || want.at == nil {
+				t.Fatalf("move: %v %v", err, want.at)
+			}
+			spoil(dst)
+			var a FlagApply
+			if err := recordMove(f.st, store.FlagSlow, p, dst, want.at, &a); !errors.Is(err, errNotOurs) {
+				t.Fatalf("recorded a move to a file that is not the one moved: %v", err)
+			}
+			if f.path(f.ids["a.jpg"]) != p.Path {
+				t.Fatalf("the catalogue now has %q", f.path(f.ids["a.jpg"]))
+			}
+			if _, total, _ := f.st.FlagMoves(10, 0); total != 0 {
+				t.Fatal("a move was logged")
+			}
+		})
+	}
+	// untouched, it is recorded
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.Failed) != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// Between disks, the original is removed only while the checked copy is
+// still at the destination: if another program replaces the copy first,
+// the original stays, the catalogue is not changed, and what the other
+// program put there is left alone.
+func TestApplyFlagsCopyReplacedBeforeTheOriginalGoes(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+	otherDisk(t)
+	inner := linkFile
+	t.Cleanup(func() { linkFile = inner })
+	linkFile = func(a, b string) error {
+		err := inner(a, b)
+		if b == dst && err == nil { // the copy has its name: now another program replaces it
+			os.Remove(dst)
+			os.WriteFile(dst, []byte("someone else's"), 0o644)
+		}
+		return err
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "changed or replaced by another program; the original stays") {
+		t.Fatalf("%+v", a)
+	}
+	if b, _ := os.ReadFile(src); string(b) != "aaaaaa" || f.path(f.ids["a.jpg"]) != src {
+		t.Fatalf("the original holds %q, catalogued at %q", b, f.path(f.ids["a.jpg"]))
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "someone else's" {
+		t.Fatalf("the other program's file now holds %q", b)
+	}
+}
+
+// A copy's working file has a name of its own: a file or folder that
+// happens to be named like one is not removed to make room.
+func TestCopyLeavesOtherFilesAlone(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaaaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	dst := filepath.Join(f.cold, "Archive1", "a.jpg")
+	otherDisk(t)
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	theirs, dir := dst+".archivis-moving", dst+".archivis-moving-1"
+	os.WriteFile(theirs, []byte("not Archivis's"), 0o644)
+	os.Mkdir(dir, 0o755)
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 1 || len(a.Failed)+len(a.Skipped) != 0 || !exists(dst) {
+		t.Fatalf("%+v", a)
+	}
+	if b, _ := os.ReadFile(theirs); string(b) != "not Archivis's" {
+		t.Fatalf("a file named like a working copy was removed or changed: %q", b)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatal("a folder named like a working copy was removed")
+	}
+	if left := working(dst); len(left) != 1 || left[0] != dir {
+		t.Fatalf("working copies left: %v", left)
+	}
+}
+
+// A location is checked against the folders indexed now: one that a
+// folder indexed later holds is not used.
+func TestFlagDirRootsAddedLater(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	loc := f.st.FlagLocation(store.FlagSlow)
+	if err := FlagDirProblem(f.st, loc); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(filepath.Dir(f.root), "more")
+	os.MkdirAll(extra, 0o755)
+	inside, err := SetFlagDir(f.st, store.FlagDelete, extra, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the delete location's folder becomes an indexed one; slow storage
+	// gets an indexed folder inside it
+	sub := filepath.Join(f.cold, "sub")
+	os.MkdirAll(sub, 0o755)
+	if err := f.st.RecordRoots([]string{inside, sub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := FlagDirProblem(f.st, f.st.FlagLocation(store.FlagDelete)); err == nil || !strings.Contains(err.Error(), "is inside the indexed folder "+inside) {
+		t.Fatalf("a location that is now an indexed folder: %v", err)
+	}
+	if err := FlagDirProblem(f.st, loc); err == nil || !strings.Contains(err.Error(), "holds the indexed folder "+sub) {
+		t.Fatalf("a location that now holds an indexed folder: %v", err)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 0 || len(a.NotReady) != 1 || !exists(f.src("a.jpg")) {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// A photo in slow storage that is then flagged for deletion keeps, in the
+// delete location, the layout it has in slow storage: not the whole path
+// of the slow-storage folder.
+func TestApplyFlagsDeleteFromSlowStorage(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/trip/a.jpg": "aaa", "2024/trip/a.xmp": "x"})
+	f.flag("2024/trip/a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	inCold := filepath.Join(f.cold, "Archive1", "2024", "trip", "a.jpg")
+	f.flag("2024/trip/a.jpg", store.FlagDelete)
+	a := f.apply(FlagApplyOptions{})
+	if !reflect.DeepEqual(a.Deleted, []string{inCold}) || len(a.Skipped)+len(a.Failed) != 0 {
+		t.Fatalf("%+v", a)
+	}
+	want := filepath.Join(f.trash, "Archive1", "2024", "trip", "a.jpg")
+	if !exists(want) || exists(inCold) || !exists(strings.TrimSuffix(want, ".jpg")+".xmp") {
+		t.Fatalf("the file is not at %s", want)
+	}
+	if ents, _ := os.ReadDir(f.trash); len(ents) != 2 { // the marker and Archive1
+		t.Fatalf("the delete location holds %v", ents)
+	}
+	if f.path(f.ids["2024/trip/a.jpg"]) != "" {
+		t.Fatal("the deleted photo is still catalogued")
+	}
+}
+
+// Finishing a stopped link checks the file too: one that changed just
+// then keeps both its names and is left for the next index.
+func TestApplyFlagsStoppedLinkOfAChangedFile(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err := os.Link(src, dst); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	during(t, func(_, _ string) { os.WriteFile(src, []byte("edited just now"), 0o644) })
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Slow) != 0 || len(a.Failed) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "changed since it was indexed") {
+		t.Fatalf("%+v", a)
+	}
+	if !exists(src) || !exists(dst) || f.path(f.ids["a.jpg"]) != src {
+		t.Fatalf("the file lost a name, or the catalogue changed (%q)", f.path(f.ids["a.jpg"]))
 	}
 }

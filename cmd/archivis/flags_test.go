@@ -172,3 +172,33 @@ func TestApplyFlagsReport(t *testing.T) {
 		}
 	})
 }
+
+// index --apply-flags --prune: when the flags could not all be applied,
+// nothing is pruned that night. A file that was moved but could not be
+// recorded is missing from its folder, and must not be taken for deleted.
+func TestFlagsFailureHoldsPrune(t *testing.T) {
+	g, root, ids := flagsCatalogue(t)
+	withStore(t, g, func(st *store.Store) {
+		st.SetFlag(0, ids["a.jpg"], store.FlagSlow) // no location set: applying fails
+		if err := os.Remove(filepath.Join(root, "b.jpg")); err != nil {
+			t.Fatal(err)
+		}
+		pj := &pruneJob{folders: []string{root}}
+		var log bytes.Buffer
+		flagsThenCleanUp(context.Background(), st, true, pj, &log)
+		if n := st.Count(false); n != 2 {
+			t.Fatalf("%d photos catalogued after a failed apply, want 2 (nothing pruned):\n%s", n, log.String())
+		}
+		for _, want := range []string{"error: flags: 1 photos wait for slow storage", "error: not removing deleted photos", "the flagged files could not all be moved"} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("log lacks %q:\n%s", want, log.String())
+			}
+		}
+		// without --apply-flags (or once the flags apply), prune runs
+		log.Reset()
+		flagsThenCleanUp(context.Background(), st, false, pj, &log)
+		if n := st.Count(false); n != 1 || !strings.Contains(log.String(), "pruned: removed 1 deleted photos") {
+			t.Fatalf("%d photos catalogued, want 1:\n%s", n, log.String())
+		}
+	})
+}
