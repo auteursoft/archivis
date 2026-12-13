@@ -329,6 +329,20 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		return a, err
 	}
 	dirs := map[string]*dirNames{}
+	// moves an earlier run started and did not finish
+	started := map[int64]store.MoveStarted{}
+	ms, err := st.MovesStarted()
+	if err != nil {
+		return a, err
+	}
+	for _, m := range ms {
+		started[m.Photo] = m
+	}
+	if !o.DryRun {
+		if err := undoStoppedMoves(st, ms, roots, &a, logf); err != nil {
+			return a, err
+		}
+	}
 	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
 		if o.Only != 0 && o.Only != flag {
 			continue
@@ -364,10 +378,28 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				break
 			}
 			dest := FlagDest(loc.Dir, p.Path, roots, others...)
-			why, finish, at := checkMove(p, loc.Dir, dest)
+			// only through real folders: a link below the location could
+			// lead anywhere, an indexed folder included
+			if err := folderUnder(loc.Dir, filepath.Dir(dest), false); err != nil {
+				a.Failed = append(a.Failed, SkippedMove{p.Path, err.Error()})
+				continue
+			}
+			// a file found at dest is this photo's only if a move of it
+			// to there was started (and cut short), and its own folder is
+			// there to show the file has gone from it
+			m, was := started[p.ID]
+			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
+			why, finish, at := checkMove(p, loc.Dir, dest, ours)
 			if why != "" {
 				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
 				continue
+			}
+			// whatever happens next, the note of a move goes once the
+			// file is (still, or again) where the catalogue has it
+			settle := func() {
+				if _, err := os.Lstat(p.Path); err == nil {
+					st.EndMove(p.ID)
+				}
 			}
 			// the list was read when the run began: is this still decided?
 			still, err := st.StillDecided(p.ID, flag)
@@ -388,6 +420,9 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 					// failure, so that nothing takes it for deleted
 					a.Failed = append(a.Failed, SkippedMove{p.Path, why})
 				}
+				if !o.DryRun {
+					settle()
+				}
 				continue
 			}
 			switch {
@@ -397,18 +432,28 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				// an earlier run moved the file and was stopped before it
 				// could say so
 			default:
+				if err := folderUnder(loc.Dir, filepath.Dir(dest), true); err != nil {
+					a.Failed = append(a.Failed, SkippedMove{p.Path, err.Error()})
+					continue
+				}
+				// noted first: if this run is cut short, the next knows
+				// the file at dest for this photo's
+				if err := st.StartMove(p.ID, flag, p.Path, dest); err != nil {
+					return a, err
+				}
 				want := &expect{Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint}
 				err := moveFile(p.Path, dest, want)
 				at = want.at
 				switch {
 				case errors.Is(err, errChanged):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed; the next index reads it again"})
-					continue
 				case errors.Is(err, errExists):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, err.Error()})
-					continue
 				case err != nil:
 					a.Failed = append(a.Failed, SkippedMove{p.Path, err.Error()})
+				}
+				if err != nil {
+					settle()
 					continue
 				}
 			}
@@ -419,6 +464,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 					// what is at dest is not what was moved: nothing to
 					// record, and nothing of ours to put back
 					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("moved to %s, but %v; the catalogue was not changed", dest, err)})
+					settle()
 					continue
 				case errors.Is(err, store.ErrNotDecided):
 					said, back := putBack(dest, p.Path, "")
@@ -428,6 +474,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 					} else {
 						a.Failed = append(a.Failed, SkippedMove{p.Path, why}) // as above
 					}
+					settle()
 					continue
 				case err != nil:
 					msg := fmt.Sprintf("moved to %s, but the catalogue could not be updated: %v", dest, err)
@@ -439,6 +486,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 						}
 					}
 					a.Failed = append(a.Failed, SkippedMove{p.Path, msg})
+					settle()
 					continue
 				}
 				a.Sidecars += moveSidecars(p.Path, dest, dirs, logf)
@@ -457,6 +505,114 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		}
 	}
 	return a, nil
+}
+
+// sourceFolderThere reports whether the folder a photo's file was in can
+// be seen: it exists, and the indexed folder holding it is not empty. If
+// not (a drive that is not mounted), the file being absent says nothing
+// about where it is.
+func sourceFolderThere(path string, roots []string) bool {
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil || !fi.IsDir() {
+		return false
+	}
+	for _, r := range roots {
+		if store.InDir(path, r) {
+			if ents, err := os.ReadDir(r); err != nil || len(ents) == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// folderUnder checks that dir, below the location loc, is reached through
+// real folders only, making the missing ones if create: a symbolic link
+// (or a file) on the way is refused, since what is moved through it would
+// land wherever it leads.
+func folderUnder(loc, dir string, create bool) error {
+	rel, err := filepath.Rel(loc, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s is not under %s", dir, loc)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := loc
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil && os.IsNotExist(err) {
+			if !create {
+				return nil // nothing below it exists either
+			}
+			if err := os.Mkdir(cur, 0o755); err != nil && !os.IsExist(err) {
+				return err
+			}
+			fi, err = os.Lstat(cur)
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() || fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return fmt.Errorf("%s is a link or a file, not a folder: nothing is moved through it (remove it)", cur)
+		}
+	}
+	return nil
+}
+
+// undoStoppedMoves deals with the moves an earlier run started and did
+// not finish whose photo is no longer flagged that way (those still
+// decided are finished by the run itself). If the file is where the
+// catalogue has it, the note just goes. If it is at the destination
+// instead, it is put back; where that can't be done (the location is not
+// ready, or its old place is taken) the photo is listed as failed: its
+// file is not where the catalogue has it, and must not be taken for
+// deleted.
+func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a *FlagApply, logf func(string, ...any)) error {
+	for _, m := range ms {
+		ps, err := st.Photos([]int64{m.Photo})
+		if err != nil {
+			return err
+		}
+		if len(ps) != 1 || ps[0].Path != m.From {
+			st.EndMove(m.Photo) // the photo has gone, or is elsewhere: nothing to undo
+			continue
+		}
+		p := ps[0]
+		still, err := st.StillDecided(m.Photo, m.Kind)
+		if err != nil {
+			return err
+		}
+		if still {
+			continue
+		}
+		if _, err := os.Lstat(m.From); err == nil {
+			st.EndMove(m.Photo) // where the catalogue has it
+			continue
+		}
+		if !sourceFolderThere(m.From, roots) {
+			continue // its drive is not there: nothing can be told yet
+		}
+		why := "its flag changed after an earlier run was stopped while moving it"
+		if err := FlagDirProblem(st, st.FlagLocation(m.Kind)); err != nil {
+			a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("%s; it may be at %s, but %v", why, m.To, err)})
+			continue
+		}
+		di, err := os.Lstat(m.To)
+		if err != nil || !di.Mode().IsRegular() || di.Size() != p.Size || !matchesFingerprint(m.To, di.Size(), p.Fingerprint) {
+			st.EndMove(m.Photo) // not at the destination either: the file is missing
+			continue
+		}
+		said, back := putBack(m.To, m.From, "")
+		if !back {
+			a.Failed = append(a.Failed, SkippedMove{m.From, why + said})
+			continue
+		}
+		st.EndMove(m.Photo)
+		a.Skipped = append(a.Skipped, SkippedMove{m.From, why + said})
+		logf("put back %s <- %s\n", m.From, m.To)
+	}
+	return nil
 }
 
 // putBack moves a file whose move is no longer wanted from dest back to
@@ -486,16 +642,19 @@ func matchesFingerprint(path string, size int64, want string) bool {
 // checkMove says why the photo's file can't be moved to dest ("" if it
 // can), or that an earlier, interrupted run already moved it there
 // (finish): the file is gone from its path and dest holds that very file,
-// which at describes.
-func checkMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool, at os.FileInfo) {
-	why, finish = canMove(p, loc, dest)
+// which at describes. That is believed only with ours: a move of this
+// photo to dest was noted as started and not as finished. Without it, a
+// file at dest is someone's copy, however alike, and the photo's own file
+// is just missing.
+func checkMove(p store.DecidedPhoto, loc, dest string, ours bool) (why string, finish bool, at os.FileInfo) {
+	why, finish = canMove(p, loc, dest, ours)
 	if finish {
 		at, _ = os.Lstat(dest)
 	}
 	return why, finish, at
 }
 
-func canMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool) {
+func canMove(p store.DecidedPhoto, loc, dest string, ours bool) (why string, finish bool) {
 	if store.InAppLibrary(p.Path) {
 		return "it is inside a photo app's library, which only the app may change: remove it there", false
 	}
@@ -506,7 +665,7 @@ func canMove(p store.DecidedPhoto, loc, dest string) (why string, finish bool) {
 	fi, err := os.Lstat(p.Path)
 	switch {
 	case err != nil && os.IsNotExist(err):
-		if derr == nil && di.Mode().IsRegular() && di.Size() == p.Size && matchesFingerprint(dest, di.Size(), p.Fingerprint) {
+		if ours && derr == nil && di.Mode().IsRegular() && di.Size() == p.Size && matchesFingerprint(dest, di.Size(), p.Fingerprint) {
 			return "", true
 		}
 		return "its file is not there (drive not mounted, or moved?)", false

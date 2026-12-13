@@ -139,6 +139,31 @@ func (f *flagMoveFixture) src(rel string) string {
 	return filepath.Join(f.root, filepath.FromSlash(rel))
 }
 
+// stoppedMove leaves rel as a run cut short leaves a file: at its
+// destination, noted as being moved, the catalogue not yet told. It
+// returns the destination.
+func (f *flagMoveFixture) stoppedMove(rel string, flag int) string {
+	f.t.Helper()
+	dst := filepath.Join(f.st.FlagDir(flag), "Archive1", filepath.FromSlash(rel))
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err := os.Rename(f.src(rel), dst); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.st.StartMove(f.ids[rel], flag, f.src(rel), dst); err != nil {
+		f.t.Fatal(err)
+	}
+	return dst
+}
+
+func (f *flagMoveFixture) movesStarted() []store.MoveStarted {
+	f.t.Helper()
+	ms, err := f.st.MovesStarted()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return ms
+}
+
 func (f *flagMoveFixture) flag(rel string, flag int) {
 	f.t.Helper()
 	if err := f.st.SetFlag(0, f.ids[rel], flag); err != nil {
@@ -355,19 +380,14 @@ func TestCopyVerifiedNeverReplaces(t *testing.T) {
 // A run stopped after moving a file but before saying so is finished by
 // the next: the catalogue catches up, and the file is not "missing".
 func TestApplyFlagsFinishesAnInterruptedMove(t *testing.T) {
-	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb", "stays.jpg": "c"})
 	f.flag("a.jpg", store.FlagSlow)
 	f.flag("b.jpg", store.FlagDelete)
-	for rel, loc := range map[string]string{"a.jpg": f.cold, "b.jpg": f.trash} { // moved, not recorded
-		dst := filepath.Join(loc, "Archive1", rel)
-		os.MkdirAll(filepath.Dir(dst), 0o755)
-		if err := os.Rename(filepath.Join(f.root, rel), dst); err != nil {
-			t.Fatal(err)
-		}
-	}
+	f.stoppedMove("a.jpg", store.FlagSlow) // moved, not recorded
+	f.stoppedMove("b.jpg", store.FlagDelete)
 	a := f.apply(FlagApplyOptions{})
-	if a.Finished != 2 || len(a.Skipped)+len(a.Failed) != 0 {
-		t.Fatalf("%+v", a)
+	if a.Finished != 2 || len(a.Skipped)+len(a.Failed) != 0 || len(f.movesStarted()) != 0 {
+		t.Fatalf("%+v; moves still noted: %v", a, f.movesStarted())
 	}
 	if got := f.path(f.ids["a.jpg"]); got != filepath.Join(f.cold, "Archive1", "a.jpg") {
 		t.Fatalf("slow-storage photo catalogued at %q", got)
@@ -679,10 +699,7 @@ func TestApplyFlagsRechecksTheDecision(t *testing.T) {
 			loc := f.st.FlagDir(flag)
 			dst := func(rel string) string { return filepath.Join(loc, "Archive1", rel) }
 			// an earlier run moved one file and was stopped before saying so
-			os.MkdirAll(filepath.Dir(dst(stopped)), 0o755)
-			if err := os.Rename(f.src(stopped), dst(stopped)); err != nil {
-				t.Fatal(err)
-			}
+			f.stoppedMove(stopped, flag)
 			during(t, func(_, _ string) {
 				f.flag(moving, store.FlagKeep) // the file being moved right now
 				f.flag(next, store.FlagNone)   // one whose turn has not come
@@ -803,6 +820,9 @@ func TestApplyFlagsFileChangesDuringTheMove(t *testing.T) {
 			}
 			if exists(dst) || len(working(dst)) != 0 || f.path(f.ids["a.jpg"]) != src {
 				t.Fatalf("something was left at the destination, or the catalogue changed (%q)", f.path(f.ids["a.jpg"]))
+			}
+			if ms := f.movesStarted(); len(ms) != 0 { // the file is where it was: no move is under way
+				t.Fatalf("a move is still noted: %+v", ms)
 			}
 		})
 	}
@@ -1087,10 +1107,7 @@ func TestApplyFlagsPutBackFails(t *testing.T) {
 	o := f.order(store.FlagSlow)
 	moving, stopped := o[0], o[1]
 	dst := func(rel string) string { return filepath.Join(f.cold, "Archive1", rel) }
-	os.MkdirAll(filepath.Dir(dst(stopped)), 0o755)
-	if err := os.Rename(f.src(stopped), dst(stopped)); err != nil { // an earlier run, stopped
-		t.Fatal(err)
-	}
+	f.stoppedMove(stopped, store.FlagSlow) // an earlier run, stopped
 	inner := linkFile
 	t.Cleanup(func() { linkFile = inner })
 	first := true
@@ -1151,5 +1168,182 @@ func TestApplyFlagsChangedFileCannotGoBack(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(src); string(b) != "in the way" || f.path(f.ids["a.jpg"]) != src {
 		t.Fatalf("what was in the way holds %q; catalogued at %q", b, f.path(f.ids["a.jpg"]))
+	}
+}
+
+// A file at the destination is taken for the photo's only if a move of it
+// was started and cut short. An identical file that is simply there, with
+// the photo's own file missing, is someone's copy: nothing is recorded.
+func TestApplyFlagsDoesNotClaimAnIdenticalFile(t *testing.T) {
+	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
+		t.Run(store.FlagName(flag), func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+			f.flag("a.jpg", flag)
+			dst := filepath.Join(f.st.FlagDir(flag), "Archive1", "a.jpg")
+			os.MkdirAll(filepath.Dir(dst), 0o755)
+			os.WriteFile(dst, []byte("aaa"), 0o644) // the same bytes, put there by someone
+			os.Remove(f.src("a.jpg"))
+			a := f.apply(FlagApplyOptions{})
+			if a.Finished != 0 || len(a.Slow)+len(a.Deleted) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "its file is not there") {
+				t.Fatalf("%+v", a)
+			}
+			if f.path(f.ids["a.jpg"]) != f.src("a.jpg") || !exists(dst) {
+				t.Fatalf("catalogued at %q", f.path(f.ids["a.jpg"]))
+			}
+			if _, total, _ := f.st.FlagMoves(10, 0); total != 0 {
+				t.Fatal("a move was logged")
+			}
+		})
+	}
+}
+
+// A run cut short between moving a file and telling the catalogue leaves
+// a note of the move, by which the next run finishes it.
+func TestApplyFlagsNotesTheMoveFirst(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+	f.flag("a.jpg", store.FlagSlow)
+	src, dst := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+	inner := linkFile
+	linkFile = func(a, b string) error { // the run dies once the file has moved
+		if err := inner(a, b); err != nil {
+			return err
+		}
+		os.Remove(a)
+		panic("cut short")
+	}
+	func() {
+		defer func() { linkFile = inner; recover() }()
+		ApplyFlags(context.Background(), f.st, FlagApplyOptions{})
+	}()
+	if exists(src) || !exists(dst) || f.path(f.ids["a.jpg"]) != src {
+		t.Fatal("the run was not cut short where the test means it to be")
+	}
+	if ms := f.movesStarted(); len(ms) != 1 || ms[0] != (store.MoveStarted{Photo: f.ids["a.jpg"], Kind: store.FlagSlow, From: src, To: dst}) {
+		t.Fatalf("moves noted: %+v", ms)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if a.Finished != 1 || len(a.Slow) != 1 || f.path(f.ids["a.jpg"]) != dst || len(f.movesStarted()) != 0 {
+		t.Fatalf("%+v; catalogued at %q; noted: %v", a, f.path(f.ids["a.jpg"]), f.movesStarted())
+	}
+	// a move that does not happen leaves no note
+	f.flag("stays.jpg", store.FlagSlow)
+	os.WriteFile(f.src("stays.jpg"), []byte("edited since"), 0o644)
+	if a := f.apply(FlagApplyOptions{}); len(a.Skipped) != 1 || len(f.movesStarted()) != 0 {
+		t.Fatalf("%+v; noted: %v", a, f.movesStarted())
+	}
+}
+
+// With the photo's drive not there (its folder gone, or an empty mount
+// point), a missing file says nothing: a stopped move is not finished, as
+// its original may still be on that drive.
+func TestApplyFlagsStoppedMoveWithTheDriveAway(t *testing.T) {
+	for name, away := range map[string]func(f *flagMoveFixture){
+		"folder gone": func(f *flagMoveFixture) { os.Rename(f.root, f.root+".away") },
+		"empty mount point": func(f *flagMoveFixture) {
+			os.Rename(f.root, f.root+".away")
+			os.Mkdir(f.root, 0o755)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+			f.flag("a.jpg", store.FlagSlow)
+			dst := f.stoppedMove("a.jpg", store.FlagSlow)
+			away(f)
+			a := f.apply(FlagApplyOptions{})
+			if a.Finished != 0 || len(a.Slow) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "its file is not there") {
+				t.Fatalf("%+v", a)
+			}
+			if f.path(f.ids["a.jpg"]) != f.src("a.jpg") || !exists(dst) || len(f.movesStarted()) != 1 {
+				t.Fatalf("catalogued at %q; noted: %v", f.path(f.ids["a.jpg"]), f.movesStarted())
+			}
+		})
+	}
+}
+
+// A move that was cut short, of a photo whose flag has changed since, is
+// undone: the file is put back. Where it can't be, the photo is listed as
+// failed, since its file is not where the catalogue has it.
+func TestApplyFlagsUndoesAStoppedMoveNoLongerWanted(t *testing.T) {
+	setup := func(t *testing.T) (*flagMoveFixture, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+		f.flag("a.jpg", store.FlagDelete)
+		dst := f.stoppedMove("a.jpg", store.FlagDelete)
+		f.flag("a.jpg", store.FlagKeep) // decided otherwise before the next run
+		return f, dst
+	}
+	t.Run("put back", func(t *testing.T) {
+		f, dst := setup(t)
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Failed) != 0 || len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "its flag changed after an earlier run was stopped while moving it; the file was put back") {
+			t.Fatalf("%+v", a)
+		}
+		if b, _ := os.ReadFile(f.src("a.jpg")); string(b) != "aaa" || exists(dst) || len(f.movesStarted()) != 0 {
+			t.Fatalf("the file holds %q; noted: %v", b, f.movesStarted())
+		}
+		if again := f.apply(FlagApplyOptions{}); !again.Nothing() {
+			t.Fatalf("second run: %+v", again)
+		}
+	})
+	t.Run("its place is taken", func(t *testing.T) {
+		f, dst := setup(t)
+		inner := linkFile
+		t.Cleanup(func() { linkFile = inner })
+		linkFile = func(a, b string) error {
+			if b == f.src("a.jpg") {
+				os.WriteFile(b, []byte("in the way"), 0o644)
+			}
+			return inner(a, b)
+		}
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Skipped) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "could not be put back") || !exists(dst) {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("the location is not ready", func(t *testing.T) {
+		f, dst := setup(t)
+		os.Remove(filepath.Join(f.trash, StorageMarker))
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Skipped) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "it may be at "+dst) || len(f.movesStarted()) != 1 {
+			t.Fatalf("%+v; noted: %v", a, f.movesStarted())
+		}
+	})
+	t.Run("a dry run undoes nothing", func(t *testing.T) {
+		f, dst := setup(t)
+		if a := f.apply(FlagApplyOptions{DryRun: true}); !a.Nothing() || !exists(dst) || len(f.movesStarted()) != 1 {
+			t.Fatalf("%+v", a)
+		}
+	})
+}
+
+// Folders below a location are real folders: a symbolic link among them
+// (which could lead into an indexed folder) is not followed, and nothing
+// is made or moved through it.
+func TestApplyFlagsNoLinksBelowTheLocation(t *testing.T) {
+	for name, link := range map[string]string{"the top folder": "Archive1", "a folder further down": "Archive1/2024"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"2024/trip/a.jpg": "aaa", "other/b.jpg": "bbbb"})
+			f.flag("2024/trip/a.jpg", store.FlagSlow)
+			elsewhere := filepath.Join(f.root, "other") // an indexed folder
+			at := filepath.Join(f.cold, filepath.FromSlash(link))
+			os.MkdirAll(filepath.Dir(at), 0o755)
+			if err := os.Symlink(elsewhere, at); err != nil {
+				t.Skipf("no symbolic links here: %v", err)
+			}
+			for _, dry := range []bool{true, false} {
+				a := f.apply(FlagApplyOptions{DryRun: dry})
+				if len(a.Slow) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, at+" is a link or a file, not a folder") {
+					t.Fatalf("dry run %v: %+v", dry, a)
+				}
+			}
+			if !exists(f.src("2024/trip/a.jpg")) || f.path(f.ids["2024/trip/a.jpg"]) != f.src("2024/trip/a.jpg") {
+				t.Fatal("the photo moved")
+			}
+			if ents, _ := os.ReadDir(elsewhere); len(ents) != 1 {
+				t.Fatalf("the folder the link leads to now holds %v", ents)
+			}
+			if len(f.movesStarted()) != 0 {
+				t.Fatalf("a move was noted: %v", f.movesStarted())
+			}
+		})
 	}
 }

@@ -1160,6 +1160,14 @@ archivis flags apply               # move it
   be applied (a location's drive is unplugged, or a move fails) prunes
   nothing: a file that was moved but not recorded must not be taken for a
   deleted one. Pruning resumes once the flags apply cleanly.
+- Before a file is touched, the move is noted in the catalogue. If a run
+  is cut short (a shutdown), the next one finishes the move from that
+  note, or puts the file back if its flag has changed since. A file that
+  merely sits at a destination, with no such note, is never taken for a
+  photo's, however alike.
+- Folders below a location must be real folders. A symbolic link among
+  them is not followed: the photo stays where it is and the log says
+  which link to remove.
 - A flag changed while files are being moved counts: the decision is
   checked again before each file and once more as the catalogue is
   updated, and a file already moved for a flag that has changed is put

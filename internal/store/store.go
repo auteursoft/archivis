@@ -309,6 +309,18 @@ CREATE TABLE IF NOT EXISTS flag_moves (
 	decided   TEXT NOT NULL DEFAULT ''
 );
 
+-- Moves under way: written before a file is touched, removed once the
+-- catalogue has the move or the file is where it was. A row left by a run
+-- that was cut short is what lets the next one take the file at to_path
+-- for this photo's.
+CREATE TABLE IF NOT EXISTS flag_moving (
+	photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	kind INTEGER NOT NULL,
+	from_path TEXT NOT NULL,
+	to_path TEXT NOT NULL,
+	at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,

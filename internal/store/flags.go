@@ -441,6 +441,48 @@ func (s *Store) AcceptSuggestions(user int64, ids []int64) (int, error) {
 	return n, tx.Commit()
 }
 
+// MoveStarted is a move under way: noted before a photo's file is touched
+// and taken away once the catalogue has the move, or once the file is
+// (still, or again) where it was. One that outlives a run was cut short:
+// only then may a file found at To be taken for this photo's.
+type MoveStarted struct {
+	Photo    int64
+	Kind     int // FlagSlow or FlagDelete
+	From, To string
+}
+
+// StartMove notes that the photo's file is about to be moved from from to
+// to for flag kind.
+func (s *Store) StartMove(photo int64, kind int, from, to string) error {
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO flag_moving (photo_id, kind, from_path, to_path, at) VALUES (?, ?, ?, ?, ?)`,
+		photo, kind, from, to, time.Now().Unix())
+	return err
+}
+
+// EndMove takes the note away: the file was not moved, or was put back.
+func (s *Store) EndMove(photo int64) error {
+	_, err := s.DB.Exec(`DELETE FROM flag_moving WHERE photo_id = ?`, photo)
+	return err
+}
+
+// MovesStarted lists the moves noted and not finished, by photo.
+func (s *Store) MovesStarted() ([]MoveStarted, error) {
+	rows, err := s.DB.Query(`SELECT photo_id, kind, from_path, to_path FROM flag_moving ORDER BY photo_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MoveStarted
+	for rows.Next() {
+		var m MoveStarted
+		if err := rows.Scan(&m.Photo, &m.Kind, &m.From, &m.To); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // FlagMove is a file moved on a decision.
 type FlagMove struct {
 	At       int64
@@ -473,6 +515,9 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 		return fmt.Errorf("photo %d is no longer catalogued at %s", id, from)
 	}
 	if _, err := tx.Exec(`DELETE FROM flags WHERE photo_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM flag_moving WHERE photo_id = ?`, id); err != nil { // done
 		return err
 	}
 	if err := logMove(tx, FlagSlow, from, newPath, decided); err != nil {
