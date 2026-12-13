@@ -183,6 +183,7 @@ cat > ~/Library/LaunchAgents/com.archivis.index.plist <<EOF
     <string>/usr/local/bin/archivis</string>
     <string>index</string>
     <string>--prune</string>
+    <string>--apply-flags</string>
     <string>--backfill</string><string>2h</string>
     <string>/Volumes/Archive1</string>
     <string>/Volumes/Archive2</string>
@@ -253,6 +254,26 @@ args=$($s /usr/libexec/PlistBuddy -c "Print :ProgramArguments" "$p")
 if [ -n "$args" ] && ! grep -qxE ' *--?backfill' <<<"$args"; then
   $s /usr/libexec/PlistBuddy -c "Add :ProgramArguments:4 string 2h" "$p"           # after "index"
   $s /usr/libexec/PlistBuddy -c "Add :ProgramArguments:4 string --backfill" "$p"
+  $s launchctl bootout $dom/com.archivis.index
+  while $s launchctl print $dom/com.archivis.index >/dev/null 2>&1; do sleep 1; done
+  $s launchctl bootstrap $dom "$p"
+fi
+```
+
+`--apply-flags` moves the photos admins flagged for slow storage or for
+deletion to the locations you set (see [Flags and slow
+storage](#flags-and-slow-storage)), after each index. Until you set a
+location it moves nothing. To add it to a job set up without it (run it as
+the ones above, swapping the first two lines the same way):
+
+<!-- ci: flags-on (run as written by the deploy job in .github/workflows/ci.yml) -->
+```sh
+d=~/Library/LaunchAgents; dom=gui/$(id -u); s=        # agents
+# d=/Library/LaunchDaemons; dom=system; s=sudo        # services started at boot
+p=$d/com.archivis.index.plist
+args=$($s /usr/libexec/PlistBuddy -c "Print :ProgramArguments" "$p")
+if [ -n "$args" ] && ! grep -qxE ' *--?apply-flags' <<<"$args"; then
+  $s /usr/libexec/PlistBuddy -c "Add :ProgramArguments:4 string --apply-flags" "$p"   # after "index"
   $s launchctl bootout $dom/com.archivis.index
   while $s launchctl print $dom/com.archivis.index >/dev/null 2>&1; do sleep 1; done
   $s launchctl bootstrap $dom "$p"
@@ -492,7 +513,7 @@ User=$(id -un)
 Environment=ARCHIVIS_DATA=$HOME/.archivis
 Nice=10
 IOSchedulingClass=idle
-ExecStart=/usr/local/bin/archivis index --prune --backfill 2h /mnt/archive1 /mnt/archive2
+ExecStart=/usr/local/bin/archivis index --prune --apply-flags --backfill 2h /mnt/archive1 /mnt/archive2
 EOF
 
 sudo tee /etc/systemd/system/archivis-index.timer >/dev/null <<EOF
@@ -536,6 +557,17 @@ MUSIQ](#technical-score-and-musiq)). To add it:
 ```sh
 grep -q -- '--backfill' /etc/systemd/system/archivis-index.service ||
   sudo sed -i 's|archivis index |archivis index --backfill 2h |' /etc/systemd/system/archivis-index.service
+sudo systemctl daemon-reload
+```
+
+`--apply-flags` moves the photos admins flagged for slow storage or for
+deletion to the locations you set (see [Flags and slow
+storage](#flags-and-slow-storage)); until you set one it moves nothing. To
+add it:
+
+```sh
+grep -q -- '--apply-flags' /etc/systemd/system/archivis-index.service ||
+  sudo sed -i 's|archivis index |archivis index --apply-flags |' /etc/systemd/system/archivis-index.service
 sudo systemctl daemon-reload
 ```
 
@@ -1031,6 +1063,135 @@ photo's page. **Starred** (in the menu) lists your starred photos, and the
 With accounts, each account's stars are its own: no one else sees them, and
 viewers can star too. Without accounts, everyone the server admits shares
 one list.
+
+### Flags and slow storage
+
+Every photo has three small buttons, **K**, **S** and **D**, on its card
+(point at it) and on its page: **Keep**, **Move to slow storage** and
+**Delete**. On a photo's page the keys `k`, `s` and `d` set them and `x`
+clears. Click the lit button to clear a flag. **Flagged** (in the menu)
+lists what you flagged, and the **My flag** filter narrows any page.
+
+A flag is the account's own, like a star, and viewers can flag too. It
+moves nothing by itself:
+
+- With accounts, only what an **admin** flags is acted on. Everyone else's
+  flags are suggestions: they wait on the admins' **Flags** page (top
+  right) under *To decide*, with who flagged what, until an admin gives the
+  photo a flag of their own (one click, or *Accept* for a whole page where
+  the suggestions agree). If two admins flag a photo differently, nothing
+  is moved until they agree.
+- Without accounts there is one shared list, and it decides.
+
+The Flags page also lists what is decided and waits to be moved, what was
+moved (from where to where, and on whose decision), and the two locations
+with whether each is ready.
+
+**Set the two locations** on the server, once:
+
+```sh
+archivis flags set-cold /Volumes/Cold/archivis      # where "slow storage" photos go
+archivis flags set-delete /Volumes/Cold/to-delete   # where "delete" photos go
+archivis flags                                      # what waits, and whether the locations are ready
+```
+
+Each must be an existing folder apart from the folders you index (indexing
+would catalogue the moved files again) and from the other location. A
+symbolic link is followed first: the folder it leads to is what is checked
+and saved. On macOS, the cold drive needs Full Disk Access like the others
+(step 4). A location can't be set while an index or `flags apply` is
+running (it says so; try again afterwards): a run goes on using the
+location it checked.
+
+An unplugged drive leaves an empty folder where it was mounted, on the
+system's own disk, and files must not be moved into that. Three things
+guard against it:
+
+- Setting a location leaves a small `.archivis-storage` file in it, holding
+  a code the catalogue remembers. Nothing is moved to a folder without that
+  file, or with another's. It is checked again before every file, so a
+  drive unplugged halfway stops the rest. After replacing the drive, set
+  the location again.
+- A folder on the same disk as the system, your home folder or the
+  catalogue is refused when you set a location (plug the drive in first).
+  If the folder really belongs on that disk, say so:
+  `archivis flags set-delete --on-system-disk ~/archivis-to-delete`.
+- A location that later turns up on the system's disk is not used, unless
+  it was set with `--on-system-disk`.
+
+A location must also stay apart from the folders you index: if you later
+index a folder that holds it (or is inside it), nothing is moved there
+until one of the two changes, and `archivis flags` says so.
+
+**The files move** when the server applies the flags: after each nightly
+index (`--apply-flags`, in the job above), or now:
+
+```sh
+archivis flags apply --dry-run     # list what would move
+archivis flags apply               # move it
+```
+
+- A file keeps its folders under the location, below the indexed folder's
+  name: `/Volumes/Archive1/2024/trip/a.NEF` goes to
+  `/Volumes/Cold/archivis/Archive1/2024/trip/a.NEF`. Its `.xmp` and `.AAE`
+  sidecars go with it.
+- **Slow storage:** the photo stays in the catalogue at its new path,
+  marked *in slow storage*. It still shows in searches and on its page when
+  that drive is unplugged, with its thumbnail (and its larger preview, if
+  the page was opened before); only the original needs the drive.
+- **Delete:** the file is moved to the delete location and the photo leaves
+  the catalogue. Nothing is erased: look through that folder, then empty it
+  yourself. Names, ratings and stars a person gave the photo pass to an
+  identical copy, if one is still catalogued.
+- A file is moved only if it is still the one that was indexed (same size
+  and date, checked before the move and again on the moved file) and
+  nothing is at its destination. Nothing there is ever replaced, even a
+  file that appears at the last moment. Between drives it is copied, the
+  copy is checked against the original and against the catalogue's
+  fingerprint, and only then is the original removed. A photo inside an
+  Apple Photos, iPhoto, Aperture or Capture One library is never moved:
+  remove it in that app. Anything left where it was is listed in the log
+  with the reason.
+- A photo already in slow storage that is then flagged **Delete** keeps
+  the same folders in the delete location
+  (`/Volumes/Cold/to-delete/Archive1/2024/trip/a.NEF`).
+- A run that is killed while copying between drives can leave a partial
+  file named like `a.NEF.archivis-moving-123456` in the location. It is
+  never used or removed by a later run; delete it.
+- With `index --prune --apply-flags`, a night on which the flags can't all
+  be applied (a location's drive is unplugged, or a move fails) prunes
+  nothing: a file that was moved but not recorded must not be taken for a
+  deleted one. Pruning resumes once the flags apply cleanly.
+- Before a file is touched, the move is noted in the catalogue. If a run
+  is cut short (a shutdown), the next one finishes the move from that
+  note, or puts the file back if its flag has changed since. A file that
+  merely sits at a destination, with no such note, is never taken for a
+  photo's, however alike, and neither is a hard link to the photo's own
+  file: the log says to remove it.
+- Between drives, a run cut short after the copy was in place and before
+  the original was removed leaves the file in both places. The next run
+  removes that copy (only if the move was noted, and copy and original
+  both still match the catalogue) and moves the file again, or just
+  removes the copy if the flag has changed.
+- If a move that was cut short can be neither finished nor undone (the
+  file is no longer at the destination, or was changed there, or the
+  photo's own drive is unplugged), the photo is listed as an error on
+  every run and nothing is pruned, until you settle it: put the file back
+  where it was, or, if it is really gone, run `archivis prune FOLDER` on
+  its folder yourself.
+- Folders below a location must be real folders. A symbolic link among
+  them is not followed: the photo stays where it is and the log says
+  which link to remove.
+- A flag changed while files are being moved counts: the decision is
+  checked again before each file and once more as the catalogue is
+  updated, and a file already moved for a flag that has changed is put
+  back.
+
+To bring a photo back from slow storage, move its file back by hand to
+where it was (the Flags page's *Moved* list has both paths); the next index
+recognises it. To bring one back from the delete location, do the same: the
+next index catalogues it again (its earlier names and ratings stay with an
+identical copy, if they were passed to one).
 
 ### Memes and screenshots
 

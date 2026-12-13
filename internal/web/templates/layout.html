@@ -13,6 +13,7 @@
     <a href="/" class="{{if eq .Nav "browse"}}on{{end}}">Photos</a>
     <a href="/albums" class="{{if eq .Nav "albums"}}on{{end}}">Albums</a>
     <a href="/?starred=1" class="{{if eq .Nav "starred"}}on{{end}}" title="The photos you starred">Starred</a>
+    <a href="/?flag=any" class="{{if eq .Nav "flagged"}}on{{end}}" title="The photos you flagged: keep, slow storage or delete">Flagged</a>
     <a href="/people" class="{{if eq .Nav "people"}}on{{end}}">People</a>
     <a href="/discover" class="{{if eq .Nav "discover"}}on{{end}}">Discover</a>
     <a href="/bursts" class="{{if eq .Nav "bursts"}}on{{end}}">Bursts</a>
@@ -28,8 +29,8 @@
     <label class="btn filebtn">Search by photo<input class="visually-hidden" type="file" name="image" accept="image/*,.cr2,.cr3,.nef,.arw,.dng,.raf,.orf,.rw2,.heic" onchange="this.form.submit()"></label>
   </form>
   <span class="stats">{{.Stats.Photos}} photos · {{.Stats.Faces}} faces · {{.Stats.People}} people</span>
-  {{if and (not .User) (not .Bare)}}<span class="account"><a href="/admin/settings" class="{{if eq .Nav "settings"}}on{{end}}">Settings</a></span>{{end}}
-  {{with .User}}<span class="account">{{if $.Admin}}<a href="/admin/users" class="{{if eq $.Nav "users"}}on{{end}}">Users</a> · <a href="/admin/settings" class="{{if eq $.Nav "settings"}}on{{end}}">Settings</a> · {{end}}<span title="{{.Role}}">{{.Name}}</span>
+  {{if and (not .User) (not .Bare)}}<span class="account"><a href="/admin/flags" class="{{if eq .Nav "flags"}}on{{end}}" title="What was flagged, and what waits to be moved">Flags</a> · <a href="/admin/settings" class="{{if eq .Nav "settings"}}on{{end}}">Settings</a></span>{{end}}
+  {{with .User}}<span class="account">{{if $.Admin}}<a href="/admin/flags" class="{{if eq $.Nav "flags"}}on{{end}}" title="What everyone flagged, for you to decide, and what waits to be moved">Flags</a> · <a href="/admin/users" class="{{if eq $.Nav "users"}}on{{end}}">Users</a> · <a href="/admin/settings" class="{{if eq $.Nav "settings"}}on{{end}}">Settings</a> · {{end}}<span title="{{.Role}}">{{.Name}}</span>
     <form action="/logout" method="post"><button class="btn small ghost">Sign out</button></form></span>{{end}}
   {{end}}
 </header>
@@ -58,6 +59,7 @@
     </span>
   </a>
   <button type="button" class="star" data-star="{{.ID}}" aria-pressed="false" aria-label="Star {{base .Path}}" title="Star"></button>
+  {{template "triage" .}}
   </div>
 {{else}}
   <p class="empty">No photos match.</p>
@@ -76,8 +78,13 @@
   <span class="meta"><i>{{$top.Path}}</i></span>
 </a>
 <button type="button" class="star" data-star="{{$top.ID}}" aria-pressed="false" aria-label="Star {{base $top.Path}}" title="Star"></button>
+{{template "triage" $top}}
 </div>
 {{end}}
+
+{{/* triage: the buttons that flag a photo (.ID, .Path) keep, slow storage
+   or delete, for the account looking: its own flag, like its stars. */}}
+{{define "triage"}}<span class="triage" data-flag="{{.ID}}" role="group" aria-label="Flag {{base .Path}}"><button type="button" data-set="keep" aria-pressed="false" title="Keep" aria-label="Keep">K</button><button type="button" data-set="slow" aria-pressed="false" title="Move to slow storage" aria-label="Move to slow storage">S</button><button type="button" data-set="delete" aria-pressed="false" title="Delete" aria-label="Delete">D</button></span>{{end}}
 
 {{/* albumtabs: an album's views (its photos, bursts and duplicates) */}}
 {{define "albumtabs"}}{{if .}}<nav class="albumtabs" aria-label="Album views">{{range .}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>{{end}}{{end}}
@@ -194,6 +201,16 @@
     </select>
   </label>
   <label class="check"><input type="checkbox" name="starred" value="1" {{if eq $p.starred "1"}}checked{{end}}> Starred only</label>
+  <label>My flag
+    <select name="flag">
+      <option value="">any photo</option>
+      <option value="any" {{if eq $p.flag "any"}}selected{{end}}>flagged</option>
+      <option value="keep" {{if eq $p.flag "keep"}}selected{{end}}>keep</option>
+      <option value="slow" {{if eq $p.flag "slow"}}selected{{end}}>slow storage</option>
+      <option value="delete" {{if eq $p.flag "delete"}}selected{{end}}>delete</option>
+      <option value="none" {{if eq $p.flag "none"}}selected{{end}}>not flagged</option>
+    </select>
+  </label>
   <label>B&amp;W
     <select name="mono">
       <option value="">any</option>

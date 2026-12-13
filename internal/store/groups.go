@@ -1290,7 +1290,7 @@ func groupSort(name string) string {
 // person, a tag, the starred photos or folders holding few photos (an
 // album's).
 func (f Filter) photoFirst() bool {
-	return f.PersonID > 0 || f.Tag != "" || f.Starred || (len(f.Dirs) > 0 && f.DirsByPath)
+	return f.PersonID > 0 || f.Tag != "" || f.Starred || (f.Flag != "" && f.Flag != "none") || (len(f.Dirs) > 0 && f.DirsByPath)
 }
 
 // maxGroupWalk bounds how many groups a page with a quality-style filter

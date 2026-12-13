@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
@@ -95,16 +96,32 @@ type pruneJob struct {
 	gaps     int64             // what the run could not read or record
 }
 
+// flagsThenCleanUp is what follows an index run: with apply, the flagged
+// files are moved (index --apply-flags), then the clean-ups and the prune
+// run. The flags go first, so that a moved file's entry is updated or
+// removed before prune judges what is missing; and if they could not all
+// be applied, nothing is pruned: a file that was moved but could not be
+// recorded (or whose location is not there to finish an interrupted move)
+// is missing from its folder, and must not be taken for deleted.
+func flagsThenCleanUp(ctx context.Context, st *store.Store, apply bool, pj *pruneJob, w io.Writer) {
+	var hold []string
+	if apply && !applyFlags(ctx, st, indexer.FlagApplyOptions{}, w) {
+		hold = append(hold, "the flagged files could not all be moved (see the errors above), and a file that was moved but not recorded would be taken for deleted")
+	}
+	cleanUpAfterIndex(ctx, st, pj, w, hold...)
+}
+
 // cleanUpAfterIndex removes the copies photo apps keep (moving their face
 // names and ratings to the photos they copy), then, for index --prune
 // (pj not nil), the photos deleted from the folders indexed. In that
 // order: a copy whose file is gone, among others still there, would lose
 // its names and ratings if pruned first. Before auto-labelling, so moved
-// names count as examples and deleted photos' faces don't.
-func cleanUpAfterIndex(ctx context.Context, st *store.Store, pj *pruneJob, w io.Writer) {
+// names count as examples and deleted photos' faces don't. hold gives
+// further reasons not to prune this time.
+func cleanUpAfterIndex(ctx context.Context, st *store.Store, pj *pruneJob, w io.Writer, hold ...string) {
 	// Apple's copies catalogued from inside Photos libraries by older
 	// versions: removed once their originals are in (names moved first)
-	var failed []string // a copy whose names and ratings weren't moved must not be pruned
+	failed := append([]string{}, hold...) // a copy whose names and ratings weren't moved must not be pruned
 	res, err := st.CleanPhotosLibraries(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "warning: cleaning up Photos library copies: %v (retried on the next run)\n", err)

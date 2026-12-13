@@ -130,6 +130,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/photo/{id}/aesthetic", s.apiAestheticFeedback)
 	mux.HandleFunc("POST /api/star/{id}", s.apiStar)
 	mux.HandleFunc("GET /api/stars", s.apiStars)
+	mux.HandleFunc("POST /api/flag/{id}", s.apiFlag)
+	mux.HandleFunc("GET /api/flags", s.apiFlags)
+	mux.HandleFunc("GET /admin/flags", s.handleFlagReview)
+	mux.HandleFunc("POST /admin/flags/accept", s.acceptFlags)
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
@@ -494,6 +498,10 @@ func parseFilter(r *http.Request) store.Filter {
 	if q.Get("starred") == "1" {
 		f.Starred, f.StarredBy = true, starUser(r)
 	}
+	switch v := q.Get("flag"); v {
+	case "any", "none", "keep", "slow", "delete":
+		f.Flag, f.FlagBy = v, starUser(r)
+	}
 	f.PersonID, _ = strconv.ParseInt(q.Get("person"), 10, 64)
 	pg, _ := strconv.Atoi(q.Get("page"))
 	if pg > 0 {
@@ -635,6 +643,8 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	p := &page{Title: "Photos", Nav: "browse", Filter: f, Query: text}
 	if f.Starred {
 		p.Title, p.Nav = "Starred photos", "starred"
+	} else if f.Flag != "" && f.Flag != "none" {
+		p.Title, p.Nav = "Flagged photos", "flagged"
 	}
 	s.filterForm(r, p, "/")
 	if f.Starred {
@@ -738,6 +748,7 @@ type photoData struct {
 	Cast    string
 	// Feedback is this viewer's latest judgement of the aesthetic score.
 	Feedback *store.Feedback
+	Slow     bool // its file is in slow storage (moved there on a flag)
 }
 
 type metricRow struct {
@@ -757,6 +768,9 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &photoData{Photo: *ph}
+	if cold := s.cat.Store.FlagDir(store.FlagSlow); cold != "" {
+		d.Slow = store.InDir(ph.Path, cold)
+	}
 	var errs pageErrs
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)

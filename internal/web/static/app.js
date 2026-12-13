@@ -84,6 +84,87 @@
     })
   );
 
+  // flags: each card's and the photo page's K / S / D buttons show, and set,
+  // what you want done with the photo: keep it, move it to slow storage, or
+  // delete it (your own flag; an admin's decides). Clicking the lit button
+  // clears it. As with stars, the buttons wait until the page's flags are
+  // looked up, and a click locks that photo's buttons until it is saved.
+  const triage = [...document.querySelectorAll(".triage[data-flag]")];
+  function showFlag(group, flag) {
+    group.dataset.is = flag || "";
+    group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.set === flag ? "true" : "false"));
+  }
+  function lockFlag(group, on) {
+    group.querySelectorAll("button").forEach((b) => (b.disabled = on));
+  }
+  async function setFlag(id, flag) {
+    const same = triage.filter((g) => g.dataset.flag === id);
+    if (same.some((g) => g.dataset.busy)) return;
+    const was = same[0].dataset.is || "";
+    same.forEach((g) => {
+      g.dataset.busy = "1";
+      g.dataset.toggled = "1";
+      lockFlag(g, true);
+      showFlag(g, flag); // at once; put back if not saved
+    });
+    try {
+      await post(`/api/flag/${id}`, { flag });
+      same.forEach((g) => (g.title = ""));
+    } catch (err) {
+      same.forEach((g) => {
+        showFlag(g, was);
+        g.title = "Not saved (" + err.message + "): try again";
+      });
+    } finally {
+      same.forEach((g) => {
+        delete g.dataset.busy;
+        lockFlag(g, false);
+      });
+    }
+  }
+  if (triage.length) {
+    triage.forEach((g) => lockFlag(g, true));
+    const ids = [...new Set(triage.map((g) => g.dataset.flag))];
+    const batches = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      batches.push(
+        fetch("/api/flags?ids=" + ids.slice(i, i + 500).join(",")).then((r) => {
+          if (!r.ok) throw new Error(r.statusText);
+          return r.json();
+        })
+      );
+    }
+    Promise.all(batches)
+      .then((js) => {
+        const flags = Object.assign({}, ...js.map((j) => j.flags || {}));
+        triage.forEach((g) => {
+          if (!g.dataset.toggled) showFlag(g, flags[g.dataset.flag] || "");
+          lockFlag(g, false);
+        });
+      })
+      .catch(() => triage.forEach((g) => (g.title = "Flags could not be loaded: reload the page to try again")));
+    triage.forEach((g) =>
+      g.addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-set]");
+        if (!b) return;
+        e.preventDefault();
+        if (b.disabled) return;
+        setFlag(g.dataset.flag, b.getAttribute("aria-pressed") === "true" ? "" : b.dataset.set);
+      })
+    );
+    // on the photo page: k, s, d flag it, x clears (not while typing)
+    const keyed = triage.find((g) => g.dataset.keys);
+    if (keyed) {
+      document.addEventListener("keydown", (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, textarea, select, [contenteditable]")) return;
+        const flag = { k: "keep", s: "slow", d: "delete", x: "" }[e.key];
+        if (flag === undefined || keyed.querySelector("button:disabled")) return;
+        e.preventDefault();
+        setFlag(keyed.dataset.flag, flag);
+      });
+    }
+  }
+
   // stars: each card's and the photo page's star shows, and toggles, whether
   // you starred the photo (your own list; see Starred). The buttons wait,
   // disabled, until the page's stars are looked up (in batches of what the

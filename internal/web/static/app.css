@@ -174,4 +174,39 @@ table.users form { margin: 0; display: inline; }
 .cell > .star { position: absolute; right: 8px; bottom: 8px; z-index: 2; }
 .cell > .card.stack ~ .star { right: 16px; bottom: 16px; } /* inside the stack's offset edges */
 .star.inline { color: inherit; text-shadow: none; font-size: 20px; vertical-align: -2px; }
+/* Flags: K (keep), S (slow storage), D (delete) on each photo card, left of the star; the one set stays lit */
+.triage { display: inline-flex; gap: 3px; }
+.triage button { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.85); background: rgba(0,0,0,.55);
+  color: #fff; font: 700 11px/1 system-ui, sans-serif; cursor: pointer; }
+.triage button:disabled { cursor: progress; opacity: .6; }
+.triage button:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+.triage button[aria-pressed="true"][data-set="keep"] { background: #15803d; border-color: #fff; }
+.triage button[aria-pressed="true"][data-set="slow"] { background: #1d4ed8; border-color: #fff; }
+.triage button[aria-pressed="true"][data-set="delete"] { background: #b91c1c; border-color: #fff; }
+.cell > .triage { position: absolute; right: 36px; bottom: 8px; z-index: 2; }
+.cell > .card.stack ~ .triage { right: 44px; bottom: 16px; }
+/* quiet until the card is pointed at or focused: only a flag that is set shows, beside the star */
+.cell > .triage button[aria-pressed="false"] { display: none; }
+.cell:hover > .triage button, .cell:focus-within > .triage button { display: inline-block; }
+@media (hover: none) { .cell > .triage button[aria-pressed="false"] { display: inline-block; opacity: .75; } }
+.cell:hover > .card .flags { opacity: 0; } /* the warning badges make way, as when the card itself is pointed at */
+.cell:hover > .card .meta { opacity: 1; }
+.triage.words button { width: auto; height: auto; padding: 5px 12px; border-radius: 6px; font-size: 13px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+.triage.words button[aria-pressed="true"] { color: #fff; }
+.triage-row { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.slowbadge { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: #1d4ed8; color: #fff; white-space: nowrap; }
+/* The admins' review page */
+.flaglocs { border-collapse: collapse; margin: 8px 0 14px; font-size: 14px; }
+.flaglocs th { text-align: left; font-weight: 600; padding: 3px 14px 3px 0; white-space: nowrap; vertical-align: top; }
+.flaglocs td { padding: 3px 0; overflow-wrap: anywhere; }
+.flaglocs .bad { color: var(--bad); } .flaglocs .good { color: var(--good); font-weight: 600; }
+.albumtabs small { color: var(--muted); font-weight: 400; margin-left: 2px; }
+.acceptall { margin: 0 0 12px; }
+.grid.review .who { list-style: none; margin: 4px 2px 0; padding: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.grid.review .who .decider { color: var(--ink); }
+.grid.review .cell > .triage { right: 8px; } /* no star here */
+.grid.review .cell > .triage button[aria-pressed="false"] { display: inline-block; opacity: 1; } /* a screen for deciding: always shown */
+.flagmoves { border-collapse: collapse; font-size: 13px; width: 100%; }
+.flagmoves th, .flagmoves td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }

@@ -99,17 +99,18 @@ func BackfillMUSIQ(ctx context.Context, st *store.Store, m MUSIQScorer, deadline
 	// cancelGrace after Ctrl-C (ctx), or backfillGrace after the deadline
 	stop, runDone := make(chan struct{}), make(chan struct{})
 	defer close(runDone)
+	grace, onCancel := backfillGrace, cancelGrace // read here: the goroutine below may outlive this call by a moment
 	go func() {
 		defer close(stop)
 		var limit <-chan time.Time
 		if !deadline.IsZero() {
-			t := time.NewTimer(time.Until(deadline) + backfillGrace)
+			t := time.NewTimer(time.Until(deadline) + grace)
 			defer t.Stop()
 			limit = t.C
 		}
 		select {
 		case <-ctx.Done():
-			t := time.NewTimer(cancelGrace)
+			t := time.NewTimer(onCancel)
 			defer t.Stop()
 			select {
 			case <-t.C:
