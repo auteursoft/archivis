@@ -304,6 +304,7 @@ type FlagApplyOptions struct {
 var (
 	linkFile   = os.Link
 	renameFile = os.Rename
+	removeFile = os.Remove // the original, once its copy is in place
 )
 
 // ApplyFlags moves the files of the photos decided for slow storage and
@@ -391,13 +392,21 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
 			why, finish, at := checkMove(p, loc.Dir, dest, ours)
 			if why != "" {
+				if was && m.Kind == flag && m.From == p.Path && !exists(p.Path) {
+					// a move of it was cut short and can't be finished:
+					// its file is in neither place. A failure, and the
+					// note stays, so that nothing takes it for deleted
+					a.Failed = append(a.Failed, SkippedMove{p.Path, "an earlier run was stopped while moving it" + lostMove(m, roots)})
+					continue
+				}
 				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
 				continue
 			}
 			// whatever happens next, the note of a move goes once the
-			// file is (still, or again) where the catalogue has it
+			// file is (still, or again) where the catalogue has it, and
+			// under that name only
 			settle := func() {
-				if _, err := os.Lstat(p.Path); err == nil {
+				if exists(p.Path) && !sameFile(p.Path, dest) {
 					st.EndMove(p.ID)
 				}
 			}
@@ -586,21 +595,32 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 		if still {
 			continue
 		}
-		if _, err := os.Lstat(m.From); err == nil {
-			st.EndMove(m.Photo) // where the catalogue has it
+		if exists(m.From) {
+			// where the catalogue has it. If the run was stopped between
+			// giving it its new name and taking away the old one, the
+			// new name goes: the file keeps the old
+			if sameFile(m.From, m.To) {
+				os.Remove(m.To)
+			}
+			st.EndMove(m.Photo)
 			continue
 		}
-		if !sourceFolderThere(m.From, roots) {
-			continue // its drive is not there: nothing can be told yet
-		}
 		why := "its flag changed after an earlier run was stopped while moving it"
+		if !sourceFolderThere(m.From, roots) {
+			// its drive is not there: nothing can be told yet
+			a.Failed = append(a.Failed, SkippedMove{m.From, why + lostMove(m, roots)})
+			continue
+		}
 		if err := FlagDirProblem(st, st.FlagLocation(m.Kind)); err != nil {
 			a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("%s; it may be at %s, but %v", why, m.To, err)})
 			continue
 		}
 		di, err := os.Lstat(m.To)
 		if err != nil || !di.Mode().IsRegular() || di.Size() != p.Size || !matchesFingerprint(m.To, di.Size(), p.Fingerprint) {
-			st.EndMove(m.Photo) // not at the destination either: the file is missing
+			// not at the destination either. The note stays and the
+			// photo fails until someone settles it: forgotten, its
+			// entry would be pruned as a deleted file's
+			a.Failed = append(a.Failed, SkippedMove{m.From, why + lostMove(m, roots)})
 			continue
 		}
 		said, back := putBack(m.To, m.From, "")
@@ -613,6 +633,31 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 		logf("put back %s <- %s\n", m.From, m.To)
 	}
 	return nil
+}
+
+// lostMove says where the file of a move that was cut short, and can be
+// neither finished nor undone, is not, and what to do.
+func lostMove(m store.MoveStarted, roots []string) string {
+	if !sourceFolderThere(m.From, roots) {
+		return fmt.Sprintf(" to %s, and its own folder is not there, or is empty, now (a drive not mounted?): it waits for the folder, or move the file back from there yourself", m.To)
+	}
+	return fmt.Sprintf(", and its file is neither in its folder nor, as it was catalogued, at %s: put it back, or if it is gone run archivis prune on its folder", m.To)
+}
+
+func exists(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+// sameFile reports whether a and b are two names of one file.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Lstat(a)
+	bi, berr := os.Lstat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// isStill reports whether the file at path is the one was describes: the
+// same file, size and time.
+func isStill(path string, was os.FileInfo) bool {
+	now, err := os.Lstat(path)
+	return err == nil && was != nil && os.SameFile(was, now) && now.Size() == was.Size() && now.ModTime().Equal(was.ModTime())
 }
 
 // putBack moves a file whose move is no longer wanted from dest back to
@@ -677,9 +722,11 @@ func canMove(p store.DecidedPhoto, loc, dest string, ours bool) (why string, fin
 		return "its file changed since it was indexed; the next index reads it again", false
 	}
 	switch {
-	case derr == nil && os.SameFile(fi, di):
+	case derr == nil && os.SameFile(fi, di) && ours:
 		// a run stopped between giving the file its new name and taking
 		// away the old one: the move finishes that
+	case derr == nil && os.SameFile(fi, di):
+		return fmt.Sprintf("%s is already another name of this very file (a hard link), and not one a move by Archivis left: remove it", dest), false
 	case derr == nil && di.Mode().IsRegular() && di.Size() == 0:
 		return fmt.Sprintf("an empty file is already at %s (left by a move that was stopped? remove it)", dest), false
 	case derr == nil:
@@ -745,6 +792,15 @@ func (e *expect) unchanged(path string) error {
 	return nil
 }
 
+// unlink takes away the name link, if it is still another name of the
+// file at keep: what another program has put there since is not ours to
+// remove.
+func unlink(link, keep string) {
+	if sameFile(link, keep) {
+		os.Remove(link)
+	}
+}
+
 // putAt gives the file at from the name to, on the same disk, and never
 // replaces what is at to: there is no moment at which a file another
 // program puts there can be lost. With hard links it is link, then unlink:
@@ -759,12 +815,12 @@ func putAt(from, to string, check func(string) error) error {
 	if err == nil {
 		if check != nil {
 			if cerr := check(to); cerr != nil {
-				os.Remove(to) // the new name only: from still has the file
+				unlink(to, from) // the new name only: from still has the file
 				return cerr
 			}
 		}
 		if rerr := os.Remove(from); rerr != nil {
-			os.Remove(to)
+			unlink(to, from)
 			return rerr
 		}
 		return nil
@@ -850,17 +906,23 @@ func moveFile(src, dst string, want *expect) error {
 		return fmt.Errorf("%v; copying instead: %w", merr, err)
 	}
 	// the original goes only if it is still the file that was copied
-	now, err := os.Lstat(src)
-	if err != nil || !os.SameFile(was, now) || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime()) {
-		os.Remove(dst) // our copy, of what the file was
+	// the copy is removed again only while it is still the copy: what
+	// another program has put at dst since is not ours to remove
+	dropCopy := func() {
+		if isStill(dst, placed) {
+			os.Remove(dst)
+		}
+	}
+	if !isStill(src, was) {
+		dropCopy() // of what the file was
 		return errChanged
 	}
 	// and only while the copy is still there, as it was checked
-	if at, err := os.Lstat(dst); err != nil || !os.SameFile(placed, at) || at.Size() != placed.Size() || !at.ModTime().Equal(placed.ModTime()) {
+	if !isStill(dst, placed) {
 		return fmt.Errorf("the copy at %s was changed or replaced by another program; the original stays", dst)
 	}
-	if err := os.Remove(src); err != nil {
-		os.Remove(dst) // one copy only: the original, where the catalogue has it
+	if err := removeFile(src); err != nil {
+		dropCopy() // one copy only: the original, where the catalogue has it
 		return fmt.Errorf("copied, but the original could not be removed: %w", err)
 	}
 	return nil

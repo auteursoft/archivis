@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -233,4 +234,47 @@ func TestApplyFlagsReportsFailedMoves(t *testing.T) {
 			t.Fatal("the file is gone")
 		}
 	})
+}
+
+// A location is not changed while an index or an apply run holds the
+// catalogue's lock: that run has checked the location it is moving files
+// to, and goes on using it.
+func TestSettingALocationWaitsForARun(t *testing.T) {
+	g, _, _ := flagsCatalogue(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sub, name := range map[string]string{"set-cold": "cold", "set-delete": "trash"} {
+		dir := filepath.Join(base, name)
+		os.MkdirAll(dir, 0o755)
+		unlock, err := indexer.LockIndex(g.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runFlags(g, []string{sub, "--on-system-disk", dir})
+		unlock()
+		if !errors.Is(err, indexer.ErrIndexRunning) {
+			t.Fatalf("%s during a run: %v", sub, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, indexer.StorageMarker)); err == nil {
+			t.Fatalf("%s left a marker during a run", sub)
+		}
+		withStore(t, g, func(st *store.Store) {
+			if l := st.FlagLocation(store.FlagSlow).Dir + st.FlagLocation(store.FlagDelete).Dir; l != "" {
+				t.Fatalf("%s changed a location during a run: %q", sub, l)
+			}
+		})
+	}
+	// status and a dry run read only: they need no lock
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	for _, args := range [][]string{{"status"}, {"apply", "--dry-run"}} {
+		if err := runFlags(g, args); errors.Is(err, indexer.ErrIndexRunning) {
+			t.Fatalf("flags %v wanted the lock", args)
+		}
+	}
 }

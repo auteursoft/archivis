@@ -1099,7 +1099,9 @@ Each must be an existing folder apart from the folders you index (indexing
 would catalogue the moved files again) and from the other location. A
 symbolic link is followed first: the folder it leads to is what is checked
 and saved. On macOS, the cold drive needs Full Disk Access like the others
-(step 4).
+(step 4). A location can't be set while an index or `flags apply` is
+running (it says so; try again afterwards): a run goes on using the
+location it checked.
 
 An unplugged drive leaves an empty folder where it was mounted, on the
 system's own disk, and files must not be moved into that. Three things
@@ -1164,7 +1166,14 @@ archivis flags apply               # move it
   is cut short (a shutdown), the next one finishes the move from that
   note, or puts the file back if its flag has changed since. A file that
   merely sits at a destination, with no such note, is never taken for a
-  photo's, however alike.
+  photo's, however alike, and neither is a hard link to the photo's own
+  file: the log says to remove it.
+- If a move that was cut short can be neither finished nor undone (the
+  file is no longer at the destination, or was changed there, or the
+  photo's own drive is unplugged), the photo is listed as an error on
+  every run and nothing is pruned, until you settle it: put the file back
+  where it was, or, if it is really gone, run `archivis prune FOLDER` on
+  its folder yourself.
 - Folders below a location must be real folders. A symbolic link among
   them is not followed: the photo stays where it is and the log says
   which link to remove.

@@ -22,7 +22,8 @@ review the others' flags on the web interface's Flags page.
                             erased: empty that folder yourself)
                             Both refuse a folder on the system's own disk
                             (what a drive that isn't mounted leaves behind)
-                            unless you add --on-system-disk
+                            unless you add --on-system-disk, and wait
+                            for a running index or flags apply to end
   flags apply               move the decided files now (index --apply-flags
                             does this after a nightly index)
 A location is a folder apart from the indexed folders; setting it leaves a
@@ -52,8 +53,12 @@ func runFlags(g *globals, args []string) error {
 	default:
 		return fmt.Errorf("--only takes cold or delete")
 	}
-	if pos[0] == "apply" && len(pos) == 1 && !*dry {
-		unlock, err := indexer.LockIndex(g.data) // not alongside an index run, which reads and records the same files
+	setting := (pos[0] == "set-cold" || pos[0] == "set-delete") && len(pos) == 2
+	if (pos[0] == "apply" && len(pos) == 1 && !*dry) || setting {
+		// not alongside an index run, which reads and records the same
+		// files; and a location is not changed under a run that is
+		// moving files to it
+		unlock, err := indexer.LockIndex(g.data)
 		if err != nil {
 			return err
 		}
@@ -67,7 +72,7 @@ func runFlags(g *globals, args []string) error {
 	switch {
 	case pos[0] == "status" && len(pos) == 1:
 		return flagsStatus(st, os.Stdout)
-	case (pos[0] == "set-cold" || pos[0] == "set-delete") && len(pos) == 2:
+	case setting:
 		flag, what := store.FlagSlow, "slow storage"
 		if pos[0] == "set-delete" {
 			flag, what = store.FlagDelete, "the delete location"
