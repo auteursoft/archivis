@@ -41,6 +41,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	v := s.cat.Store.GetSettings()
+	was := v
 	if err := r.ParseForm(); err != nil {
 		s.renderSettings(w, r, v, false, "could not read the form: "+err.Error())
 		return
@@ -57,8 +58,14 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		s.renderSettings(w, r, v, false, err.Error())
 		return
 	}
-	s.regroupInBackground(true)                                                                                                      // by the new rules
-	log.Printf("%s changed settings: burst gap %ds, scene gap %dmin, stacking %s, stack similarity %d bits, visual similarity %d%%", // account, --auth user or "local"
-		rater(r), v.BurstGap, v.SceneGap, v.Get("stack_bursts"), v.StackHamming, v.SimilarCLIP)
+	// bursts, stacks and duplicates again, by the new rules, if those
+	// changed (not for the sidecars switch alone)
+	grouping := was
+	grouping.WriteSidecars = v.WriteSidecars
+	if grouping != v {
+		s.regroupInBackground(true)
+	}
+	log.Printf("%s changed settings: burst gap %ds, scene gap %dmin, stacking %s, stack similarity %d bits, visual similarity %d%%, sidecars %s", // account, --auth user or "local"
+		rater(r), v.BurstGap, v.SceneGap, v.Get("stack_bursts"), v.StackHamming, v.SimilarCLIP, v.Get("sidecars"))
 	http.Redirect(w, r, "/admin/settings?saved=1", http.StatusSeeOther)
 }

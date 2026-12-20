@@ -1,0 +1,315 @@
+package indexer
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/imageio"
+	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/xmp"
+)
+
+// With the sidecars setting on, the names given to faces in Archivis (by
+// hand: auto-labels are guesses) are written into each photo's XMP
+// sidecar, as face regions and keywords (xmp.Merge), so that other tools,
+// and whoever has the photos after Archivis, see who is in them. The photos
+// themselves are never written. A sidecar is written again only when the
+// names in it change in Archivis.
+
+// SidecarOptions say how WriteSidecars runs.
+type SidecarOptions struct {
+	DryRun   bool      // say what would be written, and write nothing
+	Remove   bool      // take Archivis's names out of every sidecar it wrote
+	Deadline time.Time // stop then (zero: when done)
+	Logf     func(string, ...any)
+}
+
+// SidecarNote is a photo left alone, or a name not written, and why.
+type SidecarNote struct{ Path, Why string }
+
+// SidecarResult says what WriteSidecars did.
+type SidecarResult struct {
+	Written   []string // the sidecars written (or, dry, to be written)
+	Unchanged int      // photos whose sidecar already holds their names
+	// names not written because the sidecar names that face or person
+	// already, otherwise: the file's name stands
+	Kept    []SidecarNote
+	Skipped []SidecarNote // not written now, and why (its file not there, …)
+	Failed  []SidecarNote
+}
+
+// sidecarFor is the sidecar to write a photo's names into: the one it has
+// (a photo's own NAME.EXT.xmp, or NAME.xmp), else a new NAME.xmp for a raw
+// file (as Lightroom, Capture One and Photo Mechanic name them) and
+// NAME.EXT.xmp for others (as digiKam and darktable do). A JPEG beside a raw
+// file of the same name leaves NAME.xmp to the raw file.
+func sidecarFor(path string) string {
+	stem := strings.TrimSuffix(path, filepath.Ext(path))
+	raw := imageio.IsRawPath(path)
+	for _, s := range []string{path + ".xmp", path + ".XMP"} {
+		if regular(s) {
+			return s
+		}
+	}
+	// a raw file of this name beside it: NAME.xmp is that file's (and two
+	// raw files can't share one)
+	shared := false
+	if matches, err := filepath.Glob(globEscape(stem) + ".*"); err == nil {
+		for _, m := range matches {
+			if m != path && imageio.IsRawPath(m) {
+				shared = true
+			}
+		}
+	}
+	if !shared {
+		for _, s := range []string{stem + ".xmp", stem + ".XMP"} {
+			if regular(s) {
+				return s
+			}
+		}
+		if raw {
+			return stem + ".xmp"
+		}
+	}
+	return path + ".xmp"
+}
+
+func globEscape(s string) string {
+	return strings.NewReplacer(`[`, `[[]`, `*`, `[*]`, `?`, `[?]`).Replace(s)
+}
+
+func regular(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// toStored turns a box on the photo as shown back onto the photo as stored,
+// undoing Exif orientation o (imageio.Orient's turns).
+func toStored(b xmp.Box, o int) xmp.Box {
+	x1, y1, x2, y2 := b.X, b.Y, b.X+b.W, b.Y+b.H
+	f := func(x, y float64) (float64, float64) {
+		switch o {
+		case 2:
+			return 1 - x, y
+		case 3:
+			return 1 - x, 1 - y
+		case 4:
+			return x, 1 - y
+		case 5:
+			return y, x
+		case 6:
+			return y, 1 - x
+		case 7:
+			return 1 - y, 1 - x
+		case 8:
+			return 1 - y, x
+		}
+		return x, y
+	}
+	ax, ay := f(x1, y1)
+	bx, by := f(x2, y2)
+	return xmp.Box{X: min(ax, bx), Y: min(ay, by), W: max(ax, bx) - min(ax, bx), H: max(ay, by) - min(ay, by)}
+}
+
+// sidecarNames is what Archivis would write for a photo, and its digest.
+func sidecarNames(c store.SidecarPhoto, o int, known bool) (xmp.Names, string) {
+	n := xmp.Names{Shown: [2]int{c.Width, c.Height}, Stored: [2]int{c.Width, c.Height}}
+	if !known {
+		o = 1 // not known: written as shown, with the shown dimensions
+	}
+	if o >= 5 {
+		n.Stored = [2]int{c.Height, c.Width}
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%d %d %d\n", o, c.Width, c.Height)
+	for _, f := range c.Faces {
+		shown := xmp.Box{X: f.X1, Y: f.Y1, W: f.X2 - f.X1, H: f.Y2 - f.Y1}
+		n.Faces = append(n.Faces, xmp.Face{Name: f.Name, Shown: shown, Stored: toStored(shown, o)})
+		fmt.Fprintf(h, "%s\t%.4f %.4f %.4f %.4f\n", f.Name, f.X1, f.Y1, f.X2, f.Y2)
+	}
+	if len(c.Faces) == 0 {
+		return n, ""
+	}
+	return n, hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// WriteSidecars writes the names given in Archivis into the sidecars of
+// the photos whose names changed since it last wrote them.
+func WriteSidecars(ctx context.Context, st *store.Store, o SidecarOptions) (SidecarResult, error) {
+	var res SidecarResult
+	logf := o.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	after := int64(0)
+	for {
+		batch, err := st.SidecarCandidates(after, 200)
+		if err != nil || len(batch) == 0 {
+			return res, err
+		}
+		for _, c := range batch {
+			after = c.ID
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			if !o.Deadline.IsZero() && time.Now().After(o.Deadline) {
+				return res, nil
+			}
+			if o.Remove {
+				if c.Sidecar == "" {
+					continue
+				}
+				c.Faces = nil
+			}
+			if err := writeSidecar(st, c, o.DryRun, &res, logf); err != nil {
+				return res, err
+			}
+		}
+	}
+}
+
+// writeSidecar writes one photo's sidecar. Its error is the catalogue's;
+// a photo's own trouble is noted in res.
+func writeSidecar(st *store.Store, c store.SidecarPhoto, dry bool, res *SidecarResult, logf func(string, ...any)) error {
+	note := func(to *[]SidecarNote, why string, args ...any) {
+		*to = append(*to, SidecarNote{c.Path, fmt.Sprintf(why, args...)})
+	}
+	if store.InAppLibrary(c.Path) {
+		note(&res.Skipped, "it is inside a photo app's library, which only the app may change")
+		return nil
+	}
+	ori, known, err := imageio.ReadOrientation(c.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			note(&res.Skipped, "its file is not there (drive not mounted, or moved?): written when it is")
+		} else {
+			note(&res.Failed, "its file can't be read: %v", err)
+		}
+		return nil
+	}
+	names, digest := sidecarNames(c, ori, known)
+	if digest == c.Digest {
+		res.Unchanged++
+		return nil
+	}
+	side := c.Sidecar
+	if side == "" || !regular(side) {
+		side = sidecarFor(c.Path)
+	}
+	var before []byte
+	var was os.FileInfo
+	if fi, err := os.Lstat(side); err == nil {
+		if !fi.Mode().IsRegular() {
+			note(&res.Failed, "%s is not a regular file (a link?): left alone", side)
+			return nil
+		}
+		if fi.Size() > 16<<20 {
+			note(&res.Failed, "%s is over 16 MB: left alone", side)
+			return nil
+		}
+		if before, err = os.ReadFile(side); err != nil {
+			note(&res.Failed, "its sidecar %s can't be read: %v", side, err)
+			return nil
+		}
+		was = fi
+	} else if len(names.Faces) == 0 {
+		// nothing to take out of a sidecar that has gone
+		return st.RecordSidecar(c.ID, "", "", nil)
+	}
+	after, w, err := xmp.Merge(before, names)
+	if err != nil {
+		note(&res.Failed, "its sidecar %s can't be read as XMP (%v): left alone", side, err)
+		return nil
+	}
+	for _, k := range w.Kept {
+		note(&res.Kept, "%q is not written: %s names that face, or that person, already", k, filepath.Base(side))
+	}
+	gone := len(names.Faces) == 0 && xmp.Bare(after) // one Archivis made, emptied
+	if string(after) != string(before) || gone {
+		if dry {
+			res.Written = append(res.Written, side)
+			if len(w.Faces) == 0 {
+				logf("would take Archivis's names out of %s\n", side)
+			} else {
+				logf("would write %s: %s\n", side, strings.Join(w.Faces, ", "))
+			}
+			return nil
+		}
+		if gone {
+			if err := os.Remove(side); err != nil {
+				note(&res.Failed, "%s, which Archivis made and now holds nothing, can't be removed: %v", side, err)
+				return nil
+			}
+			logf("removed %s: Archivis made it, and it holds nothing now\n", side)
+		} else if err := writeOver(side, after, was); err != nil {
+			note(&res.Failed, "%s can't be written: %v", side, err)
+			return nil
+		} else if len(w.Faces) == 0 {
+			logf("took Archivis's names out of %s\n", side)
+		} else {
+			logf("wrote %s: %s\n", side, strings.Join(w.Faces, ", "))
+		}
+		res.Written = append(res.Written, side)
+	} else if dry {
+		return nil
+	}
+	if len(names.Faces) == 0 {
+		side = ""
+	}
+	if err := st.RecordSidecar(c.ID, side, digest, w.Faces); err != nil {
+		return err
+	}
+	// what the file says is unchanged (Archivis's names are not read as
+	// the file's), but its sidecar's size and date are: noted, so the next
+	// index doesn't read it again for that
+	if m, err := ReadFileMeta(c.Path); err == nil {
+		return st.SetFileMeta(c.ID, m)
+	}
+	return nil
+}
+
+// writeOver writes b as path at once (through a file beside it, renamed
+// over it), keeping its permissions; it refuses if path changed since was
+// (nil: it was not there) was read.
+func writeOver(path string, b []byte, was os.FileInfo) error {
+	mode := fs.FileMode(0o644)
+	if was != nil {
+		mode = was.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".archivis-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name) // after a rename: nothing there
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	now, err := os.Lstat(path)
+	switch {
+	case was == nil && err == nil:
+		return errors.New("a sidecar appeared there meanwhile: written next time")
+	case was != nil && (err != nil || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime())):
+		return errors.New("it changed meanwhile: written next time")
+	}
+	return replaceFile(name, path)
+}

@@ -1,0 +1,325 @@
+package xmp
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// allRegions reads every face region, Archivis's included, as another
+// tool would.
+func allRegions(t *testing.T, b []byte) []region {
+	t.Helper()
+	doc, err := parseDoc(b)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	var out []region
+	var walk func(*xel)
+	walk = func(e *xel) {
+		if e.is(nsMWGRS, "RegionList") {
+			if l := listOf(e); l != nil {
+				for _, li := range l.elems() {
+					out = append(out, readRegion(li))
+				}
+			}
+			return
+		}
+		for _, c := range e.elems() {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return out
+}
+
+func allKeywords(t *testing.T, b []byte) (subject, added []string) {
+	t.Helper()
+	doc, err := parseDoc(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := doc.find(func(e *xel) bool { return e.is(nsDC, "subject") }); s != nil {
+		subject = listValues(listOf(s))
+	}
+	if a := doc.find(func(e *xel) bool { return e.is(nsArchivis, "Keywords") }); a != nil {
+		added = listValues(listOf(a))
+	}
+	return
+}
+
+func near6(a, b float64) bool { return a-b < 1e-6 && b-a < 1e-6 }
+
+func sameBox(a *Box, b Box) bool {
+	return a != nil && near6(a.X, b.X) && near6(a.Y, b.Y) && near6(a.W, b.W) && near6(a.H, b.H)
+}
+
+var (
+	ada = Face{Name: "Ada", Stored: Box{0.1, 0.2, 0.2, 0.3}, Shown: Box{0.5, 0.1, 0.3, 0.2}}
+	bob = Face{Name: "Bob", Stored: Box{0.6, 0.5, 0.1, 0.1}, Shown: Box{0.4, 0.6, 0.1, 0.1}}
+	// a photo stored landscape and shown portrait (a quarter turn)
+	turned = func(fs ...Face) Names { return Names{Faces: fs, Stored: [2]int{4000, 3000}, Shown: [2]int{3000, 4000}} }
+)
+
+// A new sidecar: the faces as regions on the photo as stored, with its
+// stored dimensions; the names as keywords; all marked as Archivis's, so
+// that reading it finds nothing the file says.
+func TestMergeNewSidecar(t *testing.T) {
+	out, w, err := Merge(nil, turned(ada, bob))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(w.Faces, []string{"Ada", "Bob"}) || !reflect.DeepEqual(w.Keywords, []string{"Ada", "Bob"}) || len(w.Kept) != 0 {
+		t.Fatalf("%+v", w)
+	}
+	rs := allRegions(t, out)
+	if len(rs) != 2 || rs[0].name != "Ada" || rs[0].typ != "Face" || !rs[0].ours || !sameBox(rs[0].area, ada.Stored) || !sameBox(rs[1].area, bob.Stored) {
+		t.Fatalf("regions %+v\n%s", rs, out)
+	}
+	for _, want := range []string{`stDim:w="4000" stDim:h="3000" stDim:unit="pixel"`, `stArea:x="0.2" stArea:y="0.35" stArea:w="0.2" stArea:h="0.3" stArea:unit="normalized"`,
+		"<?xpacket begin=", `<?xpacket end="w"?>`, `xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"Ada", "Bob"}) || !reflect.DeepEqual(a, s) {
+		t.Fatalf("keywords %q, added %q", s, a)
+	}
+	if m, err := ParsePacket(out); err != nil || !m.Empty() {
+		t.Fatalf("read back as the file's own: %+v %v", m, err)
+	}
+	// written again: the same
+	again, _, err := Merge(out, turned(ada, bob))
+	if err != nil || string(again) != string(out) {
+		t.Fatalf("not idempotent:\n%s\n---\n%s", out, again)
+	}
+}
+
+// A sidecar another tool wrote keeps all it says; where it names a person,
+// or a face, already, its name stands; Archivis's other names are added.
+func TestMergeKeepsTheFiles(t *testing.T) {
+	grace := Face{Name: "Grace", Stored: Box{0.41, 0.26, 0.2, 0.3}} // on Ada Lovelace's face (centre .5,.4)
+	alan := Face{Name: "Alan Turing", Stored: Box{0.8, 0.8, 0.1, 0.1}}
+	lovelace := Face{Name: "ada lovelace", Stored: Box{0.0, 0.0, 0.05, 0.05}}
+	walker := Face{Name: "Dog Walker", Stored: Box{0.05, 0.05, 0.1, 0.1}} // on Rex the dog's area: a pet's doesn't count
+	plain := Names{Faces: []Face{lovelace, grace, alan, walker}, Stored: [2]int{4000, 3000}, Shown: [2]int{4000, 3000}}
+	out, w, err := Merge([]byte(lightroom), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(w.Faces, []string{"Alan Turing", "Dog Walker"}) || !reflect.DeepEqual(w.Kept, []string{"ada lovelace", "Grace"}) {
+		t.Fatalf("%+v", w)
+	}
+	before, _ := ParsePacket([]byte(lightroom))
+	after, err := ParsePacket(out)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("what the file says changed:\n%+v\n%+v\n%s", before, after, out)
+	}
+	rs := allRegions(t, out)
+	if len(rs) != 4 || rs[0].name != "Ada Lovelace" || rs[1].name != "Rex" || rs[2].name != "Alan Turing" || !rs[2].ours || rs[0].ours {
+		t.Fatalf("%+v", rs)
+	}
+	if strings.Contains(string(out), "AppliedToDimensions") {
+		t.Fatal("dimensions added to regions measured on others")
+	}
+	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"protest", "Paris", "Protest", "Alan Turing", "Dog Walker"}) || !reflect.DeepEqual(a, []string{"Alan Turing", "Dog Walker"}) {
+		t.Fatalf("keywords %q, added %q", s, a)
+	}
+	for _, want := range []string{`xmp:Rating="4"`, `<dc:creator><rdf:Seq><rdf:li>Jo Photographer</rdf:li></rdf:Seq></dc:creator>`,
+		`<rdf:li xml:lang="fr">Manif</rdf:li>`, `x:xmptk="Adobe XMP Core 7.0"`, `mwg-rs:Name="Rex" mwg-rs:Type="Pet"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("lost %q", want)
+		}
+	}
+	// Archivis's names go; the file is as it was
+	gone, w, err := Merge(out, Names{})
+	if err != nil || len(w.Faces) != 0 || len(w.Keywords) != 0 {
+		t.Fatal(w, err)
+	}
+	if after, _ := ParsePacket(gone); !reflect.DeepEqual(before, after) || strings.Contains(string(gone), "Alan Turing") || strings.Contains(string(gone), "archivis") {
+		t.Fatalf("not as it was:\n%s", gone)
+	}
+	// declarations it added and no longer uses go; the file's own stay,
+	// used or not, and a sidecar Archivis has nothing in is not changed
+	unused := strings.Replace(lightroom, `xmlns:xmp="http://ns.adobe.com/xap/1.0/"`, `xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:stDim="http://ns.adobe.com/xap/1.0/sType/Dimensions#"`, 1)
+	if same, _, _ := Merge([]byte(unused), Names{}); string(same) != unused {
+		t.Fatalf("changed:\n%s", same)
+	}
+	if !strings.Contains(string(gone), `xmlns:mwg-rs=`) || !strings.Contains(string(gone), `xmlns:stArea=`) {
+		t.Fatal("the file's own declarations went")
+	}
+}
+
+// Renamed and unnamed in Archivis: its regions and keywords follow; a
+// keyword the file had before Archivis wrote is the file's.
+func TestMergeFollowsChanges(t *testing.T) {
+	theirs := strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`,
+		`<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li>Bob</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></dc:subject></rdf:Description>`, 1)
+	out, w, err := Merge([]byte(theirs), turned(ada, bob))
+	if err != nil || !reflect.DeepEqual(w.Keywords, []string{"Ada"}) {
+		t.Fatal(w, err)
+	}
+	carol := Face{Name: "Carol", Stored: ada.Stored, Shown: ada.Shown}
+	out, w, _ = Merge(out, turned(carol, bob))
+	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"Bob", "beach", "Carol"}) || !reflect.DeepEqual(a, []string{"Carol"}) {
+		t.Fatalf("keywords %q, added %q\n%s", s, a, out)
+	}
+	if rs := allRegions(t, out); len(rs) != 2 || rs[0].name != "Carol" || rs[1].name != "Bob" {
+		t.Fatalf("%+v", rs)
+	}
+	out, _, _ = Merge(out, Names{})
+	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"Bob", "beach"}) || a != nil {
+		t.Fatalf("keywords %q, added %q", s, a)
+	}
+	if strings.Contains(string(out), "Regions") {
+		t.Fatalf("regions left:\n%s", out)
+	}
+}
+
+// Regions measured on the photo as shown (their dimensions have its shape)
+// get Archivis's areas as shown too.
+func TestMergeFollowsTheSidecarsFrame(t *testing.T) {
+	shown := strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `<rdf:Description rdf:about=""
+    xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/" xmlns:stDim="http://ns.adobe.com/xap/1.0/sType/Dimensions#"
+    xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+   <mwg-rs:Regions rdf:parseType="Resource">
+    <mwg-rs:AppliedToDimensions stDim:w="1500" stDim:h="2000" stDim:unit="pixel"/>
+    <mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Name>Zoe</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type>
+     <mwg-rs:Area stArea:x="0.9" stArea:y="0.9" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/></rdf:li></rdf:Bag></mwg-rs:RegionList>
+   </mwg-rs:Regions>
+  </rdf:Description>`, 1)
+	out, _, err := Merge([]byte(shown), turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := allRegions(t, out)
+	if len(rs) != 2 || !sameBox(rs[1].area, ada.Shown) {
+		t.Fatalf("%+v\n%s", rs, out)
+	}
+	if !strings.Contains(string(out), `stDim:w="1500" stDim:h="2000"`) {
+		t.Fatal("their dimensions changed")
+	}
+}
+
+// Prefixes are the sidecar's: whatever it binds the namespaces to, and a
+// new one where it binds Archivis's usual prefix to something else.
+func TestMergeUsesTheSidecarsPrefixes(t *testing.T) {
+	odd := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<r:Description r:about="" xmlns:archivis="urn:something-else" xmlns:reg="http://www.metadataworkinggroup.com/schemas/regions/" archivis:x="1">
+ <reg:Regions r:parseType="Resource"><reg:RegionList><r:Bag/></reg:RegionList></reg:Regions>
+</r:Description></r:RDF></x:xmpmeta>`
+	out, _, err := Merge([]byte(odd), turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"<reg:Name>Ada</reg:Name>", `<r:li r:parseType="Resource">`, `xmlns:archivis1="` + nsArchivis + `"`, "<archivis1:Written>True</archivis1:Written>", `archivis:x="1"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if rs := allRegions(t, out); len(rs) != 1 || !rs[0].ours {
+		t.Fatalf("%+v", rs)
+	}
+	if again, _, _ := Merge(out, turned(ada)); string(again) != string(out) {
+		t.Fatalf("not idempotent:\n%s\n%s", out, again)
+	}
+}
+
+func TestMergeEscapesAndRefuses(t *testing.T) {
+	odd := Face{Name: "O'Brien <\"Bo\"> & co\x00\x07\tsr", Stored: ada.Stored, Shown: ada.Shown}
+	out, w, err := Merge(nil, turned(odd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `O'Brien <"Bo"> & co sr`
+	if rs := allRegions(t, out); len(rs) != 1 || rs[0].name != want || w.Faces[0] != want {
+		t.Fatalf("%+v %+v\n%s", rs, w, out)
+	}
+	if _, w, _ := Merge(nil, turned(Face{Name: " \x01 "})); len(w.Faces) != 0 {
+		t.Fatal("a blank name written")
+	}
+	for name, b := range map[string]string{
+		"not XML":   "this is not xml <<",
+		"no RDF":    `<x:xmpmeta xmlns:x="adobe:ns:meta/"/>`,
+		"UTF-16":    `<?xml version="1.0" encoding="UTF-16"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/>`,
+		"a DOCTYPE": `<!DOCTYPE x [<!ENTITY e "boom">]><x:xmpmeta xmlns:x="adobe:ns:meta/"/>`,
+		"unclosed":  `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">`,
+	} {
+		if _, _, err := Merge([]byte(b), turned(ada)); err == nil {
+			t.Errorf("%s: written", name)
+		}
+	}
+}
+
+// Everything kept is written back as it was: comments, processing
+// instructions, attribute order, entities read and written alike.
+func TestTreeRoundTrip(t *testing.T) {
+	src := `<?xpacket begin="` + "\ufeff" + `" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<!-- made by hand -->
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:format="image/jpeg" dc:rights="A &amp; B &lt;c&gt; &quot;d&quot;">
+  <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Tom &amp; Jerry</rdf:li></rdf:Alt></dc:title>
+ </rdf:Description>
+</rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>`
+	doc, err := parseDoc([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc.serialize()); got != src {
+		t.Fatalf("\n%s\n---\n%s", src, got)
+	}
+}
+
+// Keywords written as plain text, not a list, are left as they are.
+func TestMergeLeavesPlainKeywords(t *testing.T) {
+	plain := strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`,
+		`<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject>beach</dc:subject></rdf:Description>`, 1)
+	out, w, err := Merge([]byte(plain), turned(ada))
+	if err != nil || len(w.Keywords) != 0 || !reflect.DeepEqual(w.Faces, []string{"Ada"}) {
+		t.Fatal(w, err)
+	}
+	if !strings.Contains(string(out), "<dc:subject>beach</dc:subject>") || strings.Contains(string(out), "archivis:Keywords") {
+		t.Fatalf("%s", out)
+	}
+}
+
+// Bare: only a sidecar Archivis made, with nothing left in it.
+func TestBare(t *testing.T) {
+	if !Bare([]byte(NewSidecar)) {
+		t.Fatal("a new sidecar")
+	}
+	withNames, _, _ := Merge(nil, turned(ada))
+	emptied, _, _ := Merge(withNames, Names{})
+	if Bare(withNames) || !Bare(emptied) {
+		t.Fatalf("with names %v, emptied %v:\n%s", Bare(withNames), Bare(emptied), emptied)
+	}
+	for name, b := range map[string]string{
+		"another tool's":  strings.Replace(NewSidecar, `x:xmptk="Archivis"`, `x:xmptk="Adobe XMP Core 7.0"`, 1),
+		"no toolkit":      strings.Replace(NewSidecar, ` x:xmptk="Archivis"`, ``, 1),
+		"a property":      strings.Replace(NewSidecar, `rdf:about=""`, `rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"`, 1),
+		"an element":      strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `<rdf:Description rdf:about=""><x:y>1</x:y></rdf:Description>`, 1),
+		"not XML":         "<oops",
+		"no RDF":          `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Archivis"/>`,
+		"another element": strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `<rdf:Seq/>`, 1),
+	} {
+		if Bare([]byte(b)) {
+			t.Errorf("%s: bare", name)
+		}
+	}
+}
+
+// A sidecar holding only Archivis's names is not where anything the file
+// says came from.
+func TestReadSkipsArchivisOnlySidecar(t *testing.T) {
+	dir := t.TempDir()
+	photo := dir + "/a.jpg"
+	os.WriteFile(photo, jpegWith(darktable, nil), 0o644)
+	side, _, _ := Merge(nil, turned(ada))
+	os.WriteFile(photo+".xmp", side, 0o644)
+	m, s, err := Read(photo)
+	if err != nil || s != photo+".xmp" || !reflect.DeepEqual(m.Sources, []string{"embedded XMP"}) || len(m.People) != 0 {
+		t.Fatalf("%+v %q %v", m, s, err)
+	}
+}

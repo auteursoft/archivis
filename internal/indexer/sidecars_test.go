@@ -1,0 +1,359 @@
+package indexer
+
+import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/imageio"
+	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/xmp"
+)
+
+// toStored undoes imageio.Orient: a pixel marked on a photo as stored,
+// found where Orient shows it, is turned back to where it was.
+func TestToStoredUndoesOrient(t *testing.T) {
+	const w, h, px, py = 40, 30, 5, 7
+	m := imageio.NewRGB(w, h)
+	m.Pix[(py*w+px)*3] = 255
+	for o := 1; o <= 8; o++ {
+		out := imageio.Orient(m, o)
+		sx, sy := -1, -1
+		for y := 0; y < out.H; y++ {
+			for x := 0; x < out.W; x++ {
+				if out.Pix[(y*out.W+x)*3] == 255 {
+					sx, sy = x, y
+				}
+			}
+		}
+		shown := xmp.Box{X: float64(sx) / float64(out.W), Y: float64(sy) / float64(out.H), W: 1 / float64(out.W), H: 1 / float64(out.H)}
+		got := toStored(shown, o)
+		want := xmp.Box{X: px / float64(w), Y: py / float64(h), W: 1.0 / w, H: 1.0 / h}
+		for _, d := range []float64{got.X - want.X, got.Y - want.Y, got.W - want.W, got.H - want.H} {
+			if math.Abs(d) > 1e-9 {
+				t.Errorf("orientation %d: %+v, want %+v", o, got, want)
+				break
+			}
+		}
+	}
+}
+
+func TestSidecarFor(t *testing.T) {
+	dir := t.TempDir()
+	touch := func(names ...string) {
+		for _, n := range names {
+			os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644)
+		}
+	}
+	touch("A.CR2", "B.JPG", "C.CR2", "C.JPG", "D.JPG", "D.JPG.xmp", "E.jpg", "E.xmp", "F.jpg", "F.NEF", "F.xmp",
+		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP")
+	for photo, want := range map[string]string{
+		"A.CR2":    "A.xmp",        // a raw file: NAME.xmp, as Lightroom names it
+		"B.JPG":    "B.JPG.xmp",    // others: NAME.EXT.xmp
+		"C.CR2":    "C.xmp",        // the raw file of a pair has NAME.xmp
+		"C.JPG":    "C.JPG.xmp",    // and its JPEG leaves it be
+		"D.JPG":    "D.JPG.xmp",    // the one it has
+		"E.jpg":    "E.xmp",        // the one it has
+		"F.jpg":    "F.jpg.xmp",    // not the raw file's
+		"F.NEF":    "F.xmp",        // its own
+		"G.CR2":    "G.CR2.xmp",    // two raw files can't share one
+		"H[1].jpg": "H[1].jpg.xmp", // a name with glob characters still sees its pair
+		"I.heic":   "I.XMP",        // either case
+	} {
+		if got := sidecarFor(filepath.Join(dir, photo)); got != filepath.Join(dir, want) {
+			t.Errorf("%s: %s, want %s", photo, filepath.Base(got), want)
+		}
+	}
+}
+
+type sidecarRig struct {
+	t    *testing.T
+	st   *store.Store
+	root string
+	ids  map[string]int64
+}
+
+// newSidecarRig catalogues files (copied from testdata) with two faces
+// each, as shown on a photo of the given size.
+func newSidecarRig(t *testing.T, files map[string]string, w, h int) *sidecarRig {
+	st, err := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r := &sidecarRig{t: t, st: st, root: t.TempDir(), ids: map[string]int64{}}
+	var rs []*store.Result
+	for name, src := range files {
+		p := filepath.Join(r.root, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if b, err := os.ReadFile(src); err == nil {
+			os.WriteFile(p, b, 0o644)
+		}
+		res := &store.Result{Photo: store.Photo{Path: p, Size: 1, MTime: 1, Fingerprint: p, Width: w, Height: h, Version: store.SchemaVersion}}
+		res.Faces = []store.Face{{Ordinal: 0, X1: 0.5, Y1: 0.1, X2: 0.8, Y2: 0.3, Embedding: []byte{1}}, {Ordinal: 1, X1: 0.1, Y1: 0.6, X2: 0.2, Y2: 0.7, Embedding: []byte{1}}}
+		rs = append(rs, res)
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range rs {
+		rel, _ := filepath.Rel(r.root, res.Photo.Path)
+		r.ids[filepath.ToSlash(rel)] = res.Photo.ID
+	}
+	return r
+}
+
+func (r *sidecarRig) faces(name string) []int64 {
+	fs, _ := r.st.FacesForPhoto(r.ids[name])
+	var ids []int64
+	for _, f := range fs {
+		ids = append(ids, f.ID)
+	}
+	return ids
+}
+
+func (r *sidecarRig) label(name, person string, face int) {
+	r.t.Helper()
+	if _, err := r.st.LabelFaces(person, r.faces(name)[face:face+1]); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *sidecarRig) write(o SidecarOptions) SidecarResult {
+	r.t.Helper()
+	res, err := WriteSidecars(context.Background(), r.st, o)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return res
+}
+
+func (r *sidecarRig) path(name string) string { return filepath.Join(r.root, filepath.FromSlash(name)) }
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestWriteSidecars(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"turned.jpg": "../imageio/testdata/orient6.jpg", "plain.jpg": "../imageio/testdata/astronaut.jpg",
+		"auto.jpg": "../imageio/testdata/coffee.jpg"}, 300, 400)
+	r.label("turned.jpg", "Ada", 0)
+	r.label("plain.jpg", "Bob", 1)
+	bob, _ := r.st.EnsurePerson("Bob")
+	r.st.AssignFaces(bob, r.faces("auto.jpg")[:1], "auto", nil) // a guess: not written
+
+	// a dry run writes and records nothing
+	res := r.write(SidecarOptions{DryRun: true})
+	if len(res.Written) != 2 || regular(r.path("turned.jpg.xmp")) {
+		t.Fatalf("dry: %+v", res)
+	}
+	if n, _ := r.st.SidecarsWritten(); n != 0 {
+		t.Fatal("a dry run recorded")
+	}
+
+	res = r.write(SidecarOptions{})
+	if len(res.Written) != 2 || res.Unchanged != 0 || len(res.Failed) != 0 || len(res.Skipped) != 0 {
+		t.Fatalf("%+v", res)
+	}
+	turned := read(t, r.path("turned.jpg.xmp"))
+	// orient6.jpg is turned a quarter: the face (0.5,0.1)-(0.8,0.3) as shown
+	// is (0.1,0.2)-(0.3,0.5) as stored, on the stored 400x300
+	for _, want := range []string{"<mwg-rs:Name>Ada</mwg-rs:Name>", `stArea:x="0.2" stArea:y="0.35" stArea:w="0.2" stArea:h="0.3"`, `stDim:w="400" stDim:h="300"`, "<rdf:li>Ada</rdf:li>"} {
+		if !strings.Contains(turned, want) {
+			t.Errorf("turned.jpg.xmp lacks %q:\n%s", want, turned)
+		}
+	}
+	if plain := read(t, r.path("plain.jpg.xmp")); !strings.Contains(plain, "<mwg-rs:Name>Bob</mwg-rs:Name>") || !strings.Contains(plain, `stArea:x="0.15" stArea:y="0.65"`) || !strings.Contains(plain, `stDim:w="300" stDim:h="400"`) {
+		t.Errorf("plain.jpg.xmp:\n%s", plain)
+	}
+	if regular(r.path("auto.jpg.xmp")) {
+		t.Error("an auto-label written")
+	}
+	w, _ := r.st.SidecarOf(r.ids["turned.jpg"])
+	if w == nil || w.Sidecar != r.path("turned.jpg.xmp") || len(w.Names) != 1 || w.Names[0] != "Ada" {
+		t.Fatalf("recorded %+v", w)
+	}
+	// what the file says is noted with the sidecar as it is now, so the next
+	// index doesn't read it again; Archivis's names aren't the file's
+	k, _ := r.st.Lookup(r.path("turned.jpg"))
+	if metaStale(r.path("turned.jpg"), k) {
+		t.Fatal("the next index would read the sidecar again")
+	}
+	if m, _ := r.st.FileMetaOf(r.ids["turned.jpg"]); m == nil || !m.Empty() {
+		t.Fatalf("Archivis's names read as the file's: %+v", m)
+	}
+
+	// unchanged names: nothing written
+	fi, _ := os.Stat(r.path("turned.jpg.xmp"))
+	if res := r.write(SidecarOptions{}); len(res.Written) != 0 || res.Unchanged != 2 {
+		t.Fatalf("again: %+v", res)
+	}
+	if fi2, _ := os.Stat(r.path("turned.jpg.xmp")); !fi2.ModTime().Equal(fi.ModTime()) {
+		t.Fatal("rewritten unchanged")
+	}
+
+	// renamed, and a second face named: written again
+	id, _ := r.st.EnsurePerson("Ada")
+	if err := r.st.RenamePerson(id, "Ada Lovelace"); err != nil {
+		t.Fatal(err)
+	}
+	r.label("turned.jpg", "Bob", 1)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 {
+		t.Fatalf("renamed: %+v", res)
+	}
+	turned = read(t, r.path("turned.jpg.xmp"))
+	if !strings.Contains(turned, "<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>") || !strings.Contains(turned, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(turned, "<rdf:li>Ada</rdf:li>") {
+		t.Fatalf("renamed:\n%s", turned)
+	}
+
+	// unnamed in Archivis: its names go, and the sidecar it made with them
+	if err := r.st.UnassignFaces(r.faces("plain.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || regular(r.path("plain.jpg.xmp")) {
+		t.Fatalf("unnamed: %+v, sidecar there %v", res, regular(r.path("plain.jpg.xmp")))
+	}
+	if w, _ := r.st.SidecarOf(r.ids["plain.jpg"]); w != nil {
+		t.Fatalf("still recorded: %+v", w)
+	}
+
+	// remove takes every name out
+	if res := r.write(SidecarOptions{Remove: true}); len(res.Written) != 1 || regular(r.path("turned.jpg.xmp")) {
+		t.Fatalf("remove: %+v", res)
+	}
+	if n, _ := r.st.SidecarsWritten(); n != 0 {
+		t.Fatalf("%d still recorded", n)
+	}
+}
+
+// A sidecar someone else wrote is kept, names and all; where it names the
+// face already, its name stands, and the photo is not written again.
+func TestWriteSidecarsKeepsTheirs(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	theirs := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/" xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+ <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Moon</rdf:li></rdf:Alt></dc:title>
+ <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Name>Buzz</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type>
+  <mwg-rs:Area stArea:x="0.65" stArea:y="0.2" stArea:w="0.3" stArea:h="0.2" stArea:unit="normalized"/></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+</rdf:Description></rdf:RDF></x:xmpmeta>`
+	side := r.path("a.xmp")
+	os.WriteFile(side, []byte(theirs), 0o600)
+	r.label("a.jpg", "Neil", 0) // Buzz's face, says the file
+	res := r.write(SidecarOptions{})
+	if len(res.Written) != 0 || len(res.Kept) != 1 || !strings.Contains(res.Kept[0].Why, `"Neil" is not written: a.xmp names that face`) {
+		t.Fatalf("%+v", res)
+	}
+	if read(t, side) != theirs {
+		t.Fatal("their sidecar changed")
+	}
+	r.label("a.jpg", "Mike", 1)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	after := read(t, side)
+	if !strings.Contains(after, "<mwg-rs:Name>Mike</mwg-rs:Name>") || !strings.Contains(after, "<mwg-rs:Name>Buzz</mwg-rs:Name>") || strings.Contains(after, "Neil") {
+		t.Fatalf("%s", after)
+	}
+	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("permissions %v", fi.Mode().Perm())
+	}
+	if m, _ := r.st.FileMetaOf(r.ids["a.jpg"]); m == nil || m.Title != "Moon" || len(m.People) != 1 || m.People[0].Name != "Buzz" {
+		t.Fatalf("what the file says: %+v", m)
+	}
+	// remove leaves their sidecar as it was
+	if res := r.write(SidecarOptions{Remove: true}); len(res.Written) != 1 || read(t, side) == after {
+		t.Fatalf("%+v", res)
+	}
+	if got := read(t, side); strings.Contains(got, "Mike") || !strings.Contains(got, "Buzz") || !regular(side) {
+		t.Fatalf("%s", got)
+	}
+}
+
+// Photos whose files are not there, are inside an app's library, or have
+// a sidecar Archivis can't read or is not a file, are left alone and said.
+func TestWriteSidecarsLeavesAlone(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"gone.jpg": "nowhere.jpg", "Lib.photoslibrary/originals/x.jpg": "../imageio/testdata/astronaut.jpg",
+		"bad.jpg": "../imageio/testdata/astronaut.jpg", "link.jpg": "../imageio/testdata/astronaut.jpg", "late.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	for name := range r.ids {
+		r.label(name, "Ada", 0)
+	}
+	os.WriteFile(r.path("bad.jpg.xmp"), []byte("<not xml"), 0o644)
+	if err := os.Symlink(r.path("bad.jpg.xmp"), r.path("link.jpg.xmp")); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	if res := r.write(SidecarOptions{Deadline: time.Now().Add(-time.Second)}); len(res.Written)+res.Unchanged+len(res.Skipped)+len(res.Failed) != 0 {
+		t.Fatalf("past its deadline: %+v", res)
+	}
+	res := r.write(SidecarOptions{})
+	why := map[string]string{}
+	for _, n := range append(res.Skipped, res.Failed...) {
+		rel, _ := filepath.Rel(r.root, n.Path)
+		why[filepath.ToSlash(rel)] = n.Why
+	}
+	for name, want := range map[string]string{"gone.jpg": "its file is not there", "Lib.photoslibrary/originals/x.jpg": "inside a photo app's library",
+		"bad.jpg": "can't be read as XMP", "link.jpg": "not a regular file"} {
+		if !strings.Contains(why[name], want) {
+			t.Errorf("%s: %q, want %q", name, why[name], want)
+		}
+	}
+	if len(res.Skipped) != 2 || len(res.Failed) != 2 || len(res.Written) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if read(t, r.path("bad.jpg.xmp")) != "<not xml" || regular(r.path("gone.jpg.xmp")) || regular(r.path("Lib.photoslibrary/originals/x.jpg.xmp")) {
+		t.Fatal("touched what it left alone")
+	}
+	// a failed photo is tried again next time
+	if res := r.write(SidecarOptions{}); len(res.Failed) != 2 {
+		t.Fatalf("again: %+v", res)
+	}
+}
+
+// A sidecar that changes, or appears, between reading and writing is not
+// written over.
+func TestWriteOverRefusesAChangedFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.xmp")
+	os.WriteFile(p, []byte("old"), 0o644)
+	was, _ := os.Stat(p)
+	os.WriteFile(p, []byte("theirs, newer"), 0o644)
+	if err := writeOver(p, []byte("mine"), was); err == nil || read(t, p) != "theirs, newer" {
+		t.Fatalf("%v %q", err, read(t, p))
+	}
+	q := filepath.Join(dir, "b.xmp")
+	os.WriteFile(q, []byte("appeared"), 0o644)
+	if err := writeOver(q, []byte("mine"), nil); err == nil || read(t, q) != "appeared" {
+		t.Fatalf("%v", err)
+	}
+	if err := writeOver(filepath.Join(dir, "c.xmp"), []byte("mine"), nil); err != nil || read(t, filepath.Join(dir, "c.xmp")) != "mine" {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".*archivis*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+// A photo whose orientation isn't known is written as shown, with the shown
+// dimensions; one turned a quarter has its stored dimensions swapped.
+func TestSidecarNames(t *testing.T) {
+	c := store.SidecarPhoto{Width: 300, Height: 400, Faces: []store.SidecarFace{{Name: "Ada", X1: 0.5, Y1: 0.1, X2: 0.8, Y2: 0.3}}}
+	n, d := sidecarNames(c, 6, false)
+	if n.Stored != n.Shown || n.Faces[0].Stored != n.Faces[0].Shown || d == "" {
+		t.Fatalf("not known: %+v", n)
+	}
+	n6, d6 := sidecarNames(c, 6, true)
+	if n6.Stored != [2]int{400, 300} || n6.Faces[0].Stored == n6.Faces[0].Shown || d6 == d {
+		t.Fatalf("turned: %+v", n6)
+	}
+	if _, d := sidecarNames(store.SidecarPhoto{Width: 1, Height: 1}, 1, true); d != "" {
+		t.Fatal("no faces, a digest")
+	}
+}

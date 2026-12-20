@@ -3,7 +3,9 @@
 // It reads what Lightroom, Capture One, Photo Mechanic, digiKam, darktable
 // and Apple Photos write: title, caption, headline, keywords, rating,
 // colour label, creator, place, and named face regions (the Metadata
-// Working Group's region schema). It never writes.
+// Working Group's region schema). It writes only Archivis's own names, and
+// only into sidecars (write.go), and reads past them: they are not what
+// the file says.
 package xmp
 
 import (
@@ -231,7 +233,14 @@ func ParsePacket(b []byte) (Meta, error) {
 	m.Title = first(nsDC, "title")
 	m.Caption = first(nsDC, "description")
 	m.Headline = first(nsPhotoshop, "Headline")
-	m.Keywords = dedupe(p[xml.Name{Space: nsDC, Local: "subject"}])
+	// keywords Archivis added (write.go) are its own, not the file's
+	var kw []string
+	for _, k := range p[xml.Name{Space: nsDC, Local: "subject"}] {
+		if !containsFold(p[xml.Name{Space: nsArchivis, Local: "Keywords"}], k) {
+			kw = append(kw, k)
+		}
+	}
+	m.Keywords = dedupe(kw)
 	m.Creator = p[xml.Name{Space: nsDC, Local: "creator"}]
 	m.Label = first(nsXMP, "Label")
 	if r := first(nsXMP, "Rating"); r != "" {
@@ -275,8 +284,8 @@ func regions(root *node) []Region {
 			})
 			name := f[xml.Name{Space: nsMWGRS, Local: "Name"}]
 			typ := f[xml.Name{Space: nsMWGRS, Local: "Type"}]
-			if name == "" || (typ != "" && typ != "Face") {
-				return
+			if name == "" || (typ != "" && typ != "Face") || f[xml.Name{Space: nsArchivis, Local: "Written"}] == "True" {
+				return // not a named face, or one Archivis wrote
 			}
 			num := func(k string) float64 {
 				v, _ := strconv.ParseFloat(f[xml.Name{Space: nsArea, Local: k}], 64)
@@ -398,7 +407,7 @@ func Read(path string) (Meta, string, error) {
 	if side != "" {
 		b, err := os.ReadFile(side)
 		if err == nil {
-			if sm, err := ParsePacket(b); err == nil {
+			if sm, err := ParsePacket(b); err == nil && !sm.Empty() {
 				m.over(sm, false)
 				m.Sources = append(m.Sources, filepath.Base(side))
 			}

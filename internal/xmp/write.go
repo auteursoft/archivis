@@ -1,0 +1,501 @@
+package xmp
+
+import (
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Archivis writes the people named in it into sidecars (nothing else, and
+// never into a photo itself): as Metadata Working Group face regions, which
+// Lightroom, digiKam and others read, and as keywords, which nearly every
+// tool shows. Its own are marked (an Extensions field in each region, and
+// an archivis:Keywords list of the keywords it added), so that it replaces
+// only what it wrote and leaves the rest of the sidecar as it was.
+
+// Names is what Archivis writes into a photo's sidecar.
+type Names struct {
+	Faces []Face
+	// Stored and Shown are the photo's dimensions as stored and as shown
+	// (its Exif orientation applied): equal when the orientation is not
+	// known. Areas are written on the photo as stored, as the MWG
+	// guidelines say, or as shown where the sidecar's regions already are.
+	Stored, Shown [2]int
+}
+
+// Face is a named face, with its area on the photo as stored and as shown.
+type Face struct {
+	Name          string
+	Stored, Shown Box
+}
+
+// Box is an area normalised 0..1, from the top left.
+type Box struct{ X, Y, W, H float64 }
+
+// Wrote says what Merge wrote.
+type Wrote struct {
+	Faces []string // names written as face regions
+	// Kept: names not written because the sidecar names that person, or
+	// that face (as someone else), already: the file's name stands
+	Kept     []string
+	Keywords []string // names Archivis has in the keywords, as it added them
+}
+
+// NewSidecar is the sidecar Merge starts from when a photo has none.
+const NewSidecar = "<?xpacket begin=\"\ufeff\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n" +
+	"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Archivis\">\n" +
+	" <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n" +
+	"  <rdf:Description rdf:about=\"\"/>\n" +
+	" </rdf:RDF>\n" +
+	"</x:xmpmeta>\n" +
+	"<?xpacket end=\"w\"?>\n"
+
+// Merge writes n into a sidecar (nil or empty: a new one) and returns it.
+func Merge(sidecar []byte, n Names) ([]byte, Wrote, error) {
+	var w Wrote
+	if len(strings.TrimSpace(string(sidecar))) == 0 {
+		sidecar = []byte(NewSidecar)
+	}
+	doc, err := parseDoc(sidecar)
+	if err != nil {
+		return nil, w, err
+	}
+	rdf := doc.find(func(e *xel) bool { return e.is(nsRDF, "RDF") })
+	if rdf == nil {
+		return nil, w, errors.New("no rdf:RDF in it")
+	}
+	var descs []*xel
+	for _, c := range rdf.elems() {
+		if c.is(nsRDF, "Description") {
+			descs = append(descs, c)
+		}
+	}
+	if len(descs) == 0 {
+		d := newEl(rdf.prefix, "Description", []xattr{{prefix: rdf.prefix, local: "about", space: nsRDF}})
+		rdf.add(d)
+		descs = []*xel{d}
+	}
+	// Archivis wrote here before (its namespace is declared): what it
+	// declared and no longer uses goes
+	before := doc.find(func(e *xel) bool {
+		for _, a := range e.attrs {
+			if a.space == nsXmlns && a.value == nsArchivis {
+				return true
+			}
+		}
+		return false
+	}) != nil
+	written := mergeRegions(descs, n, &w)
+	mergeKeywords(descs, written, &w)
+	if before {
+		dropUnused(doc, nsArchivis, nsMWGRS, nsArea, nsStDim)
+	}
+	if !doc.changed {
+		return sidecar, w, nil // as it was, byte for byte
+	}
+	return doc.serialize(), w, nil
+}
+
+// dropUnused takes out declarations of these namespaces that nothing in
+// the document uses (left when Archivis's names are taken out).
+func dropUnused(doc *xel, spaces ...string) {
+	used := map[[2]string]bool{}
+	var mark func(*xel)
+	mark = func(e *xel) {
+		used[[2]string{e.prefix, e.space}] = true
+		for _, a := range e.attrs {
+			if a.space != nsXmlns {
+				used[[2]string{a.prefix, a.space}] = true
+			}
+		}
+		for _, c := range e.elems() {
+			mark(c)
+		}
+	}
+	mark(doc)
+	var drop func(*xel)
+	drop = func(e *xel) {
+		kept := e.attrs[:0]
+		for _, a := range e.attrs {
+			if a.prefix == nsXmlns && containsFold(spaces, a.value) && !used[[2]string{a.local, a.value}] {
+				e.touch()
+				continue
+			}
+			kept = append(kept, a)
+		}
+		e.attrs = kept
+		for _, c := range e.elems() {
+			drop(c)
+		}
+	}
+	drop(doc)
+}
+
+// region is a face region found in a sidecar.
+type region struct {
+	el   *xel
+	name string
+	typ  string
+	area *Box // top left; nil: none usable
+	ours bool
+}
+
+// structOf is the element holding a struct's fields: the element itself
+// (rdf:parseType="Resource", or fields as children) or its rdf:Description.
+func structOf(e *xel) *xel {
+	if d := e.child(nsRDF, "Description"); d != nil {
+		return d
+	}
+	return e
+}
+
+// field is a struct's simple field, as an attribute or a child element.
+func field(s *xel, space, local string) string {
+	if v, ok := s.attr(space, local); ok {
+		return strings.TrimSpace(v)
+	}
+	if c := s.child(space, local); c != nil {
+		return c.text()
+	}
+	return ""
+}
+
+func readRegion(li *xel) region {
+	s := structOf(li)
+	r := region{el: li, name: field(s, nsMWGRS, "Name"), typ: field(s, nsMWGRS, "Type")}
+	r.ours = li.find(func(e *xel) bool { return e.is(nsArchivis, "Written") && e.text() == "True" }) != nil
+	if a := s.child(nsMWGRS, "Area"); a != nil {
+		as := structOf(a)
+		num := func(k string) float64 { v, _ := strconv.ParseFloat(field(as, nsArea, k), 64); return v }
+		x, y, wd, ht := num("x"), num("y"), num("w"), num("h")
+		if unit := field(as, nsArea, "unit"); (unit == "" || unit == "normalized") && wd > 0 && ht > 0 {
+			r.area = &Box{x - wd/2, y - ht/2, wd, ht}
+		}
+	}
+	return r
+}
+
+func dims(e *xel) (int, int) {
+	s := structOf(e)
+	wd, _ := strconv.Atoi(field(s, nsStDim, "w"))
+	ht, _ := strconv.Atoi(field(s, nsStDim, "h"))
+	return wd, ht
+}
+
+func iou(a, b Box) float64 {
+	x1, y1 := math.Max(a.X, b.X), math.Max(a.Y, b.Y)
+	x2, y2 := math.Min(a.X+a.W, b.X+b.W), math.Min(a.Y+a.H, b.Y+b.H)
+	if x2 <= x1 || y2 <= y1 {
+		return 0
+	}
+	in := (x2 - x1) * (y2 - y1)
+	return in / (a.W*a.H + b.W*b.H - in)
+}
+
+func num(v float64) string {
+	return strconv.FormatFloat(math.Round(v*1e6)/1e6, 'f', -1, 64)
+}
+
+// declare is a prefix for space usable at where, declared on at (a
+// Description) if it can be.
+func declare(at, where *xel, space, preferred string) string {
+	p := at.prefixFor(space, preferred)
+	if where.lookup(p) != space {
+		p = where.prefixFor(space, preferred)
+	}
+	return p
+}
+
+func landscape(d [2]int) int {
+	switch {
+	case d[0] > d[1]:
+		return 1
+	case d[0] < d[1]:
+		return -1
+	}
+	return 0
+}
+
+// mergeRegions replaces Archivis's face regions and returns the names it
+// wrote.
+func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
+	var regions, desc *xel
+	for _, d := range descs {
+		if r := d.child(nsMWGRS, "Regions"); r != nil {
+			regions, desc = r, d
+			break
+		}
+	}
+	var theirs []region
+	var bag, info *xel
+	if regions != nil {
+		info = structOf(regions)
+		if list := info.child(nsMWGRS, "RegionList"); list != nil {
+			bag = list.child(nsRDF, "Bag")
+			if bag == nil {
+				bag = list.child(nsRDF, "Seq")
+			}
+		}
+		if bag != nil {
+			for _, li := range bag.elems() {
+				if !li.is(nsRDF, "li") {
+					continue
+				}
+				if r := readRegion(li); r.ours {
+					bag.remove(li)
+				} else {
+					theirs = append(theirs, r)
+				}
+			}
+		}
+	}
+	// the frame: as stored, unless the sidecar's regions were measured on
+	// the photo as shown (their dimensions have its shape, not the stored)
+	shown := false
+	var applied *xel
+	if info != nil {
+		applied = info.child(nsMWGRS, "AppliedToDimensions")
+	}
+	if applied != nil && len(theirs) > 0 {
+		aw, ah := dims(applied)
+		if l := landscape([2]int{aw, ah}); l != 0 && l == landscape(n.Shown) && l != landscape(n.Stored) {
+			shown = true
+		}
+	}
+	var mine []Face
+	var names []string
+	for _, f := range n.Faces {
+		name := strings.TrimSpace(xmlSafe(f.Name))
+		if name == "" {
+			continue
+		}
+		box := f.Stored
+		if shown {
+			box = f.Shown
+		}
+		f.Name, f.Stored = name, box
+		kept := false
+		for _, t := range theirs {
+			if t.typ != "" && t.typ != "Face" {
+				continue
+			}
+			if strings.EqualFold(t.name, name) || (t.name != "" && t.area != nil && iou(*t.area, box) > 0.3) {
+				kept = true
+				break
+			}
+		}
+		if kept {
+			w.Kept = append(w.Kept, name)
+			continue
+		}
+		mine = append(mine, f)
+		names = append(names, name)
+	}
+	w.Faces = names
+	if len(mine) == 0 {
+		if regions != nil && len(theirs) == 0 {
+			regions.parent.remove(regions)
+		}
+		return names
+	}
+	if regions == nil {
+		desc = descs[0]
+		p := declare(desc, desc, nsMWGRS, "mwg-rs")
+		rdf := declare(desc, desc, nsRDF, "rdf")
+		regions = newEl(p, "Regions", []xattr{{prefix: rdf, local: "parseType", space: nsRDF, value: "Resource"}},
+			newEl(p, "RegionList", nil, newEl(rdf, "Bag", nil)))
+		desc.add(regions)
+		info = regions
+		bag = regions.child(nsMWGRS, "RegionList").child(nsRDF, "Bag")
+	} else if bag == nil {
+		p := declare(desc, info, nsMWGRS, "mwg-rs")
+		rdf := declare(desc, info, nsRDF, "rdf")
+		info.add(newEl(p, "RegionList", nil, newEl(rdf, "Bag", nil)))
+		bag = info.child(nsMWGRS, "RegionList").child(nsRDF, "Bag")
+	}
+	p := declare(desc, bag, nsMWGRS, "mwg-rs")
+	rdf := declare(desc, bag, nsRDF, "rdf")
+	area := declare(desc, bag, nsArea, "stArea")
+	own := declare(desc, bag, nsArchivis, "archivis")
+	// the dimensions areas are measured on: Archivis's, unless the
+	// sidecar's own regions name theirs
+	if len(theirs) == 0 && n.Stored[0] > 0 && n.Stored[1] > 0 {
+		dim := declare(desc, info, nsStDim, "stDim")
+		attrs := []xattr{{prefix: dim, local: "w", space: nsStDim, value: strconv.Itoa(n.Stored[0])},
+			{prefix: dim, local: "h", space: nsStDim, value: strconv.Itoa(n.Stored[1])},
+			{prefix: dim, local: "unit", space: nsStDim, value: "pixel"}}
+		if applied != nil {
+			applied.attrs, applied.kids = attrs, nil
+			applied.touch()
+		} else {
+			// before the list, as Lightroom writes it
+			info.insertBefore(newEl(declare(desc, info, nsMWGRS, "mwg-rs"), "AppliedToDimensions", attrs), info.child(nsMWGRS, "RegionList"))
+		}
+	}
+	for _, f := range mine {
+		b := f.Stored
+		li := newEl(rdf, "li", []xattr{{prefix: rdf, local: "parseType", space: nsRDF, value: "Resource"}},
+			newEl(p, "Type", nil, xtext("Face")),
+			newEl(p, "Name", nil, xtext(f.Name)),
+			newEl(p, "Area", []xattr{
+				{prefix: area, local: "x", space: nsArea, value: num(b.X + b.W/2)},
+				{prefix: area, local: "y", space: nsArea, value: num(b.Y + b.H/2)},
+				{prefix: area, local: "w", space: nsArea, value: num(b.W)},
+				{prefix: area, local: "h", space: nsArea, value: num(b.H)},
+				{prefix: area, local: "unit", space: nsArea, value: "normalized"}}),
+			newEl(p, "Extensions", []xattr{{prefix: rdf, local: "parseType", space: nsRDF, value: "Resource"}},
+				newEl(own, "Written", nil, xtext("True"))))
+		bag.add(li)
+	}
+	return names
+}
+
+func containsFold(vs []string, v string) bool {
+	for _, x := range vs {
+		if strings.EqualFold(x, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// listOf is a property's rdf:Bag or rdf:Seq.
+func listOf(e *xel) *xel {
+	if e == nil {
+		return nil
+	}
+	if b := e.child(nsRDF, "Bag"); b != nil {
+		return b
+	}
+	return e.child(nsRDF, "Seq")
+}
+
+func listValues(l *xel) []string {
+	var out []string
+	if l == nil {
+		return nil
+	}
+	for _, li := range l.elems() {
+		if li.is(nsRDF, "li") {
+			out = append(out, li.text())
+		}
+	}
+	return out
+}
+
+// mergeKeywords puts the names written into the keywords (dc:subject), and
+// takes out those Archivis added before and no longer writes.
+func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
+	var subject, added *xel
+	for _, d := range descs {
+		if subject == nil {
+			subject = d.child(nsDC, "subject")
+		}
+		if added == nil {
+			added = d.child(nsArchivis, "Keywords")
+		}
+	}
+	before := listValues(listOf(added))
+	bag := listOf(subject)
+	// a keywords property written as plain text, not a list, is left alone
+	plain := subject != nil && bag == nil && subject.text() != ""
+	var present []string
+	if bag != nil {
+		for _, li := range bag.elems() {
+			if !li.is(nsRDF, "li") {
+				continue
+			}
+			if v := li.text(); containsFold(before, v) && !containsFold(wanted, v) {
+				bag.remove(li)
+			} else {
+				present = append(present, v)
+			}
+		}
+	}
+	var mine []string
+	for _, name := range wanted {
+		if containsFold(mine, name) {
+			continue
+		}
+		if containsFold(present, name) {
+			if containsFold(before, name) {
+				mine = append(mine, name) // added before, still wanted
+			}
+			continue // the file's own keyword
+		}
+		if plain {
+			continue
+		}
+		if bag == nil {
+			d := descs[0]
+			if subject == nil {
+				subject = newEl(declare(d, d, nsDC, "dc"), "subject", nil)
+				d.add(subject)
+			}
+			bag = newEl(declare(d, subject, nsRDF, "rdf"), "Bag", nil)
+			subject.add(bag)
+		}
+		d := descs[0]
+		bag.add(newEl(declare(d, bag, nsRDF, "rdf"), "li", nil, xtext(name)))
+		present = append(present, name)
+		mine = append(mine, name)
+	}
+	if bag != nil && len(listValues(bag)) == 0 {
+		subject.parent.remove(subject)
+	}
+	w.Keywords = mine
+	if len(mine) == 0 {
+		if added != nil {
+			added.parent.remove(added)
+		}
+		return
+	}
+	d := descs[0]
+	if added == nil {
+		added = newEl(declare(d, d, nsArchivis, "archivis"), "Keywords", nil)
+		d.add(added)
+	}
+	list := listOf(added)
+	if list == nil {
+		list = newEl(declare(d, added, nsRDF, "rdf"), "Bag", nil)
+		added.add(list)
+	}
+	for _, li := range list.elems() {
+		list.remove(li)
+	}
+	for _, name := range mine {
+		list.add(newEl(declare(d, list, nsRDF, "rdf"), "li", nil, xtext(name)))
+	}
+}
+
+// Bare reports whether a sidecar Archivis made says nothing (its names all
+// taken out again), so that it can go.
+func Bare(sidecar []byte) bool {
+	doc, err := parseDoc(sidecar)
+	if err != nil {
+		return false
+	}
+	meta := doc.find(func(e *xel) bool { return e.is("adobe:ns:meta/", "xmpmeta") })
+	if meta == nil {
+		return false
+	}
+	if tk, _ := meta.attr("adobe:ns:meta/", "xmptk"); tk != "Archivis" {
+		return false
+	}
+	rdf := meta.child(nsRDF, "RDF")
+	if rdf == nil {
+		return false
+	}
+	for _, d := range rdf.elems() {
+		if !d.is(nsRDF, "Description") || len(d.elems()) > 0 || d.text() != "" {
+			return false
+		}
+		for _, a := range d.attrs {
+			if a.space != nsXmlns && !(a.space == nsRDF && a.local == "about") {
+				return false
+			}
+		}
+	}
+	return true
+}

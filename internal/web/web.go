@@ -760,6 +760,10 @@ type photoData struct {
 	Slow     bool // its file is in slow storage (moved there on a flag)
 	// what the file says about itself (nil: not read yet)
 	File *store.FileMeta
+	// SidecarsOn: names given here are written into sidecars; Sidecar:
+	// what was written into this photo's (nil: nothing yet)
+	SidecarsOn bool
+	Sidecar    *store.SidecarWritten
 }
 
 type metricRow struct {
@@ -785,6 +789,10 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 	var errs pageErrs
 	d.File, err = s.cat.Store.FileMetaOf(id)
 	errs.note("the file's own metadata", err)
+	if d.SidecarsOn = s.cat.Store.GetSettings().WriteSidecars; d.SidecarsOn {
+		d.Sidecar, err = s.cat.Store.SidecarOf(id)
+		errs.note("what was written into its sidecar", err)
+	}
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

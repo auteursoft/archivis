@@ -1103,8 +1103,43 @@ archivis meta keywords            # every keyword, with how many photos carry it
 archivis meta show IMG_0001.jpg   # what one file says, read now
 ```
 
-Archivis never writes to your files or sidecars. Named faces in the files
-are shown, but not yet used to name faces in Archivis.
+Archivis never changes your photos, or what their files say. Named faces in
+the files are shown, but not yet used to name faces in Archivis.
+
+#### Writing the names given here into sidecars
+
+Off unless you turn it on. Then the people you name in Archivis go into the
+photos' XMP sidecars, so that Lightroom, digiKam, Photo Mechanic, and
+whoever has the photos after Archivis, see who is in them:
+
+```sh
+archivis settings set sidecars on   # or Settings, on the web interface
+archivis sidecars write --dry-run   # what would be written
+```
+
+- **What:** each name given to a face by hand (not automatic matches,
+  which are guesses), as a face region (the Metadata Working Group's,
+  which Lightroom and digiKam read) and as a keyword (which nearly every
+  tool shows).
+- **Where:** the sidecar a photo already has; else `NAME.xmp` beside a raw
+  file (as Lightroom, Capture One and Photo Mechanic name it) and
+  `NAME.EXT.xmp` beside others (as digiKam and darktable do). A JPEG
+  shot alongside a raw file leaves `NAME.xmp` to the raw file. Nothing is
+  written inside a photo app's library.
+- **When:** each index writes the sidecars whose names changed since it
+  last wrote them; `archivis sidecars write` does it now. The photo's
+  page says what was written, and when.
+- **What is kept:** the photos are never changed, and the rest of a
+  sidecar is kept as it is. Where a sidecar names a face, or a person,
+  already, its name stands and Archivis's is not written (the index log
+  lists those). Face areas are written on the photo as stored, as the
+  MWG guidelines say, with its Exif orientation undone.
+- **Taking them out again:** turn the setting off, then run `archivis
+  sidecars remove`. Archivis takes out only what it wrote, and deletes a
+  sidecar it made that then holds nothing.
+
+Writing goes through a file beside the sidecar, renamed over it, and
+skips a sidecar that changed since it was read (it is written next time).
 
 ### Flags and slow storage
 
