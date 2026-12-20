@@ -210,3 +210,24 @@ table.users form { margin: 0; display: inline; }
 .flagmoves th, .flagmoves td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }
+
+/* Storage page */
+.storage-page h2 { margin-top: 28px; }
+table.storage td { vertical-align: top; }
+table.storage code.path, table.users code.path { overflow-wrap: anywhere; font-size: 12px; }
+.storage-page .bad { color: var(--bad); } .storage-page .good { color: var(--good); font-weight: 600; }
+.storage-page details.change summary { cursor: pointer; color: var(--accent); }
+.storage-page details.change .inviteform { margin: 8px 0; }
+.storage-page label.check { flex-direction: row; align-items: center; gap: 6px; }
+.storage-page .confirm { background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; padding: 4px 16px 12px; margin: 16px 0; }
+.storage-page pre.log { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font-size: 12px; overflow-x: auto; max-height: 320px; }
+.storage-page input:not([type=checkbox]) { max-width: 100%; box-sizing: border-box; }
+.storage-page .inviteform label { max-width: 100%; }
+.storage-page form.indexnow { display: inline-block; margin: 0 8px 6px 0; }
+@media (max-width: 640px) {
+  .storage-page table.storage, .storage-page table.storage tbody, .storage-page table.storage tr, .storage-page table.storage td { display: block; }
+  .storage-page table.storage thead { display: none; }
+  .storage-page table.storage td { border-bottom: 0; padding: 2px 6px; }
+  .storage-page table.storage tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+}
+.btn[disabled] { opacity: .5; cursor: not-allowed; }

@@ -147,6 +147,11 @@ func (s *Store) Roots() ([]string, error) {
 	return s.strings(`SELECT path FROM roots ORDER BY path`)
 }
 
+// MetaIndexNamedFolders holds the folders the last full index run was
+// given (one per line), or "" if it indexed the collections: a nightly job
+// naming its folders re-adds collections removed in the web interface.
+const MetaIndexNamedFolders = "index_named_folders"
+
 // IPhoneAlbum is the album SetAlbumName and AlbumNames call the Apple
 // Photos libraries' (a root's path is absolute, so never this).
 const IPhoneAlbum = "iphone"
@@ -581,4 +586,102 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 	}
 	st.Took = time.Since(start)
 	return st, nil
+}
+
+// RelocatePrefix re-points what the catalogue has below the folder old to
+// the same place below new, where the files now are (a drive mounted
+// elsewhere, a collection copied to another disk): photos, the indexed
+// folders, the files that failed, moves under way. Nothing is checked on
+// disk. It refuses (ErrPathsTaken) when photos are already catalogued
+// below new, and returns how many photos it re-pointed. Albums are worked
+// out again afterwards (the photos' paths changed). Callers hold the index
+// lock.
+func (s *Store) RelocatePrefix(old, new string) (int64, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n, err := relocateIn(tx, old, new)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
+	old, new = TrimDir(old), TrimDir(new)
+	if old == "" || new == "" || old == "/" || new == "/" {
+		return 0, fmt.Errorf("can't relocate %q to %q", old, new)
+	}
+	if InDir(new, old) || InDir(old, new) {
+		return 0, fmt.Errorf("%s and %s are one inside the other", old, new)
+	}
+	for _, r := range underRanges(new) {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM photos WHERE (path >= ? AND path < ?) OR path = ?`, r[0], r[1], new).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			return 0, fmt.Errorf("%w: %d photos below %s (indexed there already?)", ErrPathsTaken, n, new)
+		}
+	}
+	var moved int64
+	for _, r := range underRanges(old) {
+		sep := r[0][len(r[0])-1:]
+		to := new + sep
+		res, err := tx.Exec(`UPDATE photos SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`, to, r[0], r[0], r[1])
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		moved += n
+		for _, q := range []string{
+			`UPDATE OR REPLACE errors SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE OR REPLACE roots SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE flag_moving SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
+			`UPDATE flag_moving SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
+		} {
+			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if _, err := tx.Exec(`UPDATE OR REPLACE roots SET path = ? WHERE path = ?`, new, old); err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
+
+// PathSize is a catalogued file's path and size.
+type PathSize struct {
+	Path string
+	Size int64
+}
+
+// SampleUnder picks up to n photos catalogued below dir, at random.
+func (s *Store) SampleUnder(dir string, n int) ([]PathSize, error) {
+	var out []PathSize
+	for _, r := range underRanges(dir) {
+		rows, err := s.DB.Query(`SELECT path, size FROM photos WHERE path >= ? AND path < ? ORDER BY random() LIMIT ?`, r[0], r[1], n)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p PathSize
+			if err := rows.Scan(&p.Path, &p.Size); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out, nil
 }

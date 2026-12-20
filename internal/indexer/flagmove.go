@@ -155,31 +155,59 @@ func overlap(a, b string) bool {
 	return false
 }
 
-// SetFlagDir makes dir the location for flag (store.FlagSlow or
-// store.FlagDelete): an existing, writable folder that, with symbolic links
-// followed, is not inside an indexed folder, does not hold one, and is
-// apart from the other location (an index run would catalogue the moved
-// files again, or one location's files would land in the other). A folder
-// on the system's own disk is refused unless systemDisk says it belongs
-// there: the mount point of a drive that is not mounted is such a folder.
-// It leaves the marker file there, and returns the folder with links
-// followed, which is what is saved.
+// SetFlagDir makes dir the location for flag (see SetStorage) and returns
+// the folder as saved, with links followed.
 func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string, error) {
+	c, err := SetStorage(st, flag, dir, systemDisk)
+	return c.Dir, err
+}
+
+// StorageChange says what SetStorage did.
+type StorageChange struct {
+	Dir string // the location now, links followed
+	// Relocated: dir holds the marker of a location already known (the
+	// same storage, moved or mounted elsewhere): From is where it was, and
+	// Photos the photos re-pointed from there to dir.
+	Relocated bool
+	From      string
+	Photos    int64
+	// Previous is the location current before, kept as a past one (its
+	// photos stay where they are), if dir is another.
+	Previous string
+}
+
+// SetStorage makes dir the current location for flag (store.FlagSlow or
+// store.FlagDelete). dir must be an existing, writable folder that, with
+// symbolic links followed, is not inside an indexed folder, does not hold
+// one, and is apart from every other location, current or past (an index
+// run would catalogue the moved files again, or one location's files would
+// land in another's). A folder on the system's own disk is refused unless
+// systemDisk says it belongs there: the mount point of a drive that is not
+// mounted is such a folder.
+//
+// If dir holds the marker of a location of that kind the catalogue knows,
+// it is that storage, moved or mounted at dir: the location is re-pointed,
+// with the photos catalogued in it, and becomes the current one. Otherwise
+// dir becomes a new location, with a marker of its own, and the one
+// current before is kept as a past location: its photos stay catalogued
+// where they are, in slow storage. Callers hold the index lock.
+func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (StorageChange, error) {
+	var c StorageChange
 	named, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return c, err
 	}
 	named = store.TrimDir(named)
 	fi, err := os.Stat(named)
 	switch {
 	case err != nil:
-		return "", fmt.Errorf("%s: %w (create the folder first; is the drive mounted?)", named, err)
+		return c, fmt.Errorf("%s: %w (create the folder first; is the drive mounted?)", named, err)
 	case !fi.IsDir():
-		return "", fmt.Errorf("%s is not a folder", named)
+		return c, fmt.Errorf("%s is not a folder", named)
 	}
 	abs, err := filepath.EvalSymlinks(named)
 	if err != nil {
-		return "", err
+		return c, err
 	}
 	abs = store.TrimDir(abs)
 	is := abs
@@ -188,51 +216,102 @@ func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string,
 	}
 	roots, err := st.Roots()
 	if err != nil {
-		return "", err
+		return c, err
 	}
 	for _, r := range roots {
 		for _, d := range []string{named, abs} {
 			for _, rr := range []string{r, resolved(r)} {
 				if store.InDir(d, rr) {
-					return "", fmt.Errorf("%s is inside the indexed folder %s: indexing would catalogue the moved files again; choose a folder outside it", is, r)
+					return c, fmt.Errorf("%s is inside the indexed folder %s: indexing would catalogue the moved files again; choose a folder outside it", is, r)
 				}
 				if store.InDir(rr, d) {
-					return "", fmt.Errorf("%s holds the indexed folder %s; choose a folder apart from it", is, r)
+					return c, fmt.Errorf("%s holds the indexed folder %s; choose a folder apart from it", is, r)
 				}
 			}
 		}
 	}
-	other := store.FlagSlow
-	if flag == store.FlagSlow {
-		other = store.FlagDelete
+	locs, err := st.StorageLocations(0)
+	if err != nil {
+		return c, err
 	}
-	if o := st.FlagDir(other); o != "" && (overlap(abs, o) || overlap(named, o)) {
-		return "", fmt.Errorf("%s and the other location, %s, must be apart", is, o)
+	// the storage dir already is, by its marker
+	var match *store.StorageLocation
+	if token, err := markerToken(abs); err == nil && token != "" {
+		for i, l := range locs {
+			if l.Token != token {
+				continue
+			}
+			if l.Kind != flag {
+				return c, fmt.Errorf("%s holds the marker of the %s location (%s): choose another folder", is, kindName(l.Kind), l.Dir)
+			}
+			match = &locs[i]
+		}
+	}
+	for _, l := range locs {
+		if (match != nil && l.ID == match.ID) || (l.Kind == flag && l.Dir == abs) {
+			continue // the location dir is, or was in this folder
+		}
+		if overlap(abs, l.Dir) || overlap(named, l.Dir) {
+			what := "the " + kindName(l.Kind) + " location"
+			if !l.Current {
+				what = "a " + kindName(l.Kind) + " location used before"
+			}
+			return c, fmt.Errorf("%s and %s, %s, must be apart", is, what, l.Dir)
+		}
 	}
 	if sys, on := onSystemDisk(st, abs); on && !systemDisk {
-		return "", fmt.Errorf("%s is on the same disk as %s. If it is meant to be a folder on another drive, that drive is not mounted; if it belongs on this disk, say so with --on-system-disk", is, sys)
+		return c, fmt.Errorf("%s is on the same disk as %s. If it is meant to be a folder on another drive, that drive is not mounted; if it belongs on this disk, say so with --on-system-disk", is, sys)
+	}
+	prev := st.FlagDir(flag)
+	if match != nil {
+		n, err := st.RelocateStorage(match.ID, abs, systemDisk)
+		if err != nil {
+			return c, err
+		}
+		c = StorageChange{Dir: abs, Relocated: match.Dir != abs, From: match.Dir, Photos: n}
+		if !c.Relocated {
+			c.From = ""
+		}
+		if prev != "" && prev != abs && prev != match.Dir {
+			c.Previous = prev
+		}
+		return c, nil
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
+		return c, err
 	}
 	token := hex.EncodeToString(raw[:])
 	marker := filepath.Join(abs, StorageMarker)
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) { // an earlier one (never written through: it may be a link)
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return c, fmt.Errorf("%s is not writable: %w", abs, err)
 	}
 	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return c, fmt.Errorf("%s is not writable: %w", abs, err)
 	}
 	_, err = f.WriteString(markerText + "token: " + token + "\n")
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return c, fmt.Errorf("%s is not writable: %w", abs, err)
 	}
-	return abs, st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk})
+	if err := st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk}); err != nil {
+		return c, err
+	}
+	c.Dir = abs
+	if prev != "" && prev != abs {
+		c.Previous = prev
+	}
+	return c, nil
+}
+
+func kindName(flag int) string {
+	if flag == store.FlagSlow {
+		return "slow-storage"
+	}
+	return "delete"
 }
 
 // FlagDest is where a photo at path goes under location loc: below the
@@ -358,10 +437,16 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		what := map[int]string{store.FlagSlow: "slow storage", store.FlagDelete: "the delete location"}[flag]
 		set := map[int]string{store.FlagSlow: "set-cold", store.FlagDelete: "set-delete"}[flag]
 		loc := st.FlagLocation(flag)
-		var others []string // the other location: a photo in it keeps its layout
-		for _, f := range []int{store.FlagSlow, store.FlagDelete} {
-			if f != flag {
-				others = append(others, st.FlagDir(f))
+		// the other locations, current and past: a photo in one keeps its
+		// layout
+		var others []string
+		locDirs, err := st.StorageDirs()
+		if err != nil {
+			return a, err
+		}
+		for _, d := range locDirs {
+			if d != loc.Dir {
+				others = append(others, d)
 			}
 		}
 		for i, p := range photos {

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -53,6 +54,13 @@ type Server struct {
 	// libraries they list, are current), as part of its background work:
 	// its context ends, and it is waited for, before ListenAndServe returns.
 	OnStart func(ctx context.Context)
+	// IndexCommand, if set, makes the command that indexes one collection
+	// (archivis index --only DIR, with the server's own options): the
+	// Storage page's Index now.
+	IndexCommand func(dir string) *exec.Cmd
+
+	imu      sync.Mutex
+	indexRun *indexRun // the last Index now
 
 	hasUsers           atomic.Bool
 	ipLimit, nameLimit *auth.Limiter
@@ -146,6 +154,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.handleSettings)
 	mux.HandleFunc("POST /admin/settings", s.saveSettings)
 	mux.HandleFunc("POST /admin/albums/name", s.renameAlbum)
+	mux.HandleFunc("GET /admin/storage", s.handleStorage)
+	mux.HandleFunc("POST /admin/storage/collection/add", s.addCollection)
+	mux.HandleFunc("POST /admin/storage/collection/name", s.nameCollection)
+	mux.HandleFunc("POST /admin/storage/collection/remove", s.removeCollection)
+	mux.HandleFunc("POST /admin/storage/collection/relocate", s.relocateCollection)
+	mux.HandleFunc("POST /admin/storage/collection/index", s.indexNow)
+	mux.HandleFunc("POST /admin/storage/location/set", s.setLocation)
+	mux.HandleFunc("POST /admin/storage/location/forget", s.forgetLocation)
 	var h http.Handler = mux
 	h = s.authenticate(h)
 	h = sameOrigin(h)
@@ -768,9 +784,7 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &photoData{Photo: *ph}
-	if cold := s.cat.Store.FlagDir(store.FlagSlow); cold != "" {
-		d.Slow = store.InDir(ph.Path, cold)
-	}
+	d.Slow = s.cat.Store.InSlowStorage(ph.Path) // the current location, or one used before
 	var errs pageErrs
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)

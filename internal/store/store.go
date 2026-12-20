@@ -321,6 +321,23 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	at INTEGER NOT NULL
 );
 
+-- The folders flagged files are moved to (locations.go): for slow storage
+-- (kind 2) and deletion (kind 3), the current one of each kind and those
+-- used before. A past slow-storage location still holds catalogued photos.
+-- token is what the folder's marker file holds: the same token found in
+-- another folder means the same storage, moved or mounted elsewhere.
+CREATE TABLE IF NOT EXISTS storage_locations (
+	id          INTEGER PRIMARY KEY,
+	kind        INTEGER NOT NULL,
+	dir         TEXT NOT NULL,
+	token       TEXT NOT NULL,
+	system_disk INTEGER NOT NULL DEFAULT 0,
+	current     INTEGER NOT NULL DEFAULT 0,
+	added_at    INTEGER NOT NULL,
+	retired_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS storage_locations_current ON storage_locations(kind) WHERE current = 1;
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,
@@ -394,6 +411,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
+	}
+	if err := migrateFlagLocations(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
 	return &Store{DB: db}, nil
 }

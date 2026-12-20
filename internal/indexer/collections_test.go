@@ -1,0 +1,221 @@
+package indexer
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+// A collection must be a folder apart from the other collections, the
+// storage locations (current or past) and the data folder.
+func TestAddCollection(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.root)
+	data := filepath.Join(base, "data")
+	newOne := filepath.Join(base, "Archive2")
+	for _, d := range []string{data, newOne, filepath.Join(base, "old-cold"), filepath.Join(f.root, "sub")} {
+		os.MkdirAll(d, 0o755)
+	}
+	// a past slow-storage location
+	if _, err := SetFlagDir(f.st, store.FlagSlow, filepath.Join(base, "old-cold"), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		dir  string
+		want string
+	}{
+		"missing":               {filepath.Join(base, "nope"), "no such file"},
+		"a file":                {filepath.Join(f.root, "a.jpg"), "not a folder"},
+		"already one":           {f.root, "already a collection"},
+		"inside one":            {filepath.Join(f.root, "sub"), "one inside the other"},
+		"holding one":           {base, "one inside the other"},
+		"inside slow storage":   {f.cold, "storage location"},
+		"a past location":       {filepath.Join(base, "old-cold"), "storage location"},
+		"the data folder":       {data, "data folder"},
+		"the top of a disk":     {string(filepath.Separator), "top of a disk"},
+		"no folder":             {"  ", "no folder"},
+		"inside the delete one": {f.trash, "storage location"},
+	} {
+		if _, err := AddCollection(f.st, c.dir, data, true); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s (%s): %v, want %q", name, c.dir, err, c.want)
+		}
+	}
+	got, err := AddCollection(f.st, newOne+string(filepath.Separator), data, true)
+	if err != nil || got != newOne {
+		t.Fatalf("%q %v", got, err)
+	}
+	roots, _ := f.st.Roots()
+	if !reflect.DeepEqual(roots, []string{f.root, newOne}) {
+		t.Fatalf("roots: %v", roots)
+	}
+	// a drive not mounted now, from the command line
+	if got, err := AddCollection(f.st, filepath.Join(base, "Offline"), data, false); err != nil || got != filepath.Join(base, "Offline") {
+		t.Fatalf("offline: %q %v", got, err)
+	}
+}
+
+// Relocating a collection: the new folder must hold its files (a sample is
+// checked, unless forced) and no catalogued photos; then every photo is
+// re-pointed, with what was given it.
+func TestRelocateCollection(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "2024/b.jpg": "bbbb", "2024/c.jpg": "ccccc"})
+	f.flag("a.jpg", store.FlagKeep)
+	base := filepath.Dir(f.root)
+	moved := filepath.Join(base, "NewDrive", "Archive1")
+	os.MkdirAll(filepath.Dir(moved), 0o755)
+	if err := os.Rename(f.root, moved); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanRelocation(f.st, f.root, moved, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Photos != 3 || p.Sampled != 3 || p.Found != 3 || p.Taken != 0 || p.Problem(false) != nil {
+		t.Fatalf("plan: %+v %v", p, p.Problem(false))
+	}
+	n, err := RelocateCollection(f.st, f.root, moved, "", false)
+	if err != nil || n != 3 {
+		t.Fatalf("%d %v", n, err)
+	}
+	for rel, id := range f.ids {
+		if got := f.path(id); got != filepath.Join(moved, filepath.FromSlash(rel)) {
+			t.Errorf("%s is catalogued at %s", rel, got)
+		}
+	}
+	if fl, _ := f.st.Flags(0, []int64{f.ids["a.jpg"]}); fl[f.ids["a.jpg"]] != store.FlagKeep {
+		t.Fatalf("the flag did not follow: %v", fl)
+	}
+	if roots, _ := f.st.Roots(); !reflect.DeepEqual(roots, []string{moved}) {
+		t.Fatalf("roots: %v", roots)
+	}
+	// the files are not at the new folder: refused unless forced
+	empty := filepath.Join(base, "Empty")
+	os.MkdirAll(empty, 0o755)
+	p, err = PlanRelocation(f.st, moved, empty, "")
+	if err != nil || p.Found != 0 || len(p.Missing) != 3 {
+		t.Fatalf("plan: %+v %v", p, err)
+	}
+	if _, err := RelocateCollection(f.st, moved, empty, "", false); err == nil || !strings.Contains(err.Error(), "only 0 of 3") {
+		t.Fatalf("an empty folder: %v", err)
+	}
+	if f.path(f.ids["a.jpg"]) != filepath.Join(moved, "a.jpg") {
+		t.Fatal("a refused relocation changed paths")
+	}
+	if n, err := RelocateCollection(f.st, moved, empty, "", true); err != nil || n != 3 {
+		t.Fatalf("forced: %d %v", n, err)
+	}
+	// not a collection; onto another collection; a missing folder
+	if _, err := PlanRelocation(f.st, moved, empty, ""); err == nil || !strings.Contains(err.Error(), "not a collection") {
+		t.Fatalf("not a collection: %v", err)
+	}
+	other := filepath.Join(base, "Other")
+	os.MkdirAll(other, 0o755)
+	f.st.RecordRoots([]string{other})
+	if _, err := PlanRelocation(f.st, empty, other, ""); err == nil || !strings.Contains(err.Error(), "already a collection") {
+		t.Fatalf("onto another collection: %v", err)
+	}
+	if _, err := PlanRelocation(f.st, empty, filepath.Join(base, "nope"), ""); err == nil {
+		t.Fatal("a missing folder was accepted")
+	}
+}
+
+// A slow-storage drive mounted elsewhere (its marker with it) is the same
+// location: setting it re-points the location and the photos in it.
+func TestSetStorageRepointsTheSameStorage(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	remounted := filepath.Join(filepath.Dir(f.cold), "Volumes", "ColdDrive")
+	os.MkdirAll(filepath.Dir(remounted), 0o755)
+	if err := os.Rename(f.cold, remounted); err != nil {
+		t.Fatal(err)
+	}
+	if err := FlagDirProblem(f.st, f.st.FlagLocation(store.FlagSlow)); err == nil {
+		t.Fatal("the old path still checks out")
+	}
+	token := f.st.FlagLocation(store.FlagSlow).Token
+	c, err := SetStorage(f.st, store.FlagSlow, remounted, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Relocated || c.From != f.cold || c.Photos != 1 || c.Previous != "" || c.Dir != remounted {
+		t.Fatalf("%+v", c)
+	}
+	loc := f.st.FlagLocation(store.FlagSlow)
+	if loc.Dir != remounted || loc.Token != token || FlagDirProblem(f.st, loc) != nil {
+		t.Fatalf("%+v %v", loc, FlagDirProblem(f.st, loc))
+	}
+	want := filepath.Join(remounted, "Archive1", "a.jpg")
+	if got := f.path(f.ids["a.jpg"]); got != want || !exists(got) || !f.st.InSlowStorage(got) {
+		t.Fatalf("catalogued at %s, want %s", got, want)
+	}
+	if ls, _ := f.st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("still one location: %+v", ls)
+	}
+	// and moves go there now
+	f.flag("b.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || !exists(filepath.Join(remounted, "Archive1", "b.jpg")) {
+		t.Fatalf("%+v", a)
+	}
+	// the delete location's marker is not this kind's
+	if _, err := SetStorage(f.st, store.FlagSlow, f.trash, true); err == nil || !strings.Contains(err.Error(), "marker of the delete location") {
+		t.Fatalf("another kind's marker: %v", err)
+	}
+}
+
+// A new folder (a new drive) becomes where moves go; the location before
+// stays known, its photos where they are and still in slow storage, and
+// one of them flagged for deletion keeps its layout.
+func TestSetStorageSwitchesToANewFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	f.flag("a.jpg", store.FlagSlow)
+	f.apply(FlagApplyOptions{})
+	inOld := filepath.Join(f.cold, "Archive1", "a.jpg")
+	fresh := filepath.Join(filepath.Dir(f.cold), "cold2")
+	os.MkdirAll(fresh, 0o755)
+	c, err := SetStorage(f.st, store.FlagSlow, fresh, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Relocated || c.Previous != f.cold || c.Dir != fresh {
+		t.Fatalf("%+v", c)
+	}
+	if f.path(f.ids["a.jpg"]) != inOld || !f.st.InSlowStorage(inOld) {
+		t.Fatal("the photo in the location before moved, or lost its badge")
+	}
+	ls, _ := f.st.StorageLocations(store.FlagSlow)
+	if len(ls) != 2 || ls[0].Dir != fresh || !ls[0].Current || ls[1].Dir != f.cold || ls[1].Current {
+		t.Fatalf("%+v", ls)
+	}
+	f.flag("b.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || !exists(filepath.Join(fresh, "Archive1", "b.jpg")) {
+		t.Fatalf("%+v", a)
+	}
+	f.flag("a.jpg", store.FlagDelete)
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 1 || !exists(filepath.Join(f.trash, "Archive1", "a.jpg")) {
+		t.Fatalf("deleting from the location before: %+v", a)
+	}
+	// a folder inside a location used before is refused
+	inside := filepath.Join(f.cold, "more")
+	os.MkdirAll(inside, 0o755)
+	if _, err := SetStorage(f.st, store.FlagSlow, inside, true); err == nil || !strings.Contains(err.Error(), "used before") {
+		t.Fatalf("inside a past location: %v", err)
+	}
+	// back to the first drive: its marker makes it the same location again
+	c, err = SetStorage(f.st, store.FlagSlow, f.cold, true)
+	if err != nil || c.Relocated || c.Previous != fresh || f.st.FlagDir(store.FlagSlow) != f.cold {
+		t.Fatalf("back: %+v %v", c, err)
+	}
+	if ls, _ := f.st.StorageLocations(store.FlagSlow); len(ls) != 2 {
+		t.Fatalf("back: %+v", ls)
+	}
+}

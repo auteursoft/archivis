@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -130,6 +131,23 @@ func (g *globals) register(fs *flag.FlagSet) {
 }
 
 func (g *globals) modelsDir() string { return filepath.Join(g.data, "models") }
+
+// args are the global options as given, for a command this one starts.
+func (g *globals) args() []string {
+	a := []string{"--data", g.data}
+	for _, o := range []struct{ name, v, def string }{
+		{"provider", g.provider, "auto"}, {"clip-provider", g.clipProvider, ""},
+		{"face-provider", g.faceProvider, ""}, {"ort-lib", g.ortLib, ""},
+	} {
+		if o.v != o.def {
+			a = append(a, "--"+o.name, o.v)
+		}
+	}
+	if g.threads != 0 {
+		a = append(a, "--threads", strconv.Itoa(g.threads))
+	}
+	return a
+}
 
 func newFlagSet(name, help string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
@@ -358,7 +376,7 @@ func recordOfflineRoots(data string, roots []string) {
 }
 
 func runIndex(g *globals, args []string) error {
-	fs := newFlagSet("index", "Catalogue photos under the given folders.")
+	fs := newFlagSet("index", "Catalogue photos under the given folders; without folders, under every collection (archivis roots, or the web interface's Storage page).")
 	workers := fs.Int("workers", runtime.NumCPU(), "parallel photos in flight")
 	force := fs.Bool("force", false, "re-analyse photos even if unchanged")
 	retry := fs.Bool("retry-errors", false, "retry files that failed before")
@@ -369,14 +387,32 @@ func runIndex(g *globals, args []string) error {
 	minBytes := fs.Int64("min-bytes", 4096, "skip files smaller than this many bytes (icons, tiny thumbnails)")
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
 	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
+	only := fs.String("only", "", "index just this collection (one of those archivis roots lists); the Storage page's Index now runs this")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)
 	roots := parseInterleaved(fs, args)
 	if *prune && *force {
 		return fmt.Errorf("--prune can't be used with --force: re-analysing every photo doesn't recognise moved ones, so pruning would drop their old records with their names and ratings; run --force without --prune, and --prune on a later run")
 	}
-	if len(roots) == 0 {
-		return fmt.Errorf("give at least one folder to index")
+	named := len(roots) > 0 // the folders given, not the collections
+	switch {
+	case *only != "" && named:
+		return fmt.Errorf("--only takes one collection: give no other folders")
+	case *only != "":
+		c, err := recordedCollection(g.data, *only)
+		if err != nil {
+			return err
+		}
+		roots = []string{c}
+	case !named:
+		rs, err := recordedCollections(g.data)
+		if err != nil {
+			return err
+		}
+		if len(rs) == 0 {
+			return fmt.Errorf("no collections yet: give the folders to index (archivis index /Volumes/Archive1), or add them with archivis roots add or on the web interface's Storage page")
+		}
+		roots = rs
 	}
 	fmt.Fprintf(os.Stderr, "%s %s: indexing %s\n", time.Now().Format("2006-01-02 15:04:05"), versionInfo(), strings.Join(roots, ", "))
 	// A drive that isn't mounted shouldn't stop the others from being
@@ -419,6 +455,11 @@ func runIndex(g *globals, args []string) error {
 	defer cat.Close()
 	if err := cat.Store.RecordRoots(asked); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
+	}
+	if *only == "" {
+		// a job that names its folders re-adds those removed on the
+		// Storage page, and misses those added there: the page says so
+		cat.Store.SetMeta(store.MetaIndexNamedFolders, map[bool]string{true: strings.Join(asked, "\n"), false: ""}[named])
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -489,6 +530,9 @@ func runServe(g *globals, args []string) error {
 	defer cat.Close()
 	srv := web.New(cat)
 	srv.Auth = *auth
+	if exe, err := os.Executable(); err == nil {
+		srv.IndexCommand = web.IndexCommandFor(exe, g.args()) // the Storage page's Index now
+	}
 	// photos catalogued before memes were told apart: worked out from their
 	// stored embeddings, in the server's background work (until then they
 	// show), which stops before the catalogue closes

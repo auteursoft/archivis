@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/indexer"
@@ -23,7 +24,15 @@ review the others' flags on the web interface's Flags page.
                             Both refuse a folder on the system's own disk
                             (what a drive that isn't mounted leaves behind)
                             unless you add --on-system-disk, and wait
-                            for a running index or flags apply to end
+                            for a running index or flags apply to end.
+                            A folder holding a location's marker is that
+                            location, moved or mounted elsewhere: its
+                            photos are re-pointed there. Any other folder
+                            becomes the new location, and the one before
+                            stays known (its photos stay where they are)
+  flags locations           the locations, current and used before
+  flags forget FOLDER       drop a location used before that holds no
+                            catalogued photos any more
   flags apply               move the decided files now (index --apply-flags
                             does this after a nightly index)
 A location is a folder apart from the indexed folders; setting it leaves a
@@ -53,7 +62,7 @@ func runFlags(g *globals, args []string) error {
 	default:
 		return fmt.Errorf("--only takes cold or delete")
 	}
-	setting := (pos[0] == "set-cold" || pos[0] == "set-delete") && len(pos) == 2
+	setting := (pos[0] == "set-cold" || pos[0] == "set-delete" || pos[0] == "forget") && len(pos) == 2
 	if (pos[0] == "apply" && len(pos) == 1 && !*dry) || setting {
 		// not alongside an index run, which reads and records the same
 		// files; and a location is not changed under a run that is
@@ -72,16 +81,34 @@ func runFlags(g *globals, args []string) error {
 	switch {
 	case pos[0] == "status" && len(pos) == 1:
 		return flagsStatus(st, os.Stdout)
+	case pos[0] == "locations" && len(pos) == 1:
+		return flagsLocations(st, os.Stdout)
+	case pos[0] == "forget" && len(pos) == 2:
+		ls, err := st.StorageLocations(0)
+		if err != nil {
+			return err
+		}
+		want, _ := filepath.Abs(pos[1])
+		for _, l := range ls {
+			if l.Dir == store.TrimDir(want) || l.Dir == pos[1] {
+				if err := st.ForgetStorageLocation(l.ID); err != nil {
+					return err
+				}
+				fmt.Printf("forgot %s\n", l.Dir)
+				return nil
+			}
+		}
+		return fmt.Errorf("%s is not a location (see archivis flags locations)", pos[1])
 	case setting:
 		flag, what := store.FlagSlow, "slow storage"
 		if pos[0] == "set-delete" {
 			flag, what = store.FlagDelete, "the delete location"
 		}
-		dir, err := indexer.SetFlagDir(st, flag, pos[1], *system)
+		c, err := indexer.SetStorage(st, flag, pos[1], *system)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s is %s\n", what, dir)
+		fmt.Println(storageChangeText(what, c))
 		return nil
 	case pos[0] == "apply" && len(pos) == 1:
 		ctx, cancel := signalContext()
@@ -91,7 +118,52 @@ func runFlags(g *globals, args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: flags [status] | set-cold [--on-system-disk] FOLDER | set-delete [--on-system-disk] FOLDER | apply [--dry-run] [--only cold|delete]")
+	return fmt.Errorf("usage: flags [status] | set-cold [--on-system-disk] FOLDER | set-delete [--on-system-disk] FOLDER | locations | forget FOLDER | apply [--dry-run] [--only cold|delete]")
+}
+
+// storageChangeText says what setting a location did.
+func storageChangeText(what string, c indexer.StorageChange) string {
+	switch {
+	case c.Relocated:
+		return fmt.Sprintf("%s is %s: the same storage as %s (its marker), so its %d photos were re-pointed there", what, c.Dir, c.From, c.Photos)
+	case c.Previous != "":
+		return fmt.Sprintf("%s is %s; %s stays known as one used before (its photos stay where they are)", what, c.Dir, c.Previous)
+	}
+	return fmt.Sprintf("%s is %s", what, c.Dir)
+}
+
+// flagsLocations lists the locations, current and past, with how many
+// photos are catalogued in each.
+func flagsLocations(st *store.Store, w io.Writer) error {
+	ls, err := st.StorageLocations(0)
+	if err != nil {
+		return err
+	}
+	if len(ls) == 0 {
+		fmt.Fprintln(w, "no locations set (archivis flags set-cold FOLDER, set-delete FOLDER)")
+	}
+	for _, l := range ls {
+		state := "used before"
+		if l.Current {
+			state = "current"
+			if err := indexer.FlagDirProblem(st, l.FlagLocation); err != nil {
+				state += ", NOT READY: " + err.Error()
+			}
+		}
+		n, err := st.CountUnder(l.Dir)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%-12s %s (%s; %d photos catalogued there)\n", kindWord(l.Kind), l.Dir, state, n)
+	}
+	return nil
+}
+
+func kindWord(kind int) string {
+	if kind == store.FlagSlow {
+		return "slow storage"
+	}
+	return "delete"
 }
 
 func flagsStatus(st *store.Store, w io.Writer) error {

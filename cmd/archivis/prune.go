@@ -4,42 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-// folderProblem says why a folder to index can't be trusted to show which
-// of its files were deleted, or "" if it can. A drive that isn't mounted
-// leaves its folder gone, or an empty mount point; one the service may not
-// read (no Full Disk Access) can't be listed. A folder that is a link is
-// judged by the folder it points to, which the indexer walks.
-func folderProblem(dir string) string {
-	st, err := os.Stat(dir)
-	switch {
-	case err != nil && os.IsNotExist(err):
-		return "is not there (drive not mounted?)"
-	case err != nil:
-		return fmt.Sprintf("can't be read: %v", err)
-	case !st.IsDir():
-		return "is not a folder"
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return fmt.Sprintf("can't be read: %v (Full Disk Access?)", err)
-	}
-	defer f.Close()
-	names, err := f.Readdirnames(1)
-	if len(names) == 0 {
-		if err != nil && err != io.EOF {
-			return fmt.Sprintf("can't be read: %v (Full Disk Access?)", err)
-		}
-		return "is empty (drive not mounted?)"
-	}
-	return ""
-}
+// folderProblem: see indexer.FolderProblem.
+func folderProblem(dir string) string { return indexer.FolderProblem(dir) }
 
 // pruneAfterIndex (index --prune) removes the catalogue entries of files
 // deleted from the folders just indexed. It runs after a complete index and

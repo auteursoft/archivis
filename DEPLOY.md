@@ -98,13 +98,20 @@ the nightly index suddenly finds no files, remove and re-add the binary here.
 
 ### 5. First index
 
-Run the first, long index from Terminal, and keep the Mac awake while it runs
+Tell Archivis which folders hold your photos (its *collections*), then run
+the first, long index from Terminal, and keep the Mac awake while it runs
 (`caffeinate -i` prevents idle sleep; close the lid only if the Mac is set to
 keep running on power):
 
 ```sh
-caffeinate -i archivis index /Volumes/Archive1 /Volumes/Archive2
+archivis roots add /Volumes/Archive1 /Volumes/Archive2
+caffeinate -i archivis index
 ```
+
+`archivis index` without folders indexes every collection. You can add,
+move and remove collections later on the web interface's **Storage** page
+(see [Collections and storage](#collections-and-storage)), or with
+`archivis roots`; the nightly job (step 7) follows that list.
 
 Interrupt it with Ctrl-C whenever you need to; running the same command again
 resumes. You can start the web interface (next step) while this runs; new
@@ -185,8 +192,6 @@ cat > ~/Library/LaunchAgents/com.archivis.index.plist <<EOF
     <string>--prune</string>
     <string>--apply-flags</string>
     <string>--backfill</string><string>2h</string>
-    <string>/Volumes/Archive1</string>
-    <string>/Volumes/Archive2</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>30</integer></dict>
@@ -201,9 +206,18 @@ EOF
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.archivis.index.plist
 ```
 
-Edit the `/Volumes/...` lines to match your drives. A drive that isn't
-plugged in is skipped with a warning; the others are still indexed. If the
-Mac is asleep at 2:30, launchd runs the job when it wakes.
+It indexes every collection (step 5), so a collection added on the
+Storage page is indexed that night. A drive that isn't plugged in is
+skipped with a warning; the others are still indexed. If the Mac is asleep
+at 2:30, launchd runs the job when it wakes.
+
+A job set up before collections existed names its folders after the
+options (`<string>/Volumes/Archive1</string>`…). It still works, but it
+indexes only those folders and adds back any collection removed on the
+Storage page, which warns about it. To make it follow the list, delete
+those lines from `~/Library/LaunchAgents/com.archivis.index.plist` (or
+`/Library/LaunchDaemons/…` with `sudo`, for services started at boot) and
+reload it as below (`bootout`, then `bootstrap`).
 
 `--prune` removes photos you deleted from these folders from the catalogue,
 after each complete run (so moved files are found first). It does that only
@@ -513,7 +527,7 @@ User=$(id -un)
 Environment=ARCHIVIS_DATA=$HOME/.archivis
 Nice=10
 IOSchedulingClass=idle
-ExecStart=/usr/local/bin/archivis index --prune --apply-flags --backfill 2h /mnt/archive1 /mnt/archive2
+ExecStart=/usr/local/bin/archivis index --prune --apply-flags --backfill 2h
 EOF
 
 sudo tee /etc/systemd/system/archivis-index.timer >/dev/null <<EOF
@@ -532,8 +546,22 @@ sudo systemctl enable --now archivis-index.timer
 sudo systemctl start --no-block archivis-index   # start the first (long) index now
 ```
 
-Edit the folders on the `ExecStart` line to match your mount points. The
-first index runs in the background and survives logging out; if it is still
+Before starting it, tell Archivis which folders hold your photos (its
+*collections*); the job indexes every one of them, and you can add, move
+and remove them later on the web interface's **Storage** page (see
+[Collections and storage](#collections-and-storage)):
+
+```sh
+ARCHIVIS_DATA=$HOME/.archivis archivis roots add /mnt/archive1 /mnt/archive2
+```
+
+A service set up before collections existed names its folders at the end
+of the `ExecStart` line. It still works, but it indexes only those and adds
+back any collection removed on the Storage page, which warns about it:
+delete them from `/etc/systemd/system/archivis-index.service`, then run
+`sudo systemctl daemon-reload`.
+
+The first index runs in the background and survives logging out; if it is still
 running at 2:30 the timer does not start a second copy. A drive that isn't
 mounted is skipped with a warning.
 
@@ -1011,13 +1039,14 @@ with the bursts, at the same times. That takes about 5 s per million
 photos, and a run with nothing changed writes nothing. Until the first run
 finishes, the page says so.
 
-Each index run records its folders. For folders indexed before Albums
-existed, add them once:
+Albums starts from the collections (see [Collections and
+storage](#collections-and-storage)). Each index run given folders also
+records them.
 
 ```sh
 archivis roots add /Volumes/Archive ~/Pictures
 archivis roots                       # the folders Albums starts from
-archivis roots remove /Volumes/Old   # stop showing one; its photos stay catalogued
+archivis roots remove /Volumes/Old   # stop indexing and showing one; its photos stay catalogued
 ```
 
 Quote a path that has spaces (`"/Volumes/G-RAID Shuttle XL/Sync"`). Without
@@ -1064,6 +1093,65 @@ With accounts, each account's stars are its own: no one else sees them, and
 viewers can star too. Without accounts, everyone the server admits shares
 one list.
 
+### Collections and storage
+
+The **Storage** page (top right, for admins) is where the folders Archivis
+indexes, its *collections*, are listed and changed, along with the
+locations flagged photos are moved to. The same can be done on the server
+with `archivis roots` and `archivis flags`. Paths change: a drive mounted
+under another name, a collection copied to a bigger disk, a full drive
+replaced. Each of those has its own action, which keeps everything people
+gave the photos.
+
+**Collections.** For each one the page shows its path, its name in Albums,
+how many photos it holds, and whether it is there now.
+
+- **Add** takes a folder that exists, apart from the other collections,
+  the storage locations and Archivis's data folder. The nightly index
+  picks it up, or press **Index now**.
+- **Index now** runs `archivis index --only FOLDER` on the server in the
+  background. The page shows its progress (the log is in
+  `~/.archivis/logs/index-now.log`) and its result. One runs at a time; if
+  the nightly index is running, it stops at once and says so.
+- **Change… → It is now at** moves a collection: give its new path. The
+  page first checks up to 200 of its photos, picked at random, at the new
+  path (same size) and shows what it found. Once you confirm, every photo
+  is re-pointed there, keeping its names, ratings, stars, flags and
+  scores; nothing is copied or re-analysed. If fewer than 80% are found
+  it asks you to confirm again. It refuses a folder where photos are
+  already catalogued (indexed there already: let the nightly index
+  recognise the moved files instead). From the command line:
+  `archivis roots relocate [--dry-run] OLD NEW`.
+- **Stop indexing** removes the collection from the list. Its photos stay
+  in the catalogue as they are (`archivis prune FOLDER` removes them).
+- Names in Albums can be set here too.
+
+**Storage locations.** Each kind, **slow storage** and **delete**, has one
+location that files go to, and keeps those used before. Setting a folder
+does one of two things:
+
+- If the folder holds that location's `.archivis-storage` file, it is the
+  same storage, moved or mounted elsewhere (a drive renamed, or its files
+  copied to a new disk with the marker file). The location is re-pointed
+  there, with every photo catalogued in it.
+- Any other folder (a new, empty drive when the old one is full) becomes
+  where files go from now on. The location before stays listed under
+  **Used before**: its photos stay where they are, still marked *in slow
+  storage*. **Forget** drops one once no catalogued photo is left in it
+  (`archivis flags forget FOLDER`; `archivis flags locations` lists them).
+
+Archivis never moves files between locations itself: copy them, then set
+the folder (with the marker file among them, the photos follow). A photo
+already in a location used before that is flagged slow storage again is
+moved to the current one.
+
+Changing a path waits for a running index or `flags apply` to finish.
+
+**Who may change them.** With accounts, admins. Without accounts, anyone
+the server admits can look, but only a browser on the server itself (not
+through a proxy), or one past the `--auth` password, can change a path: a
+path set here decides what is indexed and shown.
+
 ### Flags and slow storage
 
 Every photo has three small buttons, **K**, **S** and **D**, on its card
@@ -1087,7 +1175,7 @@ The Flags page also lists what is decided and waits to be moved, what was
 moved (from where to where, and on whose decision), and the two locations
 with whether each is ready.
 
-**Set the two locations** on the server, once:
+**Set the two locations** on the **Storage** page, or on the server:
 
 ```sh
 archivis flags set-cold /Volumes/Cold/archivis      # where "slow storage" photos go
@@ -1096,7 +1184,9 @@ archivis flags                                      # what waits, and whether th
 ```
 
 Each must be an existing folder apart from the folders you index (indexing
-would catalogue the moved files again) and from the other location. A
+would catalogue the moved files again) and from the other locations,
+including those used before (see [Collections and
+storage](#collections-and-storage) for changing a location later). A
 symbolic link is followed first: the folder it leads to is what is checked
 and saved. On macOS, the cold drive needs Full Disk Access like the others
 (step 4). A location can't be set while an index or `flags apply` is
@@ -1110,8 +1200,9 @@ guard against it:
 - Setting a location leaves a small `.archivis-storage` file in it, holding
   a code the catalogue remembers. Nothing is moved to a folder without that
   file, or with another's. It is checked again before every file, so a
-  drive unplugged halfway stops the rest. After replacing the drive, set
-  the location again.
+  drive unplugged halfway stops the rest. A drive mounted under another
+  name is found by that file: set its new path and the photos follow. A
+  new drive is set like any new folder.
 - A folder on the same disk as the system, your home folder or the
   catalogue is refused when you set a location (plug the drive in first).
   If the folder really belongs on that disk, say so:

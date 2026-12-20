@@ -1,0 +1,293 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/catalog"
+	"github.com/auteursoft/archivis/internal/indexer"
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+// storageFolders makes a collection holding two catalogued photos, and
+// returns it with a folder to use elsewhere.
+func storageFolders(t *testing.T, cat *catalog.Catalog) (root, base string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Join(base, "Archive1")
+	os.MkdirAll(root, 0o755)
+	var rs []*store.Result
+	for i, n := range []string{"a.jpg", "b.jpg"} {
+		p := filepath.Join(root, n)
+		os.WriteFile(p, []byte(strings.Repeat("x", 10+i)), 0o644)
+		rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: int64(10 + i), MTime: 1, Fingerprint: n, Version: store.SchemaVersion}})
+	}
+	if err := cat.Store.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	cat.Store.RecordRoots([]string{root})
+	return root, base
+}
+
+// Without accounts, anyone the server admits sees the page, but only a
+// request from this machine (not through a proxy), or past --auth, may
+// change a path.
+func TestStorageWithoutAccounts(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, base := storageFolders(t, cat)
+	other := filepath.Join(base, "Archive2")
+	os.MkdirAll(other, 0o755)
+	remote := &browser{t: t, h: s.Handler()} // httptest's address: another machine
+	page := remote.do("GET", "/admin/storage", nil)
+	mustContain(t, "storage", page.Body.String(), root, "You can look, but not change anything here", "Slow storage", "Delete location")
+	if strings.Contains(page.Body.String(), `action="/admin/storage/collection/add"`) {
+		t.Fatal("the forms are shown to a request that may not use them")
+	}
+	add := url.Values{"dir": {other}}
+	if rec := remote.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusForbidden {
+		t.Fatalf("from another machine: %d", rec.Code)
+	}
+	proxied := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", hdr: map[string]string{"X-Forwarded-For": "203.0.113.9"}}
+	if rec := proxied.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusForbidden {
+		t.Fatalf("through a proxy on this machine: %d", rec.Code)
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 1 {
+		t.Fatalf("a refused request added a collection: %v", roots)
+	}
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	if rec := local.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusSeeOther {
+		t.Fatalf("from this machine: %d %s", rec.Code, rec.Body)
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 2 {
+		t.Fatalf("roots: %v", roots)
+	}
+	// past the shared password, from anywhere
+	s.Auth = "u:p"
+	authed := &browser{t: t, h: s.Handler(), hdr: map[string]string{"Authorization": "Basic dTpw"}}
+	if rec := authed.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {other}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("past --auth: %d %s", rec.Code, rec.Body)
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 1 {
+		t.Fatalf("roots: %v", roots)
+	}
+}
+
+// With accounts, the page is for admins, from anywhere.
+func TestStorageIsForAdmins(t *testing.T) {
+	s, cat, _ := accountsServer(t)
+	_, base := storageFolders(t, cat)
+	ed, _ := signIn(t, s, cat, "ed", store.RoleEditor)
+	if rec := ed.do("GET", "/admin/storage", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("an editor saw the page: %d", rec.Code)
+	}
+	other := filepath.Join(base, "Archive2")
+	os.MkdirAll(other, 0o755)
+	if rec := ed.do("POST", "/admin/storage/collection/add", url.Values{"dir": {other}}); rec.Code != http.StatusForbidden {
+		t.Fatalf("an editor added a collection: %d", rec.Code)
+	}
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	if rec := admin.do("POST", "/admin/storage/collection/add", url.Values{"dir": {other}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("an admin could not add a collection: %d %s", rec.Code, rec.Body)
+	}
+	rec := admin.do("GET", "/admin/storage?done=added&what="+url.QueryEscape(other), nil)
+	mustContain(t, "storage", rec.Body.String(), "Added <code>"+other+"</code>", `action="/admin/storage/collection/add"`)
+	// a bad folder is said, and changes nothing
+	if rec := admin.do("POST", "/admin/storage/collection/add", url.Values{"dir": {filepath.Join(base, "nope")}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is the drive mounted") {
+		t.Fatalf("a missing folder: %d", rec.Code)
+	}
+}
+
+// Moving a collection is checked first, and done once confirmed: its
+// photos are re-pointed; the name, the stop and the locations work too.
+func TestStorageRelocateAndLocations(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, base := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "[::1]:5555"}
+	moved := filepath.Join(base, "NewDrive")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	check := url.Values{"dir": {root}, "to": {moved}}
+	rec := local.do("POST", "/admin/storage/collection/relocate", check)
+	if rec.Code != 200 {
+		t.Fatalf("check: %d %s", rec.Code, rec.Body)
+	}
+	mustContain(t, "check", rec.Body.String(), "Move a collection", "2 of 2 photos picked at random", `name="confirm" value="1"`)
+	if roots, _ := cat.Store.Roots(); roots[0] != root {
+		t.Fatal("checking moved the collection")
+	}
+	check.Set("confirm", "1")
+	if rec := local.do("POST", "/admin/storage/collection/relocate", check); rec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if n, _ := cat.Store.CountUnder(moved); n != 2 {
+		t.Fatalf("%d photos re-pointed", n)
+	}
+	// to a folder without the files: said, and forcing is offered
+	empty := filepath.Join(base, "Empty")
+	os.MkdirAll(empty, 0o755)
+	rec = local.do("POST", "/admin/storage/collection/relocate", url.Values{"dir": {moved}, "to": {empty}, "confirm": {"1"}})
+	mustContain(t, "short sample", rec.Body.String(), "only 0 of 2", `name="force"`)
+	if n, _ := cat.Store.CountUnder(moved); n != 2 {
+		t.Fatal("a refused relocation changed paths")
+	}
+	if rec := local.do("POST", "/admin/storage/collection/name", url.Values{"dir": {moved}, "name": {"Big drive"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("name: %d", rec.Code)
+	}
+	if names, _ := cat.Store.AlbumNames(); names[moved] != "Big drive" {
+		t.Fatalf("names: %v", names)
+	}
+	// slow storage: set, then a new drive (the one before stays known)
+	cold, cold2 := filepath.Join(base, "cold"), filepath.Join(base, "cold2")
+	os.MkdirAll(cold, 0o755)
+	os.MkdirAll(cold2, 0o755)
+	for _, dir := range []string{cold, cold2} {
+		if rec := local.do("POST", "/admin/storage/location/set", url.Values{"kind": {"cold"}, "dir": {dir}, "system": {"1"}}); rec.Code != http.StatusSeeOther {
+			t.Fatalf("set %s: %d %s", dir, rec.Code, rec.Body)
+		}
+	}
+	if cat.Store.FlagDir(store.FlagSlow) != cold2 {
+		t.Fatalf("slow storage: %s", cat.Store.FlagDir(store.FlagSlow))
+	}
+	page := local.do("GET", "/admin/storage", nil).Body.String()
+	mustContain(t, "locations", page, cold2, "Used before", cold, "Forget")
+	ls, _ := cat.Store.StorageLocations(store.FlagSlow)
+	if rec := local.do("POST", "/admin/storage/location/forget", url.Values{"id": {fmt.Sprint(ls[1].ID)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("forget: %d", rec.Code)
+	}
+	if ls, _ := cat.Store.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("after forgetting: %+v", ls)
+	}
+	// a location inside a collection is refused, with the reason
+	rec = local.do("POST", "/admin/storage/location/set", url.Values{"kind": {"delete"}, "dir": {moved}, "system": {"1"}})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "indexed folder") {
+		t.Fatalf("inside a collection: %d", rec.Code)
+	}
+	// not while an index runs
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = local.do("POST", "/admin/storage/location/set", url.Values{"kind": {"cold"}, "dir": {cold}, "system": {"1"}})
+	unlock()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "already running") {
+		t.Fatalf("during an index run: %d", rec.Code)
+	}
+	if cat.Store.FlagDir(store.FlagSlow) != cold2 {
+		t.Fatal("a location was set during an index run")
+	}
+	if rec := local.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {moved}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 0 {
+		t.Fatalf("roots: %v", roots)
+	}
+	if n, _ := cat.Store.CountUnder(moved); n != 2 {
+		t.Fatal("stopping indexing removed photos")
+	}
+}
+
+// TestHelperIndexProcess stands in for archivis index in the Index now test.
+func TestHelperIndexProcess(t *testing.T) {
+	if os.Getenv("ARCHIVIS_HELPER_INDEX") != "1" {
+		return
+	}
+	fmt.Printf("indexing %s\rindexed 5 photos\n", os.Args[len(os.Args)-1])
+	if os.Getenv("ARCHIVIS_HELPER_FAIL") == "1" {
+		os.Exit(3)
+	}
+	os.Exit(0)
+}
+
+// Index now runs the index command for a collection in the background,
+// shows its log, and allows one run at a time; only collections can be
+// indexed.
+func TestIndexNow(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, base := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	if strings.Contains(local.do("GET", "/admin/storage", nil).Body.String(), "Index now") {
+		t.Fatal("Index now offered without a command")
+	}
+	var ran []string
+	s.IndexCommand = func(dir string) *exec.Cmd {
+		ran = append(ran, dir)
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperIndexProcess$", "--", dir)
+		cmd.Env = append(os.Environ(), "ARCHIVIS_HELPER_INDEX=1")
+		return cmd
+	}
+	if rec := local.do("POST", "/admin/storage/collection/index", url.Values{"dir": {base}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a folder that is not a collection: %d", rec.Code)
+	}
+	if rec := local.do("POST", "/admin/storage/collection/index", url.Values{"dir": {root}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("index now: %d %s", rec.Code, rec.Body)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		s.imu.Lock()
+		done := !s.indexRun.Running
+		s.imu.Unlock()
+		if done || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	page := local.do("GET", "/admin/storage", nil).Body.String()
+	mustContain(t, "after the run", page, "Indexed <code>"+root+"</code>", "indexed 5 photos")
+	if strings.Contains(page, "it stopped") || len(ran) != 1 || ran[0] != root {
+		t.Fatalf("ran %v", ran)
+	}
+	// one at a time
+	s.imu.Lock()
+	s.indexRun.Running = true
+	s.imu.Unlock()
+	if rec := local.do("POST", "/admin/storage/collection/index", url.Values{"dir": {root}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is being indexed") {
+		t.Fatalf("a second run: %d", rec.Code)
+	}
+	if len(ran) != 1 {
+		t.Fatal("a second run started")
+	}
+	s.imu.Lock()
+	s.indexRun.Running = false
+	s.imu.Unlock()
+	// a run that fails says so
+	s.IndexCommand = func(dir string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperIndexProcess$", "--", dir)
+		cmd.Env = append(os.Environ(), "ARCHIVIS_HELPER_INDEX=1", "ARCHIVIS_HELPER_FAIL=1")
+		return cmd
+	}
+	local.do("POST", "/admin/storage/collection/index", url.Values{"dir": {root}})
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		s.imu.Lock()
+		done := !s.indexRun.Running
+		s.imu.Unlock()
+		if done {
+			break
+		}
+	}
+	mustContain(t, "a failed run", local.do("GET", "/admin/storage", nil).Body.String(), "it stopped (exit status 3)")
+}
+
+// A full index run given its own folders makes the page warn that it
+// overrides the list.
+func TestStorageWarnsOfNamedFolders(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	storageFolders(t, cat)
+	b := &browser{t: t, h: s.Handler()}
+	if strings.Contains(b.do("GET", "/admin/storage", nil).Body.String(), "was given its own list") {
+		t.Fatal("warned without reason")
+	}
+	cat.Store.SetMeta(store.MetaIndexNamedFolders, "/Volumes/A\n/Volumes/B")
+	mustContain(t, "warning", b.do("GET", "/admin/storage", nil).Body.String(), "was given its own list of folders", "<code>/Volumes/B</code>")
+}

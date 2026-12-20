@@ -593,60 +593,6 @@ func (s *Store) FlagMoves(limit, offset int) ([]FlagMove, int, error) {
 	return out, total, rows.Err()
 }
 
-// The locations files are moved to, set by the operator (archivis flags
-// set-cold / set-delete).
-
-// FlagLocation is where a flag's files are moved to.
-type FlagLocation struct {
-	Dir string // an absolute folder, symlinks resolved; "" when not set
-	// Token is the random text the location's marker file must hold: a
-	// folder with a marker from elsewhere, or with none (a drive not
-	// mounted), is not the location that was set.
-	Token string
-	// SystemDisk: the operator said the folder is on the disk the system
-	// (or the catalogue, or the home folder) is on. Otherwise finding it
-	// there means its drive is not mounted.
-	SystemDisk bool
-}
-
-var flagDirKeys = map[int]string{FlagSlow: "flags_cold", FlagDelete: "flags_delete"}
-
-// FlagLocation is the location for a flag (FlagSlow: slow storage;
-// FlagDelete: the delete location).
-func (s *Store) FlagLocation(flag int) FlagLocation {
-	k, ok := flagDirKeys[flag]
-	if !ok {
-		return FlagLocation{}
-	}
-	return FlagLocation{Dir: s.GetMeta(k + "_dir"), Token: s.GetMeta(k + "_token"), SystemDisk: s.GetMeta(k+"_system") == "1"}
-}
-
-// FlagDir is the folder of a flag's location, or "".
-func (s *Store) FlagDir(flag int) string { return s.FlagLocation(flag).Dir }
-
-// SetFlagLocation sets a flag's location (the zero value unsets it).
-func (s *Store) SetFlagLocation(flag int, l FlagLocation) error {
-	k, ok := flagDirKeys[flag]
-	if !ok {
-		return fmt.Errorf("flag %d has no location", flag)
-	}
-	system := ""
-	if l.SystemDisk {
-		system = "1"
-	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for key, v := range map[string]string{k + "_dir": l.Dir, k + "_token": l.Token, k + "_system": system} {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, key, v); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 // File is the path of the catalogue's database file ("" if unknown).
 func (s *Store) File() string {
 	var file string

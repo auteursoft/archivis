@@ -87,6 +87,7 @@ use.
 ```sh
 # Index (repeat with more folders/drives any time; only new/changed files are processed)
 archivis index /Volumes/Archive1 /Volumes/Archive2 --exclude "Lightroom Backups"
+archivis index          # later: every collection indexed so far (also listed on the Storage page)
 
 # Browse, search and name people in the web UI
 archivis serve          # → http://127.0.0.1:8088

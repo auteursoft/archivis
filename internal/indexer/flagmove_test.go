@@ -533,11 +533,24 @@ func TestSetFlagDir(t *testing.T) {
 	if err := FlagDirProblem(st, store.FlagLocation{Dir: other.Dir, Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), "not the one left") {
 		t.Fatalf("another location's marker: %v", err)
 	}
+	// set again with its marker there: the same storage, unchanged
+	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := st.FlagLocation(store.FlagSlow); again != loc {
+		t.Fatalf("set again: %+v, was %+v", again, loc)
+	}
+	// set again without it (another drive at that mount point): a new
+	// marker, and the old one no longer checks out
+	os.Remove(filepath.Join(got, StorageMarker))
 	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
 		t.Fatal(err)
 	}
 	if again := st.FlagLocation(store.FlagSlow); again.Token == loc.Token || FlagDirProblem(st, again) != nil || FlagDirProblem(st, loc) == nil {
 		t.Fatalf("set again: %+v %v %v", again, FlagDirProblem(st, again), FlagDirProblem(st, loc))
+	}
+	if ls, _ := st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("one folder, one location: %+v", ls)
 	}
 }
 

@@ -1,0 +1,288 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The locations flagged files are moved to, set by the operator (archivis
+// flags set-cold / set-delete, or the Storage page). Each kind has at most
+// one current location, where moves go; those used before are kept: a past
+// slow-storage location still holds photos the catalogue has there, which
+// are still in slow storage.
+
+// FlagLocation is where a flag's files are moved to.
+type FlagLocation struct {
+	Dir string // an absolute folder, symlinks resolved; "" when not set
+	// Token is the random text the location's marker file must hold: a
+	// folder with a marker from elsewhere, or with none (a drive not
+	// mounted), is not the location that was set.
+	Token string
+	// SystemDisk: the operator said the folder is on the disk the system
+	// (or the catalogue, or the home folder) is on. Otherwise finding it
+	// there means its drive is not mounted.
+	SystemDisk bool
+}
+
+// StorageLocation is a folder files are, or were, moved to for a flag.
+type StorageLocation struct {
+	ID   int64
+	Kind int // FlagSlow or FlagDelete
+	FlagLocation
+	Current            bool
+	AddedAt, RetiredAt int64
+}
+
+func hasLocation(flag int) bool { return flag == FlagSlow || flag == FlagDelete }
+
+// migrateFlagLocations moves locations saved by earlier versions (in the
+// meta table) to storage_locations, as the current ones.
+func migrateFlagLocations(db *sql.DB) error {
+	for flag, k := range map[int]string{FlagSlow: "flags_cold", FlagDelete: "flags_delete"} {
+		var dir, token, system string
+		db.QueryRow(`SELECT value FROM meta WHERE key = ?`, k+"_dir").Scan(&dir)
+		if dir == "" {
+			continue
+		}
+		db.QueryRow(`SELECT value FROM meta WHERE key = ?`, k+"_token").Scan(&token)
+		db.QueryRow(`SELECT value FROM meta WHERE key = ?`, k+"_system").Scan(&system)
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM storage_locations WHERE kind = ?`, flag).Scan(&n); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec(`INSERT INTO storage_locations (kind, dir, token, system_disk, current, added_at) VALUES (?, ?, ?, ?, 1, ?)`,
+				flag, dir, token, system == "1", time.Now().Unix()); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key IN (?, ?, ?)`, k+"_dir", k+"_token", k+"_system"); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const locationCols = `id, kind, dir, token, system_disk, current, added_at, retired_at`
+
+func scanLocation(sc interface{ Scan(...any) error }) (StorageLocation, error) {
+	var l StorageLocation
+	err := sc.Scan(&l.ID, &l.Kind, &l.Dir, &l.Token, &l.SystemDisk, &l.Current, &l.AddedAt, &l.RetiredAt)
+	return l, err
+}
+
+// FlagLocation is the current location for a flag (FlagSlow: slow storage;
+// FlagDelete: the delete location), or the zero value.
+func (s *Store) FlagLocation(flag int) FlagLocation {
+	l, err := scanLocation(s.DB.QueryRow(`SELECT `+locationCols+` FROM storage_locations WHERE kind = ? AND current = 1`, flag))
+	if err != nil {
+		return FlagLocation{}
+	}
+	return l.FlagLocation
+}
+
+// FlagDir is the folder of a flag's current location, or "".
+func (s *Store) FlagDir(flag int) string { return s.FlagLocation(flag).Dir }
+
+// StorageLocations lists the locations of a kind (0: both), the current
+// ones first, then the newest.
+func (s *Store) StorageLocations(kind int) ([]StorageLocation, error) {
+	rows, err := s.DB.Query(`SELECT `+locationCols+` FROM storage_locations WHERE ? = 0 OR kind = ?
+		ORDER BY kind, current DESC, added_at DESC, id DESC`, kind, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StorageLocation
+	for rows.Next() {
+		l, err := scanLocation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// StorageLocation is one location, by id (nil if there is none).
+func (s *Store) StorageLocation(id int64) (*StorageLocation, error) {
+	l, err := scanLocation(s.DB.QueryRow(`SELECT `+locationCols+` FROM storage_locations WHERE id = ?`, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// makeCurrent makes the location id the current one of its kind, the
+// one before it a past one.
+func makeCurrent(tx *sql.Tx, kind int, id int64) error {
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`UPDATE storage_locations SET current = 0, retired_at = ? WHERE kind = ? AND current = 1 AND id != ?`, now, kind, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE storage_locations SET current = 1, retired_at = 0 WHERE id = ?`, id)
+	return err
+}
+
+// SetFlagLocation makes l the current location for flag: a location of
+// that kind already in that folder takes l's marker token and disk setting,
+// else l is added; the location current before becomes a past one. The
+// zero value leaves the flag with no current location.
+func (s *Store) SetFlagLocation(flag int, l FlagLocation) error {
+	if !hasLocation(flag) {
+		return fmt.Errorf("flag %d has no location", flag)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if l.Dir == "" {
+		if _, err := tx.Exec(`UPDATE storage_locations SET current = 0, retired_at = ? WHERE kind = ? AND current = 1`, time.Now().Unix(), flag); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	var id int64
+	switch err := tx.QueryRow(`SELECT id FROM storage_locations WHERE kind = ? AND dir = ?`, flag, l.Dir).Scan(&id); {
+	case err == sql.ErrNoRows:
+		r, err := tx.Exec(`INSERT INTO storage_locations (kind, dir, token, system_disk, added_at) VALUES (?, ?, ?, ?, ?)`,
+			flag, l.Dir, l.Token, l.SystemDisk, time.Now().Unix())
+		if err != nil {
+			return err
+		}
+		if id, err = r.LastInsertId(); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		if _, err := tx.Exec(`UPDATE storage_locations SET token = ?, system_disk = ? WHERE id = ?`, l.Token, l.SystemDisk, id); err != nil {
+			return err
+		}
+	}
+	if err := makeCurrent(tx, flag, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ErrPathsTaken: photos are already catalogued where others would be moved
+// to.
+var ErrPathsTaken = errors.New("photos are already catalogued there")
+
+// RelocateStorage re-points the location id to dir, where the operator
+// moved its files (or mounted its drive): the photos catalogued under its
+// old folder are now under dir, and it becomes the current location of its
+// kind (systemDisk: dir is on the system's own disk, as the operator said).
+// It returns how many photos were re-pointed. Callers hold the index lock.
+func (s *Store) RelocateStorage(id int64, dir string, systemDisk bool) (int64, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	l, err := scanLocation(tx.QueryRow(`SELECT `+locationCols+` FROM storage_locations WHERE id = ?`, id))
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	if l.Dir != dir {
+		if n, err = relocateIn(tx, l.Dir, dir); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE storage_locations SET dir = ?, system_disk = ? WHERE id = ?`, dir, systemDisk, id); err != nil {
+		return 0, err
+	}
+	if err := makeCurrent(tx, l.Kind, id); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// ForgetStorageLocation removes a past location from the list. The
+// current one, or one still holding catalogued photos, is refused.
+func (s *Store) ForgetStorageLocation(id int64) error {
+	l, err := s.StorageLocation(id)
+	if err != nil {
+		return err
+	}
+	if l == nil {
+		return fmt.Errorf("no location %d", id)
+	}
+	if l.Current {
+		return fmt.Errorf("%s is where files are moved now: set another location first", l.Dir)
+	}
+	if n, err := s.CountUnder(l.Dir); err != nil {
+		return err
+	} else if n > 0 {
+		return fmt.Errorf("%d catalogued photos are still in %s", n, l.Dir)
+	}
+	_, err = s.DB.Exec(`DELETE FROM storage_locations WHERE id = ? AND current = 0`, id)
+	return err
+}
+
+// InSlowStorage reports whether path is in a slow-storage location, the
+// current one or one used before.
+func (s *Store) InSlowStorage(path string) bool {
+	ls, err := s.StorageLocations(FlagSlow)
+	if err != nil {
+		return false
+	}
+	for _, l := range ls {
+		if InDir(path, l.Dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// StorageDirs lists the folders of every location, current and past.
+func (s *Store) StorageDirs() ([]string, error) {
+	return s.strings(`SELECT DISTINCT dir FROM storage_locations ORDER BY dir`)
+}
+
+// underRanges are the ranges of paths below dir, one per separator a path
+// like dir may use: [lo, hi) in byte order, which the path index serves.
+func underRanges(dir string) [][2]string {
+	dir = TrimDir(dir)
+	var out [][2]string
+	for _, sep := range seps(dir) {
+		lo := dir + string(sep)
+		if strings.HasSuffix(dir, string(sep)) { // "/"
+			lo = dir
+		}
+		out = append(out, [2]string{lo, lo[:len(lo)-1] + string(rune(sep)+1)})
+	}
+	return out
+}
+
+// CountUnder counts the photos catalogued below dir.
+func (s *Store) CountUnder(dir string) (int, error) {
+	total := 0
+	for _, r := range underRanges(dir) {
+		var n int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM photos WHERE path >= ? AND path < ?`, r[0], r[1]).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}

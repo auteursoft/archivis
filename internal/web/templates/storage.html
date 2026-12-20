@@ -1,0 +1,113 @@
+{{define "content"}}
+{{with .Data}}
+<div class="users-page storage-page">
+<h1>Storage</h1>
+<p class="hint">Where your photos are, and where flagged photos are moved to. Paths change: a drive mounted elsewhere, a collection copied to a new disk, a full drive replaced. Change them here, or on the server with <code>archivis roots</code> and <code>archivis flags</code>.</p>
+{{if not .CanChange}}<p class="newlink" role="status">You can look, but not change anything here: a path set on this page decides what is indexed and shown, so without accounts only a browser on the server itself (or one past the server's <code>--auth</code> password) may change it.</p>{{end}}
+
+{{if .Done}}<p class="newlink" role="status">
+{{if eq .Done "added"}}Added <code>{{.What}}</code>. The next nightly index indexes it{{if $.Data.CanIndex}}, or index it now below{{end}}.
+{{else if eq .Done "named"}}Saved the name.
+{{else if eq .Done "removed"}}<code>{{.What}}</code> is no longer indexed. Its photos stay in the catalogue.
+{{else if eq .Done "relocated"}}Re-pointed {{.N}} photos from <code>{{.From}}</code> to <code>{{.What}}</code>. Albums is being worked out again.
+{{else if eq .Done "indexing"}}Indexing <code>{{.What}}</code> in the background: see its progress below.
+{{else if eq .Done "forgot"}}Forgot <code>{{.What}}</code>.
+{{else if or (eq .Done "cold-relocated") (eq .Done "delete-relocated")}}<code>{{.What}}</code> holds the marker of <code>{{.From}}</code>: it is the same storage, so it is now the location, and its {{.N}} catalogued photos were re-pointed there.
+{{else if or (eq .Done "cold-switched") (eq .Done "delete-switched")}}Files are now moved to <code>{{.What}}</code>. <code>{{.From}}</code> stays listed as used before, and its photos stay where they are.
+{{else if or (eq .Done "cold-set") (eq .Done "delete-set")}}Files are now moved to <code>{{.What}}</code>.
+{{end}}</p>{{end}}
+
+{{with .Relocate}}
+<section class="confirm" aria-labelledby="reloc">
+  <h2 id="reloc">Move a collection</h2>
+  <table class="flaglocs">
+    <tr><th>From</th><td><code>{{.Old}}</code></td></tr>
+    <tr><th>To</th><td><code>{{.New}}</code></td></tr>
+    <tr><th>Photos</th><td>{{.Photos}} catalogued photos are re-pointed, with their names, ratings, stars, flags and groups</td></tr>
+    <tr><th>Checked</th><td>{{.Found}} of {{.Sampled}} photos picked at random are at the new path, with the same size</td></tr>
+    {{if .Missing}}<tr><th>Not there</th><td>{{range .Missing}}<code>{{.}}</code><br>{{end}}</td></tr>{{end}}
+  </table>
+  {{if $.Data.Problem}}<p class="error">{{$.Data.Problem}}</p>{{end}}
+  {{if or (not $.Data.Problem) $.Data.Force}}
+  <form method="post" action="/admin/storage/collection/relocate" class="inviteform">
+    <input type="hidden" name="dir" value="{{.Old}}"><input type="hidden" name="to" value="{{.New}}"><input type="hidden" name="confirm" value="1">
+    {{if $.Data.Force}}<label class="check"><input type="checkbox" name="force" value="1" required> Move it anyway: the files are there, or will be</label>{{end}}
+    <button class="btn primary">Move the collection</button>
+    <a class="btn ghost" href="/admin/storage">Cancel</a>
+  </form>
+  {{end}}
+</section>
+{{else}}{{if .Problem}}<p class="error" role="alert">{{.Problem}}</p>{{end}}{{end}}
+
+<h2>Collections</h2>
+<p class="hint">The folders Archivis indexes. The nightly index (<code>archivis index</code> without folders) indexes each of them, and Albums starts from them.</p>
+{{if .NamedFolders}}<p class="newlink">The last nightly index was given its own list of folders ({{range $i, $f := .NamedFolders}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}). A job that names its folders indexes only those, and adds back any collection removed here. Remove the folders from the job's command line so that it follows this list (DEPLOY.md, “The nightly job”).</p>{{end}}
+<table class="users storage">
+  <thead><tr><th scope="col">Collection</th><th scope="col">Photos</th><th scope="col">Now</th>{{if .CanChange}}<th scope="col"><span class="visually-hidden">Change</span></th>{{end}}</tr></thead>
+  <tbody>
+  {{range .Collections}}
+  <tr>
+    <td><b>{{or .Name (base .Path)}}</b><br><code class="path">{{.Path}}</code></td>
+    <td>{{.Photos}}</td>
+    <td>{{if .Problem}}<span class="bad">{{.Problem}}</span>{{else}}<span class="good">there</span>{{end}}</td>
+    {{if $.Data.CanChange}}<td>
+      {{if $.Data.CanIndex}}<form method="post" action="/admin/storage/collection/index" class="indexnow"><input type="hidden" name="dir" value="{{.Path}}"><button class="btn"{{if .Problem}} disabled title="It {{.Problem}}"{{end}}>Index now</button></form>{{end}}
+      <details class="change"><summary>Change…</summary>
+        <form method="post" action="/admin/storage/collection/name" class="inviteform">
+          <input type="hidden" name="dir" value="{{.Path}}">
+          <label>Shown as <input name="name" value="{{.Name}}" maxlength="200" placeholder="{{base .Path}}"></label>
+          <button class="btn">Save name</button>
+        </form>
+        <form method="post" action="/admin/storage/collection/relocate" class="inviteform">
+          <input type="hidden" name="dir" value="{{.Path}}">
+          <label>It is now at <input name="to" required placeholder="/Volumes/NewDrive/Photos" size="34"></label>
+          <button class="btn">Check the new path</button>
+        </form>
+        <form method="post" action="/admin/storage/collection/remove" class="inviteform"><input type="hidden" name="dir" value="{{.Path}}"><button class="btn ghost">Stop indexing</button></form>
+        <p class="note">Stop indexing keeps its photos in the catalogue, as they are. Moving a collection re-points its photos to the new path, with everything people gave them; nothing is copied.</p>
+      </details>
+    </td>{{end}}
+  </tr>
+  {{else}}<tr><td colspan="4" class="empty">No collections yet.</td></tr>{{end}}
+  </tbody>
+</table>
+{{if .CanChange}}
+<form method="post" action="/admin/storage/collection/add" class="inviteform">
+  <label>Add a collection <input name="dir" required placeholder="/Volumes/Archive3" size="40"></label>
+  <button class="btn primary">Add</button>
+</form>
+{{end}}
+
+{{if .Run}}
+<h2>Index now</h2>
+<p>{{if .Run.Running}}Indexing <code>{{.Run.Dir}}</code>, since {{.Run.Started.Format "15:04"}}.{{else}}Indexed <code>{{.Run.Dir}}</code>, {{.Run.Started.Format "15:04"}}–{{.Run.Ended.Format "15:04"}}{{if .Run.Err}}: <b class="bad">it stopped ({{.Run.Err}})</b>{{else}}.{{end}}{{end}}</p>
+{{if .Log}}<pre class="log">{{range .Log}}{{.}}
+{{end}}</pre>{{end}}
+{{end}}
+
+{{range .Kinds}}
+<h2>{{.Title}}</h2>
+<table class="flaglocs">
+  {{with .Current}}<tr><th>Files go to</th><td><code>{{.Dir}}</code> {{if .Problem}}<span class="bad">not ready</span>: {{.Problem}}{{else}}<span class="good">ready</span>{{end}}{{if .Photos}} · {{.Photos}} photos catalogued there{{end}}</td></tr>
+  {{else}}<tr><th>Files go to</th><td><span class="bad">not set</span></td></tr>{{end}}
+</table>
+{{if $.Data.CanChange}}
+<form method="post" action="/admin/storage/location/set" class="inviteform">
+  <input type="hidden" name="kind" value="{{.Kind}}">
+  <label>Folder <input name="dir" required placeholder="{{if eq .Kind "cold"}}/Volumes/Cold/archivis{{else}}/Volumes/Cold/to-delete{{end}}" size="40"></label>
+  <label class="check"><input type="checkbox" name="system" value="1"> It belongs on the server's own disk</label>
+  <button class="btn">Set</button>
+</form>
+<p class="note">A folder holding this location's <code>.archivis-storage</code> file is the same storage, moved or mounted elsewhere: the location, and the photos catalogued in it, are re-pointed there. Any other folder becomes where files are moved from now on; the one before stays listed below, and its photos stay where they are. A folder on the server's own disk is refused unless you tick the box: an unplugged drive leaves an empty folder there. (<code>archivis flags {{.Set}} FOLDER</code> does the same.)</p>
+{{end}}
+{{if .Past}}
+<table class="users storage">
+  <thead><tr><th scope="col">Used before</th><th scope="col">Photos there</th><th scope="col">Until</th>{{if $.Data.CanChange}}<th scope="col"><span class="visually-hidden">Forget</span></th>{{end}}</tr></thead>
+  <tbody>{{range .Past}}<tr><td><code class="path">{{.Dir}}</code></td><td>{{.Photos}}</td><td>{{date .Retired}}</td>
+    {{if $.Data.CanChange}}<td>{{if not .Photos}}<form method="post" action="/admin/storage/location/forget"><input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Forget</button></form>{{end}}</td>{{end}}</tr>{{end}}</tbody>
+</table>
+{{end}}
+{{end}}
+</div>
+{{end}}
+{{end}}
