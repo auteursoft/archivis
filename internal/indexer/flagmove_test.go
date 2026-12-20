@@ -1393,7 +1393,7 @@ func TestApplyFlagsDoesNotClaimALinkOfTheFile(t *testing.T) {
 // forgotten, the photo would be pruned as a deleted file's. Once the file
 // is back, the note goes.
 func TestApplyFlagsLostMoveStaysAFailure(t *testing.T) {
-	for name, c := range map[string]struct {
+	cases := map[string]struct {
 		lose   func(dst string)
 		reflag int // the flag given after the stop (0: left as it was)
 	}{
@@ -1401,36 +1401,65 @@ func TestApplyFlagsLostMoveStaysAFailure(t *testing.T) {
 		"changed, still flagged":    {func(dst string) { os.WriteFile(dst, []byte("something else"), 0o644) }, 0},
 		"gone, no longer flagged":   {func(dst string) { os.Remove(dst) }, store.FlagKeep},
 		"changed, flagged for else": {func(dst string) { os.WriteFile(dst, []byte("something else"), 0o644) }, store.FlagKeep},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
-			f.flag("a.jpg", store.FlagSlow)
-			dst := f.stoppedMove("a.jpg", store.FlagSlow)
-			c.lose(dst)
-			if c.reflag != 0 {
-				f.flag("a.jpg", c.reflag)
+	}
+	for name, c := range cases {
+		// put back with the date it was catalogued with, or with a new
+		// one (copied back), which the next index reads again
+		for _, newDate := range []bool{false, true} {
+			name := name
+			if newDate {
+				name += ", put back with a new date"
 			}
-			for run := 1; run <= 2; run++ {
+			t.Run(name, func(t *testing.T) {
+				f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+				f.flag("a.jpg", store.FlagSlow)
+				dst := f.stoppedMove("a.jpg", store.FlagSlow)
+				c.lose(dst)
+				if c.reflag != 0 {
+					f.flag("a.jpg", c.reflag)
+				}
+				for run := 1; run <= 2; run++ {
+					a := f.apply(FlagApplyOptions{})
+					if len(a.Slow) != 0 || len(a.Skipped) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "its file is neither in its folder nor, as it was catalogued, at "+dst) {
+						t.Fatalf("run %d: %+v", run, a)
+					}
+					if len(f.movesStarted()) != 1 || f.path(f.ids["a.jpg"]) != f.src("a.jpg") {
+						t.Fatalf("run %d: noted %v, catalogued at %q", run, f.movesStarted(), f.path(f.ids["a.jpg"]))
+					}
+				}
+				// the operator puts the file back: settled
+				os.Remove(dst)
+				if err := os.WriteFile(f.src("a.jpg"), []byte("aaa"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				ps, err := f.st.Photos([]int64{f.ids["a.jpg"]})
+				if err != nil || len(ps) != 1 {
+					t.Fatal(ps, err)
+				}
+				at := time.Unix(ps[0].MTime, 0)
+				if newDate {
+					at = at.Add(time.Hour)
+				}
+				if err := os.Chtimes(f.src("a.jpg"), at, at); err != nil {
+					t.Fatal(err)
+				}
 				a := f.apply(FlagApplyOptions{})
-				if len(a.Slow) != 0 || len(a.Skipped) != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "its file is neither in its folder nor, as it was catalogued, at "+dst) {
-					t.Fatalf("run %d: %+v", run, a)
+				if len(a.Failed) != 0 {
+					t.Fatalf("with the file back: %+v", a)
 				}
-				if len(f.movesStarted()) != 1 || f.path(f.ids["a.jpg"]) != f.src("a.jpg") {
-					t.Fatalf("run %d: noted %v, catalogued at %q", run, f.movesStarted(), f.path(f.ids["a.jpg"]))
+				if len(f.movesStarted()) != 0 {
+					t.Fatalf("still noted: %v", f.movesStarted())
 				}
-			}
-			// the operator puts the file back: settled
-			os.Remove(dst)
-			if err := os.WriteFile(f.src("a.jpg"), []byte("aaa"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if a := f.apply(FlagApplyOptions{}); len(a.Failed) != 0 {
-				t.Fatalf("with the file back: %+v", a)
-			}
-			if len(f.movesStarted()) != 0 {
-				t.Fatalf("still noted: %v", f.movesStarted())
-			}
-		})
+				// still flagged: moved now, or, with a new date, once the
+				// next index has read it again
+				if moved := len(a.Slow) == 1; moved != (c.reflag == 0 && !newDate) {
+					t.Fatalf("moved %v: %+v", moved, a)
+				}
+				if c.reflag == 0 && newDate && (len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "changed since it was indexed")) {
+					t.Fatalf("not said: %+v", a)
+				}
+			})
+		}
 	}
 }
 

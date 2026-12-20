@@ -390,18 +390,6 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// there to show the file has gone from it
 			m, was := started[p.ID]
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
-			why, finish, at := checkMove(p, loc.Dir, dest, ours)
-			if why != "" {
-				if was && m.Kind == flag && m.From == p.Path && !exists(p.Path) {
-					// a move of it was cut short and can't be finished:
-					// its file is in neither place. A failure, and the
-					// note stays, so that nothing takes it for deleted
-					a.Failed = append(a.Failed, SkippedMove{p.Path, "an earlier run was stopped while moving it" + lostMove(m, roots)})
-					continue
-				}
-				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
-				continue
-			}
 			// whatever happens next, the note of a move goes once the
 			// file is (still, or again) where the catalogue has it, and
 			// what a stopped run left at dest (a second name of the
@@ -411,6 +399,21 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				if exists(p.Path) && !(ours && exists(dest)) {
 					st.EndMove(p.ID)
 				}
+			}
+			why, finish, at := checkMove(p, loc.Dir, dest, ours)
+			if why != "" {
+				if was && m.Kind == flag && m.From == p.Path && !exists(p.Path) {
+					// a move of it was cut short and can't be finished:
+					// its file is in neither place. A failure, and the
+					// note stays, so that nothing takes it for deleted
+					a.Failed = append(a.Failed, SkippedMove{p.Path, "an earlier run was stopped while moving it" + lostMove(m, roots)})
+					continue
+				}
+				// not moved now (its file put back with a new date, say,
+				// which the next index reads again), but back in place
+				settle()
+				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
+				continue
 			}
 			// the list was read when the run began: is this still decided?
 			still, err := st.StillDecided(p.ID, flag)
