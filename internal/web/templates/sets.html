@@ -1,0 +1,28 @@
+{{define "content"}}
+{{with .Data}}
+<div class="sets-page">
+<h1>Sets</h1>
+<p class="hint">Photos you put together by hand, from any folder or collection: a trip, a story, picks for a book. {{if .Accounts}}A set is yours, and private, until you share it; then everyone can see it, and only you (and admins) can change it.{{else}}Everyone using this server sees and changes every set.{{end}} Add photos from a photo's page, or every photo on a page of photos (below the photos).</p>
+<form method="post" action="/sets/new" class="inviteform">
+  <label>New set <input name="name" required maxlength="200" placeholder="Rome, 2024"></label>
+  <button class="btn primary">Make it</button>
+</form>
+{{if .Accounts}}<h2>Yours</h2>{{end}}
+{{template "setgrid" .Mine}}
+{{if .Shared}}<h2>Shared with everyone</h2>{{template "setgrid" .Shared}}{{end}}
+{{if .Others}}<h2>Others' private sets <small>(you see them as an admin)</small></h2>{{template "setgrid" .Others}}{{end}}
+</div>
+{{end}}
+{{end}}
+
+{{define "setgrid"}}
+{{if .}}<div class="grid albums sets">
+{{range .}}
+  <a class="card album" href="/set/{{.ID}}">
+    {{if .Cover}}<img loading="lazy" src="/t/{{.Cover}}.jpg" alt="">{{else}}<span class="empty-cover" aria-hidden="true"></span>{{end}}
+    <span class="count">{{.Count}}</span>
+    <span class="name"><span class="title">{{.Name}}</span><small>{{.Count}} photo{{if ne .Count 1}}s{{end}}{{with .OwnerName}} · {{.}}{{end}}{{if .Shared}} · shared{{end}}</small></span>
+  </a>
+{{end}}
+</div>{{else}}<p class="empty">No sets yet.</p>{{end}}
+{{end}}

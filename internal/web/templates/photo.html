@@ -41,6 +41,12 @@
       </fieldset>
       <p class="note fb-status" role="status">{{with .Feedback}}You said: {{if .Rating.Valid}}{{f0 .Rating.Float64}} / 10{{else if eq .Verdict "agree"}}about right{{else if eq .Verdict "high"}}too high{{else}}too low{{end}}. {{end}}Your judgements train future aesthetic models (<a href="/guide#aesthetic-feedback">how</a>).</p>
     </form>
+    <h2>Sets</h2>
+    <ul class="photosets">
+      {{range .MySets}}<li><form method="post" action="/set/{{.Set.ID}}/{{if .In}}remove{{else}}add{{end}}"><input type="hidden" name="id" value="{{$.Data.Photo.ID}}"><input type="hidden" name="back" value="/photo/{{$.Data.Photo.ID}}"><button class="btn{{if .In}} on{{end}}" aria-pressed="{{if .In}}true{{else}}false{{end}}" title="{{if .In}}Take it out of{{else}}Add it to{{end}} {{.Set.Name}}">{{if .In}}✓ {{end}}{{.Set.Name}}</button></form></li>{{end}}
+      {{range .OtherSets}}<li><a href="/set/{{.ID}}" title="{{.OwnerName}}'s set">{{.Name}}</a> <small>{{.OwnerName}}</small></li>{{end}}
+      <li><form method="post" action="/sets/new" class="newset"><input type="hidden" name="id" value="{{.Photo.ID}}"><input type="hidden" name="back" value="/photo/{{.Photo.ID}}"><input name="name" required maxlength="200" placeholder="New set" aria-label="New set's name"> <button class="btn">Add</button></form></li>
+    </ul>
     {{if .Tags}}<h2>Categories</h2><p class="tags">{{range .Tags}}<a href="/?tag={{.Tag}}">{{.Tag}} <small>{{pct .Score}}</small></a> {{end}}</p>{{end}}
     {{if .Faces}}
     <h2>People</h2>

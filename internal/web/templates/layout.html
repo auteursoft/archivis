@@ -13,6 +13,7 @@
     <a href="/" class="{{if eq .Nav "browse"}}on{{end}}">Photos</a>
     <a href="/albums" class="{{if eq .Nav "albums"}}on{{end}}">Albums</a>
     <a href="/?starred=1" class="{{if eq .Nav "starred"}}on{{end}}" title="The photos you starred">Starred</a>
+    <a href="/sets" class="{{if eq .Nav "sets"}}on{{end}}" title="Photos put together by hand, from any folder">Sets</a>
     <a href="/?flag=any" class="{{if eq .Nav "flagged"}}on{{end}}" title="The photos you flagged: keep, slow storage or delete">Flagged</a>
     <a href="/people" class="{{if eq .Nav "people"}}on{{end}}">People</a>
     <a href="/discover" class="{{if eq .Nav "discover"}}on{{end}}">Discover</a>
@@ -40,6 +41,20 @@
 <script src="/static/app.js"></script>
 </body>
 </html>{{end}}
+
+{{/* addtoset: adds the photos of a page to one of the viewer's sets, or
+   to a new one. */}}
+{{define "addtoset"}}{{with .}}
+<form method="post" class="addtoset inviteform" action="/sets/new">
+  {{range .IDs}}<input type="hidden" name="id" value="{{.}}">{{end}}
+  <input type="hidden" name="back" value="{{.Back}}">
+  <span>Add the {{len .IDs}} photos on this page to</span>
+  {{if .Sets}}<select name="set" aria-label="Set">{{range .Sets}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+  <button class="btn" formaction="/sets/add">Add</button> <span>or</span>{{end}}
+  <label>a new set <input name="name" maxlength="200" placeholder="New set"></label>
+  <button class="btn">Make it</button>
+</form>
+{{end}}{{end}}
 
 {{define "photogrid"}}
 <div class="grid">

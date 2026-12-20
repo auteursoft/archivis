@@ -33,6 +33,7 @@ type Filter struct {
 	Mono          string // "", "only", "exclude"
 	Source        string // "" (any), "photos" (no memes or screenshots), "camera", "saved", "memes"
 	Starred       bool   // only the photos StarredBy has starred
+	Set           int64  // only the photos in this set (callers check it may be seen)
 	StarredBy     int64  // the account whose stars (0: the shared list, without accounts)
 	Flag          string // "" (any photo), "any" (flagged), "none", "keep", "slow", "delete": by FlagBy
 	FlagBy        int64  // the account whose flags (0: the shared list, without accounts)
@@ -129,6 +130,9 @@ func (f Filter) where() (string, []any) {
 	}
 	if f.Starred {
 		add("id IN (SELECT photo_id FROM stars WHERE user_id = ?)", f.StarredBy)
+	}
+	if f.Set != 0 {
+		add("id IN (SELECT photo_id FROM set_photos WHERE set_id = ?)", f.Set)
 	}
 	switch f.Source {
 	case "photos":
@@ -458,13 +462,15 @@ func (s *Store) PruneSparingCopies(roots []string) (PruneResult, error) {
 }
 
 // personal reports whether the photo at path carries anything a person
-// gave it: a hand-named face, a rating or a star (true if it can't tell).
+// gave it: a hand-named face, a rating, a star or a place in a set (true
+// if it can't tell).
 func (s *Store) personal(path string) bool {
 	var yes bool
 	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM photos p WHERE p.path = ? AND (
 		EXISTS (SELECT 1 FROM faces f WHERE f.photo_id = p.id AND f.person_source = 'manual')
 		OR EXISTS (SELECT 1 FROM aesthetic_feedback a WHERE a.photo_id = p.id)
-		OR EXISTS (SELECT 1 FROM stars t WHERE t.photo_id = p.id)))`, path).Scan(&yes)
+		OR EXISTS (SELECT 1 FROM stars t WHERE t.photo_id = p.id)
+		OR EXISTS (SELECT 1 FROM set_photos sp WHERE sp.photo_id = p.id)))`, path).Scan(&yes)
 	return err != nil || yes
 }
 
@@ -599,6 +605,11 @@ func moveToTwin(tx *sql.Tx, path string, gone map[string]bool, res *PruneResult)
 	}
 	m, _ = r.RowsAffected()
 	res.StarsMoved += int(m)
+	// and its place in the sets it was in
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
+		SELECT set_id, ?, added_by, added_at FROM set_photos WHERE photo_id = ?`, twin, id); err != nil {
+		return err
+	}
 	return nil
 }
 

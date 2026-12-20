@@ -146,6 +146,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.handleSettings)
 	mux.HandleFunc("POST /admin/settings", s.saveSettings)
 	mux.HandleFunc("POST /admin/albums/name", s.renameAlbum)
+	mux.HandleFunc("GET /sets", s.handleSets)
+	mux.HandleFunc("POST /sets/new", s.newSet)
+	mux.HandleFunc("POST /sets/add", s.addToChosenSet)
+	mux.HandleFunc("GET /set/{id}", s.handleSet)
+	mux.HandleFunc("POST /set/{id}/{action}", s.setChange)
 	var h http.Handler = mux
 	h = s.authenticate(h)
 	h = sameOrigin(h)
@@ -546,6 +551,7 @@ func (e pageErrs) String() string {
 }
 
 type browseData struct {
+	AddTo    *addToSet // the form adding these photos to a set
 	Photos   []catalog.PhotoHit
 	Total    int
 	Page     int
@@ -660,7 +666,9 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 func (s *Server) browse(r *http.Request, p *page, f store.Filter, text, path string, total int) *browseData {
 	d := &browseData{Page: f.Offset / f.Limit, NoMemes: f.Source == "photos"}
 	pageURL := func(n int) template.URL { return pageLink(r, path, n) }
-	stacking := s.cat.Store.GetSettings().StackBursts
+	// a set is photos picked one by one: each shows, stacked or not
+	stacking := s.cat.Store.GetSettings().StackBursts && f.Set == 0
+	defer func() { d.AddTo = s.addToSetForm(r, d) }()
 	if text != "" {
 		d.Searched = true
 		// one hit past the page says whether another page follows
@@ -749,6 +757,15 @@ type photoData struct {
 	// Feedback is this viewer's latest judgement of the aesthetic score.
 	Feedback *store.Feedback
 	Slow     bool // its file is in slow storage (moved there on a flag)
+	// the viewer's own sets, whether each holds it; and the others they
+	// may see that do
+	MySets    []setChoice
+	OtherSets []store.Set
+}
+
+type setChoice struct {
+	Set store.Set
+	In  bool
 }
 
 type metricRow struct {
@@ -772,6 +789,27 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		d.Slow = store.InDir(ph.Path, cold)
 	}
 	var errs pageErrs
+	{
+		v := s.setViewer(r)
+		own, err := s.cat.Store.OwnSets(v)
+		errs.note("sets", err)
+		with, err := s.cat.Store.SetsWithPhoto(id, v)
+		errs.note("sets", err)
+		in := map[int64]bool{}
+		for _, x := range with {
+			in[x.ID] = true
+		}
+		mine := map[int64]bool{}
+		for _, x := range own {
+			mine[x.ID] = true
+			d.MySets = append(d.MySets, setChoice{Set: x, In: in[x.ID]})
+		}
+		for _, x := range with {
+			if !mine[x.ID] {
+				d.OtherSets = append(d.OtherSets, x)
+			}
+		}
+	}
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

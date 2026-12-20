@@ -1,0 +1,276 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Sets: photos people put together by hand, from any folder (collection).
+// Each belongs to the account that made it, and is private to it until its
+// owner shares it; a shared set is seen by everyone. Admins see every set
+// and may change any. Without accounts there is one owner, everyone (0),
+// and every set is everyone's.
+
+// Set is a set of photos, with how many it holds and its best photo.
+type Set struct {
+	ID        int64
+	Owner     int64  // the account (0: everyone, without accounts)
+	OwnerName string // its name ("" without accounts)
+	Name      string
+	Shared    bool
+	Count     int
+	CoverID   int64  // its best photo (0: empty)
+	Cover     string // that photo's fingerprint, for its thumbnail
+	CreatedAt int64
+	UpdatedAt int64
+}
+
+// SetViewer is who looks at sets.
+type SetViewer struct {
+	User     int64 // the account (0 without accounts)
+	Admin    bool
+	Accounts bool // the catalogue has accounts
+}
+
+// CanSee reports whether v may see the set: their own, a shared one, any
+// for an admin, all without accounts.
+func (v SetViewer) CanSee(s *Set) bool {
+	return s != nil && (!v.Accounts || s.Owner == v.User || s.Shared || v.Admin)
+}
+
+// CanEdit reports whether v may change the set: their own, any for an
+// admin, all without accounts.
+func (v SetViewer) CanEdit(s *Set) bool {
+	return s != nil && (!v.Accounts || s.Owner == v.User || v.Admin)
+}
+
+// MaxSetName is the longest set name, in bytes.
+const MaxSetName = 200
+
+// ErrSetExists: the owner already has a set of that name.
+var ErrSetExists = errors.New("you already have a set of that name")
+
+// setName is name on one line, without stray spaces, checked.
+func setName(name string) (string, error) {
+	name = strings.Join(strings.Fields(name), " ")
+	switch {
+	case name == "":
+		return "", errors.New("a set needs a name")
+	case len(name) > MaxSetName:
+		return "", fmt.Errorf("a set name may be at most %d bytes", MaxSetName)
+	}
+	return name, nil
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// CreateSet makes an empty set for owner and returns its id.
+func (s *Store) CreateSet(owner int64, name string) (int64, error) {
+	name, err := setName(name)
+	if err != nil {
+		return 0, err
+	}
+	now := time.Now().Unix()
+	r, err := s.DB.Exec(`INSERT INTO sets (owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`, owner, name, now, now)
+	if isUnique(err) {
+		return 0, ErrSetExists
+	}
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
+}
+
+const setCols = `s.id, s.owner_id, COALESCE(u.name, ''), s.name, s.shared, s.created_at, s.updated_at,
+	(SELECT COUNT(*) FROM set_photos c WHERE c.set_id = s.id),
+	COALESCE((SELECT p.id || ' ' || p.fingerprint FROM set_photos c JOIN photos p ON p.id = c.photo_id
+		WHERE c.set_id = s.id ORDER BY p.overall DESC, p.id LIMIT 1), '')`
+
+func (s *Store) querySets(where string, args ...any) ([]Set, error) {
+	rows, err := s.DB.Query(`SELECT `+setCols+` FROM sets s LEFT JOIN users u ON u.id = s.owner_id `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Set
+	for rows.Next() {
+		var x Set
+		var cover string
+		if err := rows.Scan(&x.ID, &x.Owner, &x.OwnerName, &x.Name, &x.Shared, &x.CreatedAt, &x.UpdatedAt, &x.Count, &cover); err != nil {
+			return nil, err
+		}
+		if id, fp, ok := strings.Cut(cover, " "); ok {
+			fmt.Sscan(id, &x.CoverID)
+			x.Cover = fp
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// Set is one set, by id (nil if there is none).
+func (s *Store) Set(id int64) (*Set, error) {
+	xs, err := s.querySets(`WHERE s.id = ?`, id)
+	if err != nil || len(xs) == 0 {
+		return nil, err
+	}
+	return &xs[0], nil
+}
+
+// SetByName is owner's set of that name (any case), or nil.
+func (s *Store) SetByName(owner int64, name string) (*Set, error) {
+	name, err := setName(name)
+	if err != nil {
+		return nil, err
+	}
+	xs, err := s.querySets(`WHERE s.owner_id = ? AND s.name = ? COLLATE NOCASE`, owner, name)
+	if err != nil || len(xs) == 0 {
+		return nil, err
+	}
+	return &xs[0], nil
+}
+
+// VisibleSets lists the sets v may see: their own first, then the others,
+// each most recently changed first.
+func (s *Store) VisibleSets(v SetViewer) ([]Set, error) {
+	return s.querySets(`WHERE ? = 0 OR s.owner_id = ? OR s.shared = 1 OR ? = 1
+		ORDER BY s.owner_id != ?, s.updated_at DESC, s.id DESC`, v.Accounts, v.User, v.Admin, v.User)
+}
+
+// OwnSets lists v's own sets (all of them, without accounts), most
+// recently changed first: those photos are added to from other pages.
+func (s *Store) OwnSets(v SetViewer) ([]Set, error) {
+	return s.querySets(`WHERE ? = 0 OR s.owner_id = ? ORDER BY s.updated_at DESC, s.id DESC`, v.Accounts, v.User)
+}
+
+// SetsWithPhoto lists the sets v may see that hold the photo.
+func (s *Store) SetsWithPhoto(photo int64, v SetViewer) ([]Set, error) {
+	return s.querySets(`WHERE s.id IN (SELECT set_id FROM set_photos WHERE photo_id = ?)
+		AND (? = 0 OR s.owner_id = ? OR s.shared = 1 OR ? = 1)
+		ORDER BY s.owner_id != ?, s.name COLLATE NOCASE`, photo, v.Accounts, v.User, v.Admin, v.User)
+}
+
+func (s *Store) touchSet(tx interface {
+	Exec(string, ...any) (sql.Result, error)
+}, id int64) error {
+	_, err := tx.Exec(`UPDATE sets SET updated_at = ? WHERE id = ?`, time.Now().Unix(), id)
+	return err
+}
+
+// RenameSet renames a set.
+func (s *Store) RenameSet(id int64, name string) error {
+	name, err := setName(name)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`UPDATE sets SET name = ?, updated_at = ? WHERE id = ?`, name, time.Now().Unix(), id)
+	if isUnique(err) {
+		return errors.New("its owner already has a set of that name")
+	}
+	return err
+}
+
+// ShareSet shares a set with everyone, or makes it private again.
+func (s *Store) ShareSet(id int64, shared bool) error {
+	_, err := s.DB.Exec(`UPDATE sets SET shared = ?, updated_at = ? WHERE id = ?`, shared, time.Now().Unix(), id)
+	return err
+}
+
+// DeleteSet deletes a set (its photos stay catalogued).
+func (s *Store) DeleteSet(id int64) error {
+	_, err := s.DB.Exec(`DELETE FROM sets WHERE id = ?`, id)
+	return err
+}
+
+// AddToSet adds photos to a set, as added by the account by, and returns
+// how many were not in it already (photos not catalogued are skipped).
+func (s *Store) AddToSet(id, by int64, photos []int64) (int, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sets WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, errors.New("no such set")
+	}
+	now := time.Now().Unix()
+	n := 0
+	for start := 0; start < len(photos); start += 500 {
+		chunk := photos[start:min(len(photos), start+500)]
+		r, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
+			SELECT ?, id, ?, ? FROM photos WHERE id IN (`+placeholders(len(chunk))+`)`,
+			append([]any{id, by, now}, int64sToAny(chunk)...)...)
+		if err != nil {
+			return 0, err
+		}
+		m, _ := r.RowsAffected()
+		n += int(m)
+	}
+	if n > 0 {
+		if err := s.touchSet(tx, id); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit()
+}
+
+// RemoveFromSet takes photos out of a set and returns how many were in it.
+func (s *Store) RemoveFromSet(id int64, photos []int64) (int, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for start := 0; start < len(photos); start += 500 {
+		chunk := photos[start:min(len(photos), start+500)]
+		r, err := tx.Exec(`DELETE FROM set_photos WHERE set_id = ? AND photo_id IN (`+placeholders(len(chunk))+`)`,
+			append([]any{id}, int64sToAny(chunk)...)...)
+		if err != nil {
+			return 0, err
+		}
+		m, _ := r.RowsAffected()
+		n += int(m)
+	}
+	if n > 0 {
+		if err := s.touchSet(tx, id); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit()
+}
+
+// InSet returns which of ids are in the set.
+func (s *Store) InSet(id int64, ids []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		rows, err := s.DB.Query(`SELECT photo_id FROM set_photos WHERE set_id = ? AND photo_id IN (`+placeholders(len(chunk))+`)`,
+			append([]any{id}, int64sToAny(chunk)...)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p int64
+			if err := rows.Scan(&p); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[p] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

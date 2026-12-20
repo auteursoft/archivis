@@ -1064,6 +1064,41 @@ With accounts, each account's stars are its own: no one else sees them, and
 viewers can star too. Without accounts, everyone the server admits shares
 one list.
 
+### Sets
+
+A set is photos you put together by hand, from any folder or collection:
+a trip that spans two drives, the picks for a book, a story. **Sets** (in
+the menu) lists them; a set's page shows its photos with the Photos page's
+filters, sorts and search (alike shots are not stacked there, and memes
+and screenshots put in a set show unless the filter hides them).
+
+- **Adding photos:** on a photo's page, the **Sets** box has a button for
+  each of your sets (lit when the photo is in it; click again to take it
+  out) and a field to start a new one. Below any page of photos (Photos,
+  an album, a search, Starred), **Add the photos on this page to** adds
+  them all to a set, or to a new one.
+- **Changing a set:** on its page, **Change this set…** renames it,
+  shares it, takes photos out (tick them) or deletes it. Photos taken out,
+  or in a deleted set, stay in the catalogue.
+- **Who sees what:** with accounts, a set is its owner's, and private until
+  they share it. A shared set is seen by everyone, and changed only by its
+  owner. Admins see every set (others' private ones in a section of their
+  own) and can change any: share or unshare, rename, change, delete.
+  Viewers can make sets too, as with stars. Without accounts, everyone the
+  server admits sees and changes every set.
+- A photo deleted from its folder that has an identical copy still
+  catalogued passes its place in sets to that copy, like names and stars.
+
+From the command line, the server sees and changes every set:
+
+```sh
+archivis sets                                   # every set: number, name, photos, owner, sharing
+archivis sets create "Book picks" --user alice  # (--user only with accounts: its owner)
+archivis sets add "Book picks" 1234 5678        # photo ids, as archivis list --format csv shows them
+archivis sets share "Book picks" on
+archivis export --set "Book picks" --copy ~/Desktop/book   # the set's photos, from every collection
+```
+
 ### Flags and slow storage
 
 Every photo has three small buttons, **K**, **S** and **D**, on its card

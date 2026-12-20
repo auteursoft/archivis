@@ -321,6 +321,27 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	at INTEGER NOT NULL
 );
 
+-- Sets (sets.go): photos people put together by hand, from any folder.
+-- Each belongs to the account that made it (owner_id 0: everyone, without
+-- accounts), private to it until shared.
+CREATE TABLE IF NOT EXISTS sets (
+	id         INTEGER PRIMARY KEY,
+	owner_id   INTEGER NOT NULL,
+	name       TEXT NOT NULL,
+	shared     INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sets_owner_name ON sets(owner_id, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS set_photos (
+	set_id   INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
+	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+	added_by INTEGER NOT NULL DEFAULT 0,
+	added_at INTEGER NOT NULL,
+	PRIMARY KEY (set_id, photo_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS set_photos_photo ON set_photos(photo_id);
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,

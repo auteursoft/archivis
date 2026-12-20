@@ -40,6 +40,7 @@ Commands:
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
   people       list | add NAME FACE_ID... | match | rename | merge | delete
+  sets         photos put together by hand: list | create | add | remove | share
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist
@@ -266,7 +267,7 @@ func main() {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots,
+		"roots": runRoots, "sets": runSets,
 	}
 	fn, ok := cmds[cmd]
 	if cmd == "" {
@@ -579,6 +580,24 @@ func filterFlags(fs *flag.FlagSet) *store.Filter {
 	return f
 }
 
+// setFlag is --set, resolved by useSet once the catalogue is open.
+func setFlag(fs *flag.FlagSet) *string {
+	return fs.String("set", "", "only the photos in this set (its number or name: see archivis sets)")
+}
+
+// useSet narrows f to the set named, if any.
+func useSet(st *store.Store, f *store.Filter, ref string) error {
+	if ref == "" {
+		return nil
+	}
+	x, err := findSet(st, ref)
+	if err != nil {
+		return err
+	}
+	f.Set = x.ID
+	return nil
+}
+
 func personFilter(cat *catalog.Catalog, name string, f *store.Filter) error {
 	if name == "" {
 		return nil
@@ -669,6 +688,7 @@ func runList(g *globals, args []string) error {
 	person := fs.String("person", "", "only photos of this named person")
 	format := fs.String("format", "table", "table | paths | csv | json")
 	f := filterFlags(fs)
+	set := setFlag(fs)
 	g.register(fs)
 	parseFlags(fs, args)
 	cat, err := catalog.Open(g.data, nil)
@@ -677,6 +697,9 @@ func runList(g *globals, args []string) error {
 	}
 	defer cat.Close()
 	if err := personFilter(cat, *person, f); err != nil {
+		return err
+	}
+	if err := useSet(cat.Store, f, *set); err != nil {
 		return err
 	}
 	if f.Limit <= 0 {
@@ -705,6 +728,7 @@ func runExport(g *globals, args []string) error {
 	query := fs.String("query", "", "natural-language query to rank by")
 	cp := fs.Bool("copy", false, "copy files instead of symlinking")
 	f := filterFlags(fs)
+	set := setFlag(fs)
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) != 1 {
@@ -724,6 +748,9 @@ func runExport(g *globals, args []string) error {
 	}
 	defer cat.Close()
 	if err := personFilter(cat, *person, f); err != nil {
+		return err
+	}
+	if err := useSet(cat.Store, f, *set); err != nil {
 		return err
 	}
 	if f.Limit <= 0 {
