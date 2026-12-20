@@ -1,0 +1,53 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+// A deleted photo on the Moved list can be restored by an admin, and the
+// restore taken back; the list says how far it has got.
+func TestRestoreFromMovedList(t *testing.T) {
+	s, cat, root := accountsServer(t)
+	ids := starPhotos(t, cat, 2)
+	cat.Store.SetFlag(root.ID, ids[0], store.FlagDelete) // an admin's flag decides
+	ps, _ := cat.Store.Photos([]int64{ids[0]})
+	if _, err := cat.Store.MovedToDelete(ids[0], ps[0].Path, "/trash"+ps[0].Path, "root"); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, _ := cat.Store.DeletedPhotos(10, 0)
+	id := fmt.Sprint(ds[0].ID)
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	page := admin.do("GET", "/admin/flags?list=moved", nil).Body.String()
+	mustContain(t, "moved list", page, `action="/admin/flags/restore"`, `name="id" value="`+id+`"`, "can be restored")
+	ed, _ := signIn(t, s, cat, "ed", store.RoleEditor)
+	if rec := ed.do("POST", "/admin/flags/restore", url.Values{"id": {id}}); rec.Code != http.StatusForbidden {
+		t.Fatalf("an editor asked for a restore: %d", rec.Code)
+	}
+	if rec := admin.do("POST", "/admin/flags/restore", url.Values{"id": {id}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+	}
+	if p, _ := cat.Store.PendingRestores(); len(p) != 1 || p[0].RestoreRequestedBy != "root" {
+		t.Fatalf("pending: %+v", p)
+	}
+	mustContain(t, "asked", admin.do("GET", "/admin/flags?list=moved", nil).Body.String(), "restore asked by root", `action="/admin/flags/unrestore"`)
+	if rec := admin.do("POST", "/admin/flags/restore", url.Values{"id": {id}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("asked twice: %d", rec.Code)
+	}
+	admin.do("POST", "/admin/flags/unrestore", url.Values{"id": {id}})
+	if p, _ := cat.Store.PendingRestores(); len(p) != 0 {
+		t.Fatal("not taken back")
+	}
+	if rec := admin.do("POST", "/admin/flags/burn", url.Values{"id": {id}}); rec.Code != http.StatusNotFound {
+		t.Fatalf("an unknown action: %d", rec.Code)
+	}
+	if strings.Contains(admin.do("GET", "/admin/flags?list=moved", nil).Body.String(), "restore asked") {
+		t.Fatal("still shown as asked")
+	}
+}

@@ -284,11 +284,15 @@ type FlagApply struct {
 	// still catalogued
 	LabelsMoved, RatingsMoved, StarsMoved int
 	Sidecars                              int // sidecar files moved or copied along
+	// photos moved back from the delete location (restores asked for),
+	// and restores not done yet: reported, but they hold nothing up
+	Restores RestoreResult
 }
 
 // Nothing reports whether there was nothing to do or say.
 func (a FlagApply) Nothing() bool {
-	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady) == 0
+	r := a.Restores
+	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting) == 0
 }
 
 // FlagApplyOptions say what ApplyFlags does.
@@ -343,6 +347,10 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		if err := undoStoppedMoves(st, ms, roots, &a, logf); err != nil {
 			return a, err
 		}
+	}
+	// restores first: a photo asked back is not moved anywhere else
+	if a.Restores, err = ApplyRestores(st, o.DryRun, logf); err != nil {
+		return a, err
 	}
 	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
 		if o.Only != 0 && o.Only != flag {

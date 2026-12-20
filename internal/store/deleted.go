@@ -1,0 +1,343 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Deleting a photo (flags: moving it to the delete location) takes it out
+// of the catalogue, and with it what people gave it. That is kept here, so
+// that restoring the file brings it back: the names of faces (with their
+// boxes, to find them again), ratings and verdicts, stars.
+
+// Given is what people gave a photo.
+type Given struct {
+	Faces    []GivenFace     `json:"faces,omitempty"`
+	Feedback []GivenFeedback `json:"feedback,omitempty"`
+	Stars    []GivenStar     `json:"stars,omitempty"`
+}
+
+// GivenFace is a face named by hand.
+type GivenFace struct {
+	X1, Y1, X2, Y2 float64
+	Person         string
+}
+
+// GivenFeedback is a judgement of the aesthetic score.
+type GivenFeedback struct {
+	Rater     string
+	Rating    *float64 `json:",omitempty"`
+	Verdict   string   `json:",omitempty"`
+	Shown     float64
+	Models    string `json:",omitempty"`
+	CreatedAt int64
+}
+
+// GivenStar is an account's star.
+type GivenStar struct{ User, At int64 }
+
+// Empty reports whether nothing was given.
+func (g Given) Empty() bool { return len(g.Faces)+len(g.Feedback)+len(g.Stars) == 0 }
+
+// DeletedPhoto is a photo moved to the delete location, with what people
+// gave it, and how far a restore of it has got.
+type DeletedPhoto struct {
+	ID          int64
+	Fingerprint string
+	Size, MTime int64
+	Path        string // where it was catalogued, and goes back to
+	DeletedPath string // where it was moved
+	Given       Given
+	DeletedAt   int64
+	Decided     string // who decided it
+	// a restore asked for (and by whom), the file moved back, and what
+	// was kept put back on it
+	RestoreRequestedAt int64
+	RestoreRequestedBy string
+	MovedBackAt        int64
+	RestoredAt         int64
+}
+
+// State says where a deleted photo stands, in a word.
+func (d DeletedPhoto) State() string {
+	switch {
+	case d.RestoredAt != 0:
+		return "restored"
+	case d.MovedBackAt != 0:
+		return "moved back"
+	case d.RestoreRequestedAt != 0:
+		return "restore asked"
+	}
+	return "deleted"
+}
+
+// keepDeleted records the photo id, about to be deleted for good from the
+// catalogue having been moved to to, with what people gave it.
+func keepDeleted(tx *sql.Tx, id int64, to, decided string) error {
+	var fp, path string
+	var size, mtime int64
+	if err := tx.QueryRow(`SELECT fingerprint, size, mtime, path FROM photos WHERE id = ?`, id).Scan(&fp, &size, &mtime, &path); err != nil {
+		return err
+	}
+	var g Given
+	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name FROM faces f JOIN people p ON p.id = f.person_id
+		WHERE f.photo_id = ? AND f.person_source = 'manual' ORDER BY f.ordinal`, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var f GivenFace
+		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person); err != nil {
+			rows.Close()
+			return err
+		}
+		g.Faces = append(g.Faces, f)
+	}
+	rows.Close()
+	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at
+		FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var f GivenFeedback
+		var rating sql.NullFloat64
+		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		if rating.Valid {
+			v := rating.Float64
+			f.Rating = &v
+		}
+		g.Feedback = append(g.Feedback, f)
+	}
+	rows.Close()
+	rows, err = tx.Query(`SELECT user_id, at FROM stars WHERE photo_id = ? ORDER BY user_id`, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var st GivenStar
+		if err := rows.Scan(&st.User, &st.At); err != nil {
+			rows.Close()
+			return err
+		}
+		g.Stars = append(g.Stars, st)
+	}
+	rows.Close()
+	b, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, fp, size, mtime, path, to, string(b), time.Now().Unix(), decided)
+	return err
+}
+
+const deletedCols = `id, fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided,
+	restore_requested_at, restore_requested_by, moved_back_at, restored_at`
+
+func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
+	var d DeletedPhoto
+	var given string
+	if err := sc.Scan(&d.ID, &d.Fingerprint, &d.Size, &d.MTime, &d.Path, &d.DeletedPath, &given, &d.DeletedAt, &d.Decided,
+		&d.RestoreRequestedAt, &d.RestoreRequestedBy, &d.MovedBackAt, &d.RestoredAt); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(given), &d.Given); err != nil {
+		return nil, fmt.Errorf("deleted photo %d: %w", d.ID, err)
+	}
+	return &d, nil
+}
+
+// deletedReturning is the deleted photo p is, coming back (nil if none):
+// at its old path with its size and date (moved back as a restore does),
+// or anywhere with its content (copied back by hand). The latest deleted
+// first.
+func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
+	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
+		WHERE restored_at = 0 AND ((path = ? AND size = ? AND mtime = ?) OR (fingerprint = ? AND ? != ''))
+		ORDER BY deleted_at DESC, id DESC LIMIT 1`, p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// nameFaces gives the faces found again (by their boxes) the names they
+// had: a face of the new analysis overlapping a named one by more than half
+// takes its name, by hand.
+func (g Given) nameFaces(tx *sql.Tx, faces []Face) error {
+	for _, gf := range g.Faces {
+		o := Face{X1: gf.X1, Y1: gf.Y1, X2: gf.X2, Y2: gf.Y2}
+		best, bestIoU := -1, 0.5
+		for i := range faces {
+			if v := iou(&o, &faces[i]); v > bestIoU {
+				best, bestIoU = i, v
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		id, err := personIn(tx, gf.Person)
+		if err != nil {
+			return err
+		}
+		faces[best].PersonID = sql.NullInt64{Int64: id, Valid: true}
+		faces[best].PersonSource = sql.NullString{String: "manual", Valid: true}
+		faces[best].PersonSim = sql.NullFloat64{}
+	}
+	return nil
+}
+
+// personIn is the id of the person called name, made if there is none.
+func personIn(tx *sql.Tx, name string) (int64, error) {
+	var id int64
+	err := tx.QueryRow(`SELECT id FROM people WHERE name = ?`, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		r, err := tx.Exec(`INSERT INTO people (name, created_at) VALUES (?, ?)`, name, time.Now().Unix())
+		if err != nil {
+			return 0, err
+		}
+		return r.LastInsertId()
+	}
+	return id, err
+}
+
+// restoreOnto gives the photo id (the deleted photo, catalogued again) the
+// ratings and stars it had, and marks it restored.
+func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64) error {
+	for _, f := range d.Given.Feedback {
+		var rating sql.NullFloat64
+		if f.Rating != nil {
+			rating = sql.NullFloat64{Float64: *f.Rating, Valid: true}
+		}
+		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt); err != nil {
+			return err
+		}
+	}
+	for _, st := range d.Given.Stars {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) VALUES (?, ?, ?)`, st.User, id, st.At); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`UPDATE deleted_photos SET restored_at = ? WHERE id = ?`, time.Now().Unix(), d.ID)
+	return err
+}
+
+// DeletedPhotos lists the photos moved to the delete location, the latest
+// first, and how many there are.
+func (s *Store) DeletedPhotos(limit, offset int) ([]DeletedPhoto, int, error) {
+	var total int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM deleted_photos`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.DB.Query(`SELECT `+deletedCols+` FROM deleted_photos ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []DeletedPhoto
+	for rows.Next() {
+		d, err := scanDeleted(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *d)
+	}
+	return out, total, rows.Err()
+}
+
+// DeletedPhoto is one, by id (nil if there is none).
+func (s *Store) DeletedPhoto(id int64) (*DeletedPhoto, error) {
+	d, err := scanDeleted(s.DB.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// DeletedAt is the deleted photo moved from path to the delete location at
+// to (nil if none): what a Moved row stands for.
+func (s *Store) DeletedAt(path, to string) (*DeletedPhoto, error) {
+	d, err := scanDeleted(s.DB.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos WHERE path = ? AND deleted_path = ?
+		ORDER BY id DESC LIMIT 1`, path, to))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// ErrNotRestorable: the photo was restored, or its restore is under way.
+var ErrNotRestorable = errors.New("it is restored, or being restored, already")
+
+// RequestRestore asks for the deleted photo id to be moved back, by by:
+// the next flags apply (or nightly index with --apply-flags) moves it.
+func (s *Store) RequestRestore(id int64, by string) error {
+	r, err := s.DB.Exec(`UPDATE deleted_photos SET restore_requested_at = ?, restore_requested_by = ?
+		WHERE id = ? AND restore_requested_at = 0 AND moved_back_at = 0 AND restored_at = 0`, time.Now().Unix(), by, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		if d, err := s.DeletedPhoto(id); err != nil {
+			return err
+		} else if d == nil {
+			return fmt.Errorf("no deleted photo %d", id)
+		}
+		return ErrNotRestorable
+	}
+	return nil
+}
+
+// CancelRestore takes back a restore asked for and not yet done.
+func (s *Store) CancelRestore(id int64) error {
+	_, err := s.DB.Exec(`UPDATE deleted_photos SET restore_requested_at = 0, restore_requested_by = '' WHERE id = ? AND moved_back_at = 0`, id)
+	return err
+}
+
+// PendingRestores lists the restores asked for whose files are not moved
+// back yet, the earliest asked first.
+func (s *Store) PendingRestores() ([]DeletedPhoto, error) {
+	rows, err := s.DB.Query(`SELECT ` + deletedCols + ` FROM deleted_photos
+		WHERE restore_requested_at > 0 AND moved_back_at = 0 AND restored_at = 0 ORDER BY restore_requested_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeletedPhoto
+	for rows.Next() {
+		d, err := scanDeleted(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	return out, rows.Err()
+}
+
+// MovedBack records that the deleted photo's file is back at its path (the
+// next index run catalogues it, with what was kept), and logs the move.
+func (s *Store) MovedBack(id int64, by string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var path, deleted string
+	if err := tx.QueryRow(`SELECT path, deleted_path FROM deleted_photos WHERE id = ?`, id).Scan(&path, &deleted); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE deleted_photos SET moved_back_at = ? WHERE id = ?`, time.Now().Unix(), id); err != nil {
+		return err
+	}
+	if err := logMove(tx, MoveRestored, deleted, path, by); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

@@ -9,10 +9,15 @@
 <nav class="albumtabs" aria-label="Lists">{{range .Tabs}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Name}} <small>{{.Count}}</small></a>{{end}}</nav>
 {{if .Accepted}}<p class="newlink" role="status">Accepted {{.Accepted}} suggestions.</p>{{end}}
 {{if eq .Kind "moved"}}
+  <p class="hint">Photos moved to the delete location can be restored: the server moves the file back where it was on its next run (<code>archivis flags apply</code>, or the nightly index with <code>--apply-flags</code>), and the index then catalogues it again with the names, ratings and stars it had.</p>
   {{if .Moves}}
   <table class="flagmoves">
-    <tr><th>When</th><th>What</th><th>From</th><th>To</th><th>Decided by</th></tr>
-    {{range .Moves}}<tr><td>{{date .At}}</td><td>{{if eq .Kind 3}}deleted{{else}}slow storage{{end}}</td><td class="path">{{.From}}</td><td class="path">{{.To}}</td><td>{{.Decided}}</td></tr>{{end}}
+    <tr><th>When</th><th>What</th><th>From</th><th>To</th><th>By</th><th><span class="visually-hidden">Restore</span></th></tr>
+    {{range .Moves}}<tr><td>{{date .At}}</td><td>{{if eq .Kind 3}}deleted{{else if eq .Kind 4}}restored{{else}}slow storage{{end}}</td><td class="path">{{.From}}</td><td class="path">{{.To}}</td><td>{{.Decided}}</td>
+      <td>{{with .Deleted}}{{if eq .State "deleted"}}<form method="post" action="/admin/flags/restore"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="page" value="{{$.Data.Page}}"><button class="btn" title="Move it back, with {{len .Given.Faces}} named faces, {{len .Given.Feedback}} judgements and {{len .Given.Stars}} stars">Restore</button></form>
+        {{else if eq .State "restore asked"}}<small>restore asked{{with .RestoreRequestedBy}} by {{.}}{{end}}: the server moves it on its next run</small> <form method="post" action="/admin/flags/unrestore" class="inline"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="page" value="{{$.Data.Page}}"><button class="btn ghost">Take back</button></form>
+        {{else if eq .State "moved back"}}<small>moved back; catalogued again on the next index</small>
+        {{else}}<small>restored</small>{{end}}{{end}}</td></tr>{{end}}
   </table>
   {{else}}<p class="empty">Nothing has been moved yet.</p>{{end}}
 {{else}}

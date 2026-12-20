@@ -1142,7 +1142,20 @@ archivis flags apply               # move it
 - **Delete:** the file is moved to the delete location and the photo leaves
   the catalogue. Nothing is erased: look through that folder, then empty it
   yourself. Names, ratings and stars a person gave the photo pass to an
-  identical copy, if one is still catalogued.
+  identical copy, if one is still catalogued, and are kept for a restore.
+- **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
+  deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
+  lists them). The server moves the file back where it was on its next run.
+  That is `archivis flags apply`, or the nightly index with
+  `--apply-flags`, which does it before indexing, so the photo is back that
+  night.
+  - Once it is catalogued again, its named faces (found again by their
+    place in the photo), ratings and stars come back.
+  - A file you copy back yourself, anywhere, gets them too: it is known by
+    its content.
+  - The file goes back only inside a collection that is there (not an
+    unplugged drive's empty mount point), and never onto another file. A
+    restore that can't be done yet stays asked for, and the log says why.
 - A file is moved only if it is still the one that was indexed (same size
   and date, checked before the move and again on the moved file) and
   nothing is at its destination. Nothing there is ever replaced, even a

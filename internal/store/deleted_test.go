@@ -1,0 +1,136 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+// deletedFixture is a catalogue with one photo given a named face, a
+// rating and a star, decided for deletion and recorded as moved to the
+// delete location.
+func deletedFixture(t *testing.T) (*Store, Photo, int64) {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r := &Result{Photo: Photo{Path: "/pics/a.jpg", Size: 10, MTime: 100, Fingerprint: "0123456789abcdef0123456789abcdef", Version: SchemaVersion, FaceCount: 2},
+		Faces: []Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}, {Ordinal: 1, X1: .6, Y1: .1, X2: .8, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	p := r.Photo
+	if _, err := st.LabelFaces("Ada", []int64{r.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddFeedback(Feedback{PhotoID: p.ID, Rater: "ann", Rating: sql.NullFloat64{Float64: 8, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStar(7, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFlag(0, p.ID, FlagDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MovedToDelete(p.ID, p.Path, "/trash/pics/a.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, err := st.DeletedPhotos(10, 0)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("%v %v", ds, err)
+	}
+	return st, p, ds[0].ID
+}
+
+// What people gave a deleted photo is kept; a restore is asked for once,
+// can be taken back, and once the file is back and catalogued again (at
+// its path, as moved back) the names, ratings and stars return, once.
+func TestDeletedPhotoComesBack(t *testing.T) {
+	st, p, id := deletedFixture(t)
+	d, _ := st.DeletedPhoto(id)
+	g := d.Given
+	if d.Path != p.Path || d.DeletedPath != "/trash/pics/a.jpg" || d.Decided != "root" || d.State() != "deleted" ||
+		len(g.Faces) != 1 || g.Faces[0].Person != "Ada" || len(g.Feedback) != 1 || *g.Feedback[0].Rating != 8 || len(g.Stars) != 1 || g.Stars[0].User != 7 {
+		t.Fatalf("kept: %+v", d)
+	}
+	if n := st.Count(false); n != 0 {
+		t.Fatal("the photo is still catalogued")
+	}
+	if err := st.RequestRestore(id, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestRestore(id, "root"); !errors.Is(err, ErrNotRestorable) {
+		t.Fatalf("asked twice: %v", err)
+	}
+	if err := st.RequestRestore(999, "root"); err == nil {
+		t.Fatal("asked for a photo never deleted")
+	}
+	st.CancelRestore(id)
+	if ps, _ := st.PendingRestores(); len(ps) != 0 {
+		t.Fatalf("pending after taking back: %+v", ps)
+	}
+	st.RequestRestore(id, "root")
+	if ps, _ := st.PendingRestores(); len(ps) != 1 || ps[0].RestoreRequestedBy != "root" {
+		t.Fatalf("pending: %+v", ps)
+	}
+	if err := st.MovedBack(id, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if ps, _ := st.PendingRestores(); len(ps) != 0 {
+		t.Fatal("still pending once moved back")
+	}
+	if ms, _, _ := st.FlagMoves(10, 0); len(ms) != 2 || ms[0].Kind != MoveRestored || ms[0].From != "/trash/pics/a.jpg" || ms[0].To != p.Path {
+		t.Fatalf("moves: %+v", ms)
+	}
+	// catalogued again, as the index finds it: faces found anew
+	again := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion, FaceCount: 2},
+		Faces: []Face{{X1: .11, Y1: .1, X2: .31, Y2: .41, Score: .9, Embedding: make([]byte, 1024)}, {Ordinal: 1, X1: .6, Y1: .1, X2: .8, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	fs, _ := st.FacesForPhoto(again.Photo.ID)
+	ada, _ := st.PersonByName("Ada")
+	if !fs[0].PersonID.Valid || fs[0].PersonID.Int64 != ada.ID || fs[0].PersonSource.String != "manual" || fs[1].PersonID.Valid {
+		t.Fatalf("faces: %+v", fs)
+	}
+	if fb, _ := st.PhotoFeedback(again.Photo.ID, "ann"); fb == nil || fb.Rating.Float64 != 8 {
+		t.Fatalf("rating: %+v", fb)
+	}
+	if s, _ := st.Starred(7, []int64{again.Photo.ID}); !s[again.Photo.ID] {
+		t.Fatal("star not back")
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+		t.Fatalf("state: %s", d.State())
+	}
+	// once only: a copy catalogued later gets nothing
+	copyR := &Result{Photo: Photo{Path: "/elsewhere/a.jpg", Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	st.Save([]*Result{copyR})
+	if fb, _ := st.PhotoFeedback(copyR.Photo.ID, "ann"); fb != nil {
+		t.Fatal("given twice")
+	}
+}
+
+// A deleted photo copied back by hand, anywhere, is known by its content.
+func TestDeletedPhotoCopiedBackByHand(t *testing.T) {
+	st, p, id := deletedFixture(t)
+	r := &Result{Photo: Photo{Path: "/other/a copy.jpg", Size: 10, MTime: 555, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if fb, _ := st.PhotoFeedback(r.Photo.ID, "ann"); fb == nil {
+		t.Fatal("the rating did not come back")
+	}
+	if d, _ := st.DeletedPhoto(id); d.RestoredAt == 0 {
+		t.Fatal("not marked restored")
+	}
+	// a different photo at the old path is not taken for it
+	st2, p2, _ := deletedFixture(t)
+	other := &Result{Photo: Photo{Path: p2.Path, Size: 11, MTime: 100, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion}}
+	st2.Save([]*Result{other})
+	if fb, _ := st2.PhotoFeedback(other.Photo.ID, "ann"); fb != nil {
+		t.Fatal("another file at the old path took the deleted photo's rating")
+	}
+}

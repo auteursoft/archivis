@@ -321,6 +321,30 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	at INTEGER NOT NULL
 );
 
+-- Photos moved to the delete location (deleted.go): what people gave each
+-- (named faces, ratings and verdicts, stars) is kept here when it leaves
+-- the catalogue, so that restoring it brings that back. A restore is
+-- requested in the web interface or with archivis flags restore; the
+-- server moves the file back, and the next index run that catalogues it
+-- (by path, size and date, or by content) puts back what was kept.
+CREATE TABLE IF NOT EXISTS deleted_photos (
+	id                   INTEGER PRIMARY KEY,
+	fingerprint          TEXT NOT NULL,
+	size                 INTEGER NOT NULL,
+	mtime                INTEGER NOT NULL,
+	path                 TEXT NOT NULL,
+	deleted_path         TEXT NOT NULL,
+	given                TEXT NOT NULL,
+	deleted_at           INTEGER NOT NULL,
+	decided              TEXT NOT NULL DEFAULT '',
+	restore_requested_at INTEGER NOT NULL DEFAULT 0,
+	restore_requested_by TEXT NOT NULL DEFAULT '',
+	moved_back_at        INTEGER NOT NULL DEFAULT 0,
+	restored_at          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS deleted_photos_fp   ON deleted_photos(fingerprint) WHERE restored_at = 0;
+CREATE INDEX IF NOT EXISTS deleted_photos_path ON deleted_photos(path) WHERE restored_at = 0;
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,
@@ -837,6 +861,7 @@ func (s *Store) Save(results []*Result) error {
 	}
 	for _, r := range results {
 		p := &r.Photo
+		var back *DeletedPhoto
 		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
 			return err
 		}
@@ -864,6 +889,15 @@ func (s *Store) Save(results []*Result) error {
 			}
 			p.ID = existing
 		} else {
+			// a deleted photo coming back: what people gave it returns
+			if back, err = deletedReturning(tx, p); err != nil {
+				return err
+			}
+			if back != nil {
+				if err := back.Given.nameFaces(tx, r.Faces); err != nil {
+					return err
+				}
+			}
 			res, err := ins.Exec(p.insertArgs()...)
 			if err != nil {
 				return fmt.Errorf("insert %s: %w", p.Path, err)
@@ -899,6 +933,11 @@ func (s *Store) Save(results []*Result) error {
 		}
 		if _, err := delE.Exec(p.Path); err != nil {
 			return err
+		}
+		if back != nil {
+			if err := back.restoreOnto(tx, p.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

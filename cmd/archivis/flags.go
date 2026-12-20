@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
@@ -26,6 +28,12 @@ review the others' flags on the web interface's Flags page.
                             for a running index or flags apply to end
   flags apply               move the decided files now (index --apply-flags
                             does this after a nightly index)
+  flags deleted             the photos moved to the delete location, with
+                            what people had given them, and their restores
+  flags restore ID...       move them back where they were (on the next
+                            flags apply, or the nightly index, which then
+                            catalogues them with their names, ratings and
+                            stars); --cancel takes a restore back
 A location is a folder apart from the indexed folders; setting it leaves a
 ` + indexer.StorageMarker + ` file there, without which nothing is moved to it (a drive
 that isn't mounted). Files keep their folders under it: /Volumes/Archive1/
@@ -37,6 +45,7 @@ func runFlags(g *globals, args []string) error {
 	fs := newFlagSet("flags", flagsHelp)
 	dry := fs.Bool("dry-run", false, "with apply: list what would move, and move nothing")
 	only := fs.String("only", "", "with apply: cold or delete alone")
+	cancelRestore := fs.Bool("cancel", false, "with restore: take the restores back")
 	system := fs.Bool("on-system-disk", false, "with set-cold or set-delete: the folder belongs on the disk the system, your home folder or the catalogue is on")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
@@ -83,6 +92,29 @@ func runFlags(g *globals, args []string) error {
 		}
 		fmt.Printf("%s is %s\n", what, dir)
 		return nil
+	case pos[0] == "deleted" && len(pos) == 1:
+		return flagsDeleted(st, os.Stdout)
+	case pos[0] == "restore" && len(pos) >= 2:
+		for _, a := range pos[1:] {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil {
+				return fmt.Errorf("%q is not a number from archivis flags deleted", a)
+			}
+			if *cancelRestore {
+				err = st.CancelRestore(id)
+			} else {
+				err = st.RequestRestore(id, "archivis flags restore")
+			}
+			if err != nil {
+				return fmt.Errorf("%d: %w", id, err)
+			}
+		}
+		if *cancelRestore {
+			fmt.Println("restores taken back")
+		} else {
+			fmt.Println("asked: the next archivis flags apply (or nightly index with --apply-flags) moves them back")
+		}
+		return nil
 	case pos[0] == "apply" && len(pos) == 1:
 		ctx, cancel := signalContext()
 		defer cancel()
@@ -91,7 +123,27 @@ func runFlags(g *globals, args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: flags [status] | set-cold [--on-system-disk] FOLDER | set-delete [--on-system-disk] FOLDER | apply [--dry-run] [--only cold|delete]")
+	return fmt.Errorf("usage: flags [status] | set-cold [--on-system-disk] FOLDER | set-delete [--on-system-disk] FOLDER | apply [--dry-run] [--only cold|delete] | deleted | restore [--cancel] ID...")
+}
+
+// flagsDeleted lists the photos moved to the delete location.
+func flagsDeleted(st *store.Store, w io.Writer) error {
+	ds, total, err := st.DeletedPhotos(1000, 0)
+	if err != nil {
+		return err
+	}
+	if total == 0 {
+		fmt.Fprintln(w, "no photos have been moved to the delete location")
+	}
+	for _, d := range ds {
+		g := d.Given
+		fmt.Fprintf(w, "%5d  %s  %s -> %s\n       %d named faces, %d judgements, %d stars; %s\n",
+			d.ID, time.Unix(d.DeletedAt, 0).Format("2006-01-02"), d.Path, d.DeletedPath, len(g.Faces), len(g.Feedback), len(g.Stars), d.State())
+	}
+	if total > len(ds) {
+		fmt.Fprintf(w, "… and %d earlier\n", total-len(ds))
+	}
+	return nil
 }
 
 func flagsStatus(st *store.Store, w io.Writer) error {
@@ -116,6 +168,19 @@ func flagsStatus(st *store.Store, w io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// reportRestores says what moving photos back from the delete location did.
+func reportRestores(w io.Writer, r indexer.RestoreResult) {
+	if len(r.Restored) > 0 {
+		fmt.Fprintf(w, "flags: moved %d photos back from the delete location (the index catalogues them with what they had been given)\n", len(r.Restored))
+	}
+	for _, x := range r.Waiting {
+		fmt.Fprintf(w, "flags: restore of %s waits: %s\n", x.Path, x.Why)
+	}
+	for _, x := range r.Failed {
+		fmt.Fprintf(w, "warning: flags: can't restore %s: %s\n", x.Path, x.Why)
+	}
 }
 
 // applyFlags moves the decided files and says what it did on w; it reports
@@ -160,6 +225,7 @@ func applyFlags(ctx context.Context, st *store.Store, o indexer.FlagApplyOptions
 	}
 	list("flags: left", a.Skipped)
 	list("error: flags: could not move", a.Failed)
+	reportRestores(w, a.Restores)
 	if err != nil {
 		fmt.Fprintf(w, "error: flags: %v (the rest waits for the next run)\n", err)
 	}

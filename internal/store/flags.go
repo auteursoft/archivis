@@ -25,6 +25,9 @@ const (
 	FlagKeep   = 1
 	FlagSlow   = 2
 	FlagDelete = 3
+	// MoveRestored is the kind flag_moves gives a photo moved back from the
+	// delete location (not a flag anyone gives)
+	MoveRestored = 4
 )
 
 var flagNames = [...]string{"", "keep", "slow", "delete"}
@@ -550,6 +553,11 @@ func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, 
 		return res, err
 	case cur != from:
 		return res, fmt.Errorf("photo %d is no longer catalogued at %s", id, from)
+	}
+	// what people gave it, kept for a restore: before an identical
+	// photo is handed its ratings
+	if err := keepDeleted(tx, id, to, decided); err != nil {
+		return res, err
 	}
 	if err := moveToTwin(tx, from, map[string]bool{from: true}, &res); err != nil {
 		return res, err
