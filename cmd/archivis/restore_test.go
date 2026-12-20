@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,12 +17,12 @@ func TestFlagsRestoreCommand(t *testing.T) {
 	g, root, ids := flagsCatalogue(t)
 	withStore(t, g, func(st *store.Store) {
 		st.SetFlag(0, ids["a.jpg"], store.FlagDelete)
-		if _, err := st.MovedToDelete(ids["a.jpg"], root+"/a.jpg", "/trash/a.jpg", "root"); err != nil {
+		if _, err := st.MovedToDelete(ids["a.jpg"], filepath.Join(root, "a.jpg"), "/trash/a.jpg", "root"); err != nil {
 			t.Fatal(err)
 		}
 	})
 	out, err := captureStdout(t, func() error { return runFlags(g, []string{"deleted"}) })
-	if err != nil || !strings.Contains(out, root+"/a.jpg -> /trash/a.jpg") || !strings.Contains(out, "0 named faces, 0 judgements, 0 stars; deleted") {
+	if err != nil || !strings.Contains(out, filepath.Join(root, "a.jpg")+" -> /trash/a.jpg") || !strings.Contains(out, "0 named faces, 0 judgements, 0 stars; deleted") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var id int64
