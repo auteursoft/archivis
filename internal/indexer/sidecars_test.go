@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestSidecarFor(t *testing.T) {
 		}
 	}
 	touch("A.CR2", "B.JPG", "C.CR2", "C.JPG", "D.JPG", "D.JPG.xmp", "E.jpg", "E.xmp", "F.jpg", "F.NEF", "F.xmp",
-		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP")
+		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP", "J.JPG", "j.jpg.xmp", "K.jpg", "k.cr2")
 	for photo, want := range map[string]string{
 		"A.CR2":    "A.xmp",        // a raw file: NAME.xmp, as Lightroom names it
 		"B.JPG":    "B.JPG.xmp",    // others: NAME.EXT.xmp
@@ -61,10 +62,13 @@ func TestSidecarFor(t *testing.T) {
 		"F.jpg":    "F.jpg.xmp",    // not the raw file's
 		"F.NEF":    "F.xmp",        // its own
 		"G.CR2":    "G.CR2.xmp",    // two raw files can't share one
-		"H[1].jpg": "H[1].jpg.xmp", // a name with glob characters still sees its pair
-		"I.heic":   "I.XMP",        // either case
+		"H[1].jpg": "H[1].jpg.xmp", // a name with brackets still sees its pair
+		"I.heic":   "I.XMP",        // by its name on disk
+		"J.JPG":    "j.jpg.xmp",    // in any case, as macOS and Windows find it
+		"K.jpg":    "K.jpg.xmp",    // a raw file of its name in another case
 	} {
-		if got := sidecarFor(filepath.Join(dir, photo)); got != filepath.Join(dir, want) {
+		var f folder
+		if got := sidecarFor(filepath.Join(dir, photo), &f); got != filepath.Join(dir, want) {
 			t.Errorf("%s: %s, want %s", photo, filepath.Base(got), want)
 		}
 	}
@@ -263,7 +267,7 @@ func TestWriteSidecarsKeepsTheirs(t *testing.T) {
 	if !strings.Contains(after, "<mwg-rs:Name>Mike</mwg-rs:Name>") || !strings.Contains(after, "<mwg-rs:Name>Buzz</mwg-rs:Name>") || strings.Contains(after, "Neil") {
 		t.Fatalf("%s", after)
 	}
-	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(side); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no such permissions
 		t.Fatalf("permissions %v", fi.Mode().Perm())
 	}
 	if m, _ := r.st.FileMetaOf(r.ids["a.jpg"]); m == nil || m.Title != "Moon" || len(m.People) != 1 || m.People[0].Name != "Buzz" {

@@ -46,49 +46,69 @@ type SidecarResult struct {
 	Failed  []SidecarNote
 }
 
+// folder lists a folder's files, once for the photos in it, which
+// WriteSidecars meets one after another.
+type folder struct {
+	dir   string
+	names []string
+	read  bool
+}
+
+func (f *folder) list(dir string) []string {
+	if !f.read || f.dir != dir {
+		f.dir, f.names, f.read = dir, nil, true
+		if es, err := os.ReadDir(dir); err == nil {
+			for _, e := range es {
+				f.names = append(f.names, e.Name())
+			}
+		}
+	}
+	return f.names
+}
+
+// forget drops the listing (a file was made in it).
+func (f *folder) forget() { f.read = false }
+
 // sidecarFor is the sidecar to write a photo's names into: the one it has
-// (a photo's own NAME.EXT.xmp, or NAME.xmp), else a new NAME.xmp for a raw
-// file (as Lightroom, Capture One and Photo Mechanic name them) and
+// (a photo's own NAME.EXT.xmp, or NAME.xmp), by the name it has on disk
+// (macOS and Windows find a file under any case), else a new NAME.xmp for
+// a raw file (as Lightroom, Capture One and Photo Mechanic name them) and
 // NAME.EXT.xmp for others (as digiKam and darktable do). A JPEG beside a raw
 // file of the same name leaves NAME.xmp to the raw file.
-func sidecarFor(path string) string {
-	stem := strings.TrimSuffix(path, filepath.Ext(path))
-	raw := imageio.IsRawPath(path)
-	for _, s := range []string{path + ".xmp", path + ".XMP"} {
-		if regular(s) {
-			return s
+func sidecarFor(path string, f *folder) string {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	names := f.list(dir)
+	find := func(want string) string { // as named, else in any case
+		for _, n := range names {
+			if n == want {
+				return filepath.Join(dir, n)
+			}
 		}
+		for _, n := range names {
+			if strings.EqualFold(n, want) {
+				return filepath.Join(dir, n)
+			}
+		}
+		return ""
 	}
+	if own := find(base + ".xmp"); own != "" {
+		return own
+	}
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	// a raw file of this name beside it: NAME.xmp is that file's (and two
 	// raw files can't share one)
-	shared := false
-	if matches, err := filepath.Glob(globEscape(stem) + ".*"); err == nil {
-		for _, m := range matches {
-			if m != path && imageio.IsRawPath(m) {
-				shared = true
-			}
+	for _, n := range names {
+		if n != base && strings.EqualFold(strings.TrimSuffix(n, filepath.Ext(n)), stem) && imageio.IsRawPath(n) {
+			return path + ".xmp"
 		}
 	}
-	if !shared {
-		for _, s := range []string{stem + ".xmp", stem + ".XMP"} {
-			if regular(s) {
-				return s
-			}
-		}
-		if raw {
-			return stem + ".xmp"
-		}
+	if shared := find(stem + ".xmp"); shared != "" {
+		return shared
+	}
+	if imageio.IsRawPath(path) {
+		return filepath.Join(dir, stem+".xmp")
 	}
 	return path + ".xmp"
-}
-
-func globEscape(s string) string {
-	return strings.NewReplacer(`[`, `[[]`, `*`, `[*]`, `?`, `[?]`).Replace(s)
-}
-
-func regular(p string) bool {
-	fi, err := os.Lstat(p)
-	return err == nil && fi.Mode().IsRegular()
 }
 
 // toStored turns a box on the photo as shown back onto the photo as stored,
@@ -150,6 +170,7 @@ func WriteSidecars(ctx context.Context, st *store.Store, o SidecarOptions) (Side
 		logf = func(string, ...any) {}
 	}
 	after := int64(0)
+	var f folder
 	for {
 		batch, err := st.SidecarCandidates(after, 200)
 		if err != nil || len(batch) == 0 {
@@ -169,7 +190,7 @@ func WriteSidecars(ctx context.Context, st *store.Store, o SidecarOptions) (Side
 				}
 				c.Faces = nil
 			}
-			if err := writeSidecar(st, c, o.DryRun, &res, logf); err != nil {
+			if err := writeSidecar(st, c, &f, o.DryRun, &res, logf); err != nil {
 				return res, err
 			}
 		}
@@ -178,7 +199,7 @@ func WriteSidecars(ctx context.Context, st *store.Store, o SidecarOptions) (Side
 
 // writeSidecar writes one photo's sidecar. Its error is the catalogue's;
 // a photo's own trouble is noted in res.
-func writeSidecar(st *store.Store, c store.SidecarPhoto, dry bool, res *SidecarResult, logf func(string, ...any)) error {
+func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, res *SidecarResult, logf func(string, ...any)) error {
 	note := func(to *[]SidecarNote, why string, args ...any) {
 		*to = append(*to, SidecarNote{c.Path, fmt.Sprintf(why, args...)})
 	}
@@ -202,7 +223,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, dry bool, res *SidecarR
 	}
 	side := c.Sidecar
 	if side == "" || !regular(side) {
-		side = sidecarFor(c.Path)
+		side = sidecarFor(c.Path, f)
 	}
 	var before []byte
 	var was os.FileInfo
@@ -252,7 +273,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, dry bool, res *SidecarR
 		} else if err := writeOver(side, after, was); err != nil {
 			note(&res.Failed, "%s can't be written: %v", side, err)
 			return nil
-		} else if len(w.Faces) == 0 {
+		} else if f.forget(); len(w.Faces) == 0 {
 			logf("took Archivis's names out of %s\n", side)
 		} else {
 			logf("wrote %s: %s\n", side, strings.Join(w.Faces, ", "))
@@ -312,4 +333,9 @@ func writeOver(path string, b []byte, was os.FileInfo) error {
 		return errors.New("it changed meanwhile: written next time")
 	}
 	return replaceFile(name, path)
+}
+
+func regular(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode().IsRegular()
 }
