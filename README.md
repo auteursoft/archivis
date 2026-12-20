@@ -115,6 +115,7 @@ archivis people merge "Alice Smith" "A. Smith"      # fold the second into the f
 archivis people delete "Unknown 3"                  # its faces become unlabelled
 archivis aesthetic train   # learn your taste from ratings given in the web UI
 archivis aesthetic models  # every aesthetic model used, and the current blend
+archivis models            # what learns from your feedback, and how to refine it (also the Models page)
 archivis retag          # after editing ~/.archivis/categories.txt
 archivis prune /Volumes/Archive1   # forget files deleted from that drive
 archivis index --prune /Volumes/Archive1 /Volumes/Archive2   # index, then forget deleted files if both drives are there

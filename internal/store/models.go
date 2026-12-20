@@ -1,0 +1,155 @@
+package store
+
+import (
+	"time"
+)
+
+// Feedback that models learn from, and what an admin may do about the
+// part that pulls them the wrong way: leave a judgement, or every
+// judgement of a rater, out of training (kept on record, and restorable);
+// keep a named face that looked unlike the person's others.
+
+// ExcludeFeedback leaves the judgements ids (each, its rater's every
+// judgement of that photo) out of training, as decided by by. It returns
+// how many judgements (rater and photo) it left out.
+func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
+	return s.markFeedback(ids, time.Now().Unix(), by)
+}
+
+// IncludeFeedback takes those judgements back into training.
+func (s *Store) IncludeFeedback(ids []int64) (int, error) {
+	return s.markFeedback(ids, 0, "")
+}
+
+func (s *Store) markFeedback(ids []int64, at int64, by string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		var pairs int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT photo_id, rater FROM aesthetic_feedback WHERE id IN (`+placeholders(len(chunk))+`))`,
+			int64sToAny(chunk)...).Scan(&pairs); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = ?, excluded_by = ?
+			WHERE (photo_id, rater) IN (SELECT photo_id, rater FROM aesthetic_feedback WHERE id IN (`+placeholders(len(chunk))+`))`,
+			append([]any{at, by}, int64sToAny(chunk)...)...); err != nil {
+			return 0, err
+		}
+		n += pairs
+	}
+	return n, tx.Commit()
+}
+
+// ExcludedFeedback lists the judgements left out of training: each
+// rater's latest of each photo, newest left out first.
+func (s *Store) ExcludedFeedback(limit int) ([]Feedback, error) {
+	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
+		COALESCE(f.models, ''), f.created_at, f.excluded_at, f.excluded_by
+		FROM aesthetic_feedback f WHERE f.excluded_at > 0 AND f.id = (SELECT MAX(g.id) FROM aesthetic_feedback g
+			WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at > 0)
+		ORDER BY f.excluded_at DESC, f.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Feedback
+	for rows.Next() {
+		var f Feedback
+		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.ExcludedAt, &f.ExcludedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// ExcludedRater is a rater whose judgements are all left out of training.
+type ExcludedRater struct {
+	Rater, By string
+	At        int64
+}
+
+// ExcludeRater leaves every judgement of rater out of training.
+func (s *Store) ExcludeRater(rater, by string) error {
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO feedback_excluded_raters (rater, by, at) VALUES (?, ?, ?)`, rater, by, time.Now().Unix())
+	return err
+}
+
+// IncludeRater takes a rater's judgements back into training (those left
+// out one by one stay out).
+func (s *Store) IncludeRater(rater string) error {
+	_, err := s.DB.Exec(`DELETE FROM feedback_excluded_raters WHERE rater = ?`, rater)
+	return err
+}
+
+// ExcludedRaters lists the raters left out of training.
+func (s *Store) ExcludedRaters() ([]ExcludedRater, error) {
+	rows, err := s.DB.Query(`SELECT rater, by, at FROM feedback_excluded_raters ORDER BY at DESC, rater`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExcludedRater
+	for rows.Next() {
+		var r ExcludedRater
+		if err := rows.Scan(&r.Rater, &r.By, &r.At); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// KeepLabel records that a named face was looked at and kept as the person
+// it is named: it is not listed as suspect again while it stays so.
+func (s *Store) KeepLabel(faceID, personID int64, by string) error {
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO label_reviews (face_id, person_id, by, at)
+		SELECT id, ?, ?, ? FROM faces WHERE id = ? AND person_id = ?`, personID, by, time.Now().Unix(), faceID, personID)
+	return err
+}
+
+// KeptLabels returns the faces kept that way, with the person each was
+// kept as.
+func (s *Store) KeptLabels() (map[int64]int64, error) {
+	rows, err := s.DB.Query(`SELECT face_id, person_id FROM label_reviews`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var f, p int64
+		if err := rows.Scan(&f, &p); err != nil {
+			return nil, err
+		}
+		out[f] = p
+	}
+	return out, rows.Err()
+}
+
+// AutoLabelled returns every automatically labelled face, with its
+// person.
+func (s *Store) AutoLabelled() (map[int64]int64, error) {
+	rows, err := s.DB.Query(`SELECT id, person_id FROM faces WHERE person_source = 'auto' AND person_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var f, p int64
+		if err := rows.Scan(&f, &p); err != nil {
+			return nil, err
+		}
+		out[f] = p
+	}
+	return out, rows.Err()
+}

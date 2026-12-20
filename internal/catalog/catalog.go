@@ -785,10 +785,24 @@ func (c *Catalog) AutoMatch(o MatchOptions) (int, error) {
 func Diverse(vs [][]float32, k int) [][]float32 { return diverse(vs, k) }
 
 func diverse(vs [][]float32, k int) [][]float32 {
-	if len(vs) <= k {
-		return vs
+	idx := diverseIdx(vs, k)
+	out := make([][]float32, len(idx))
+	for i, j := range idx {
+		out[i] = vs[j]
 	}
-	out := [][]float32{vs[0]}
+	return out
+}
+
+// diverseIdx is diverse, as indices into vs.
+func diverseIdx(vs [][]float32, k int) []int {
+	if len(vs) <= k {
+		out := make([]int, len(vs))
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}
+	out := []int{0}
 	minSim := make([]float32, len(vs))
 	for i := range minSim {
 		minSim[i] = dot(vs[i], vs[0])
@@ -800,7 +814,7 @@ func diverse(vs [][]float32, k int) [][]float32 {
 				bi = i
 			}
 		}
-		out = append(out, vs[bi])
+		out = append(out, bi)
 		for i := range vs {
 			if s := dot(vs[i], vs[bi]); s > minSim[i] {
 				minSim[i] = s

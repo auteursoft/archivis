@@ -39,7 +39,8 @@ Commands:
   search       search from the terminal: text, --face IMAGE or --like IMAGE
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
-  people       list | add NAME FACE_ID... | match | rename | merge | delete
+  people       list | add NAME FACE_ID... | match | suspects | unlabel | rename | merge | delete
+  models       what learns from your feedback, and how to refine it
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist
@@ -266,7 +267,7 @@ func main() {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots,
+		"roots": runRoots, "models": runModels,
 	}
 	fn, ok := cmds[cmd]
 	if cmd == "" {
@@ -444,7 +445,7 @@ func runIndex(g *globals, args []string) error {
 		if err := cat.Refresh(); err != nil {
 			return fmt.Errorf("indexing finished, but loading the new faces for auto-labelling failed: %w (retry with `archivis people match`)", err)
 		}
-		n, err := cat.AutoMatch(catalog.DefaultMatch)
+		n, err := cat.AutoMatch(catalog.MatchFromSettings(cat.Store.GetSettings()))
 		if err != nil {
 			return fmt.Errorf("indexing finished, but auto-labelling named people failed: %w (retry with `archivis people match`)", err)
 		}

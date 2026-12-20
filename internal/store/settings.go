@@ -26,22 +26,30 @@ type Settings struct {
 	// one picture: they stack, and are listed as duplicates, even when
 	// reframing changed their perceptual hashes (0: hashes alone).
 	SimilarCLIP int
+	// MatchThreshold is how alike, in percent (cosine times 100), an
+	// unnamed face must be to a person's named ones to be labelled with
+	// them automatically; MatchMargin how far, in points, that person
+	// must lead the next one.
+	MatchThreshold int
+	MatchMargin    int
 }
 
 // DefaultSettings are used for any setting never changed.
-var DefaultSettings = Settings{StackBursts: true, BurstGap: 3, StackHamming: 10, SceneGap: 10, SimilarCLIP: 93}
+var DefaultSettings = Settings{StackBursts: true, BurstGap: 3, StackHamming: 10, SceneGap: 10, SimilarCLIP: 93, MatchThreshold: 45, MatchMargin: 8}
 
 // Setting limits.
 const (
-	MinBurstGap, MaxBurstGap         = 1, 60
-	MinStackHamming, MaxStackHamming = 0, 16
-	MinSceneGap, MaxSceneGap         = 0, 120
-	MinSimilarCLIP, MaxSimilarCLIP   = 80, 99 // or 0: off
+	MinBurstGap, MaxBurstGap             = 1, 60
+	MinStackHamming, MaxStackHamming     = 0, 16
+	MinSceneGap, MaxSceneGap             = 0, 120
+	MinSimilarCLIP, MaxSimilarCLIP       = 80, 99 // or 0: off
+	MinMatchThreshold, MaxMatchThreshold = 30, 80
+	MinMatchMargin, MaxMatchMargin       = 0, 30
 )
 
 // settingKeys are the settings' names, as `archivis settings` and the meta
 // table use them.
-var settingKeys = []string{"burst_gap", "scene_gap", "similar_clip", "stack_bursts", "stack_hamming"}
+var settingKeys = []string{"burst_gap", "match_margin", "match_threshold", "scene_gap", "similar_clip", "stack_bursts", "stack_hamming"}
 
 // SettingNames lists the settings' names.
 func SettingNames() []string { return append([]string(nil), settingKeys...) }
@@ -89,6 +97,12 @@ func (v Settings) Validate() error {
 	if v.SimilarCLIP != 0 && (v.SimilarCLIP < MinSimilarCLIP || v.SimilarCLIP > MaxSimilarCLIP) {
 		return fmt.Errorf("visual similarity must be %d-%d%% (or 0: off)", MinSimilarCLIP, MaxSimilarCLIP)
 	}
+	if v.MatchThreshold < MinMatchThreshold || v.MatchThreshold > MaxMatchThreshold {
+		return fmt.Errorf("the face match threshold must be %d-%d%%", MinMatchThreshold, MaxMatchThreshold)
+	}
+	if v.MatchMargin < MinMatchMargin || v.MatchMargin > MaxMatchMargin {
+		return fmt.Errorf("the face match margin must be %d-%d points", MinMatchMargin, MaxMatchMargin)
+	}
 	return nil
 }
 
@@ -105,6 +119,10 @@ func (v Settings) Get(name string) string {
 		return strconv.Itoa(v.SceneGap)
 	case "similar_clip":
 		return strconv.Itoa(v.SimilarCLIP)
+	case "match_threshold":
+		return strconv.Itoa(v.MatchThreshold)
+	case "match_margin":
+		return strconv.Itoa(v.MatchMargin)
 	}
 	return ""
 }
@@ -124,7 +142,7 @@ func (v *Settings) Set(name, value string) error {
 			return fmt.Errorf("stack_bursts must be on or off")
 		}
 		return nil
-	case "burst_gap", "stack_hamming", "scene_gap", "similar_clip":
+	case "burst_gap", "stack_hamming", "scene_gap", "similar_clip", "match_threshold", "match_margin":
 		n, err := strconv.Atoi(value)
 		if err != nil {
 			return fmt.Errorf("%s must be a whole number", name)
@@ -137,6 +155,10 @@ func (v *Settings) Set(name, value string) error {
 			next.StackHamming = n
 		case "similar_clip":
 			next.SimilarCLIP = n
+		case "match_threshold":
+			next.MatchThreshold = n
+		case "match_margin":
+			next.MatchMargin = n
 		default:
 			next.SceneGap = n
 		}

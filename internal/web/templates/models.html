@@ -1,0 +1,112 @@
+{{define "content"}}
+{{with .Data}}
+<div class="users-page models-page">
+<h1>Models</h1>
+<p class="hint">Two of Archivis's models learn from what people tell it: the <b>aesthetic score</b> from ratings and verdicts on photo pages, and <b>auto-labelling</b> of people from faces named by hand. Here you can see what they learnt from, train and match again, and set aside feedback that pulls them the wrong way. The others are fixed (below).</p>
+{{if .Done}}<p class="newlink" role="status">{{if eq .Done "started"}}Started: it runs in the background (see below; reload to follow it).{{else if eq .Done "excluded"}}Left out of training. Train again for the model to follow.{{else if eq .Done "included"}}Taken back into training. Train again for the model to follow.{{else if eq .Done "saved"}}Saved. Match again for the labels to follow.{{else if eq .Done "unlabelled"}}The name is off that face. Match again to undo the labels it caused.{{else if eq .Done "renamed"}}Renamed. Match again for the labels to follow.{{else if eq .Done "kept"}}Kept: it is not listed again while named the same.{{end}}</p>{{end}}
+{{with .Job}}<section class="job"><h2>{{.Kind}}</h2>
+  <p>{{if .Running}}Under way since {{.Started.Format "15:04:05"}}.{{else}}{{.Started.Format "15:04:05"}}–{{.Ended.Format "15:04:05"}}{{if .Err}}: <b class="bad">{{.Err}}</b>{{end}}{{end}}</p>
+  {{range .Result}}<p>{{.}}</p>{{end}}
+</section>{{end}}
+
+<h2>Aesthetic score <small>learns from ratings and verdicts</small></h2>
+<table class="flaglocs">
+  <tr><th>Feedback</th><td>{{.Feedback.Photos}} photos judged{{range .Feedback.Raters}} · {{.Rater}} {{.Photos}}{{if .Excluded}} <span class="bad">(left out)</span>{{end}}{{end}}{{if .Feedback.Excluded}} · {{.Feedback.Excluded}} judgements left out{{end}}{{if .Feedback.NoEmbedding}} · {{.Feedback.NoEmbedding}} photos can't be used (no CLIP embedding){{end}}{{if .Feedback.LastAt}} · latest {{date .Feedback.LastAt}}{{end}}</td></tr>
+</table>
+<form method="post" action="/admin/models/blend" class="blend">
+<table class="users">
+  <thead><tr><th scope="col">In the blend</th><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">Weight</th><th scope="col">Photos scored</th><th scope="col">Added</th><th scope="col">How it did</th></tr></thead>
+  <tbody>{{range .Models}}<tr>
+    <td>{{if .Model}}<input type="checkbox" name="on_{{.ID}}" value="1" aria-label="{{.ID}} in the blend" {{if .Active}}checked{{end}}>{{end}}</td>
+    <td><code>{{.ID}}</code></td><td>{{.Kind}}</td>
+    <td>{{if .Model}}<input name="w_{{.ID}}" value="{{if .Active}}{{printf "%.3g" .Weight}}{{else}}1{{end}}" size="5" aria-label="{{.ID}}'s weight">{{end}}</td>
+    <td>{{.Scored}}</td><td>{{date .CreatedAt}}</td><td class="note">{{.Note}}</td>
+  </tr>{{end}}</tbody>
+</table>
+<button class="btn">Set the blend</button> <small class="note">The score shown is the weighted average of the models ticked. Every model ever used is kept, so going back is ticking the earlier ones again.</small>
+</form>
+<div class="inviteform">
+  <form method="post" action="/admin/models/evaluate"><button class="btn">Evaluate</button></form>
+  <form method="post" action="/admin/models/train"><button class="btn primary">Train</button> <label class="check"><input type="checkbox" name="force" value="1"> add it to the blend even if not clearly better</label></form>
+  <form method="post" action="/admin/models/check"><button class="btn">Check the feedback</button></form>
+</div>
+<p class="note">Evaluate fits a model to every judgement and says how well it predicts judgements it did not see, changing nothing. Train does the same and adds the model to the blend if it predicts them clearly better. Check the feedback looks for judgements and raters that pull the model the wrong way. Each runs in the background. On the server: <code>archivis aesthetic train --dry-run</code>, <code>archivis aesthetic train</code>, <code>archivis aesthetic suspects</code>.</p>
+
+<h2>People <small>auto-labelling learns from faces named by hand</small></h2>
+<table class="flaglocs">
+  <tr><th>Feedback</th><td>{{.People}} people · {{.Named}} faces named by hand · {{.Auto}} faces labelled automatically</td></tr>
+</table>
+<form method="post" action="/admin/models/match-settings" class="inviteform">
+  <label>A face must be this alike (%) <input type="number" name="match_threshold" min="{{.MinThreshold}}" max="{{.MaxThreshold}}" value="{{.Settings.MatchThreshold}}" required></label>
+  <label>…and ahead of the next person by (points) <input type="number" name="match_margin" min="{{.MinMargin}}" max="{{.MaxMargin}}" value="{{.Settings.MatchMargin}}" required></label>
+  <button class="btn">Save</button>
+</form>
+<form method="post" action="/admin/models/match" class="inviteform"><button class="btn primary">Match again</button> <small class="note">Labels every unnamed face that clearly matches someone's named faces, replacing the automatic labels from before; faces named by hand never change. The nightly index does this too. On the server: <code>archivis people match</code>.</small></form>
+
+<h2>Feedback that may pull the models the wrong way</h2>
+<h3>Faces that may be misnamed</h3>
+<p class="hint">A face named by mistake teaches auto-labelling the mistake: unnamed faces like it are labelled with that name. These named faces look unlike the person's others, or more like someone else. Look at each: take the name off (or give the right one), or keep it. Then match again. On the server: <code>archivis people suspects</code>.</p>
+{{if .Faces}}
+<div class="suspects">
+{{range .Faces}}
+<div class="suspect">
+  <a href="/photo/{{.PhotoID}}" title="Open the photo">{{if .Fingerprint}}<img loading="lazy" src="/f/{{.Fingerprint}}/{{.Ordinal}}.jpg" alt="Face named {{.Person}}">{{end}}</a>
+  <div>
+    <p>Named <b>{{.Person}}</b>{{if .AutoLabels}} · <b>{{.AutoLabels}}</b> faces were auto-labelled {{.Person}} because they look like this one{{end}}</p>
+    <ul class="note">{{range .Reasons}}<li>{{.}}</li>{{end}}</ul>
+    <div class="inviteform">
+      <form method="post" action="/admin/models/unlabel"><input type="hidden" name="face" value="{{.FaceID}}"><button class="btn">Take the name off</button></form>
+      {{if .LikeID}}<form method="post" action="/admin/models/rename"><input type="hidden" name="face" value="{{.FaceID}}"><input type="hidden" name="person" value="{{.LikeID}}"><button class="btn">It is {{.Like}}</button></form>{{end}}
+      <form method="post" action="/admin/models/keep"><input type="hidden" name="face" value="{{.FaceID}}"><button class="btn ghost">It is {{.Person}}: keep</button></form>
+    </div>
+  </div>
+</div>
+{{end}}
+</div>
+{{if .FacesMore}}<p class="note">… and {{.FacesMore}} more, shown as these are settled.</p>{{end}}
+{{else}}<p class="empty">None: every named face looks like the person's others.</p>{{end}}
+
+<h3>Judgements that pull the aesthetic score the wrong way</h3>
+{{if .Checked}}
+<p class="hint">Checked at {{.Checked.At.Format "15:04"}}: {{.Checked.Check.Samples}} judgements; a model fitted to them is off by {{printf "%.2f" .Checked.Check.RMSE}} points on judgements it did not see. Leaving a judgement out keeps it on record: it can be taken back. Train again afterwards.</p>
+{{with .Checked.Check.Raters}}<table class="users">
+  <thead><tr><th scope="col">Rater</th><th scope="col">Judgements</th><th scope="col">Error on the others' judgements, with theirs</th><th scope="col">… without</th><th scope="col"></th></tr></thead>
+  <tbody>{{range .}}<tr{{if .Hurts}} class="hurts"{{end}}><td>{{.Rater}}</td><td>{{.Judgements}}</td><td>{{printf "%.2f" .With}}</td><td>{{printf "%.2f" .Without}}</td>
+    <td>{{if .Hurts}}<form method="post" action="/admin/models/exclude"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn">Leave {{.Rater}}'s judgements out</button></form>{{else}}<span class="note">helps, or makes no difference</span>{{end}}</td></tr>{{end}}</tbody>
+</table>
+<p class="note">A rater whose judgements make a model worse at predicting everyone else's has a taste of their own; leaving theirs out lets the shared model follow the others. (They can still train a model of their own: <code>archivis aesthetic train --rater NAME</code>.)</p>{{end}}
+{{if .Judgements}}<div class="suspects">{{range .Judgements}}
+<div class="suspect">
+  <a href="/photo/{{.Feedback.PhotoID}}">{{with .Photo}}<img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="">{{end}}</a>
+  <div><p><b>{{.Feedback.Rater}}</b> {{if .Feedback.Rating.Valid}}rated it {{f0 .Feedback.Rating.Float64}}{{else}}said the score was {{if eq .Feedback.Verdict "high"}}too high{{else if eq .Feedback.Verdict "low"}}too low{{else}}right{{end}}{{end}}; the others' judgements predict {{printf "%.1f" .Predicted}}.</p>
+  <form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.Feedback.ID}}"><button class="btn">Leave it out</button></form></div>
+</div>{{end}}</div>{{else}}<p class="empty">No judgement is far from what the others teach.</p>{{end}}
+{{with .Conflicts}}<h3>Photos rated far apart</h3><div class="suspects">{{range .}}
+<div class="suspect">
+  <a href="/photo/{{.PhotoID}}">{{with .Photo}}<img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="">{{end}}</a>
+  <div><p><b>{{.A.Rater}}</b> rated it {{f0 .A.Rating.Float64}}, <b>{{.B.Rater}}</b> {{f0 .B.Rating.Float64}}.</p>
+  <div class="inviteform"><form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.A.ID}}"><button class="btn">Leave {{.A.Rater}}'s out</button></form><form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.B.ID}}"><button class="btn">Leave {{.B.Rater}}'s out</button></form></div></div>
+</div>{{end}}</div>{{end}}
+{{else}}<p class="empty">Not checked since the server started: <b>Check the feedback</b> above.</p>{{end}}
+
+{{if or .Excluded .Raters}}
+<h3>Left out of training</h3>
+<table class="users">
+  <tbody>
+  {{range .Raters}}<tr><td>Every judgement of <b>{{.Rater}}</b></td><td class="note">by {{.By}}, {{date .At}}</td><td><form method="post" action="/admin/models/include"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
+  {{range .Excluded}}<tr><td>{{with .Photo}}<a href="/photo/{{.ID}}"><img class="mini" loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt=""></a>{{end}} <b>{{.Rater}}</b>: {{if .Rating.Valid}}{{f0 .Rating.Float64}}{{else}}{{.Verdict}}{{end}}</td><td class="note">by {{.ExcludedBy}}, {{date .ExcludedAt}}</td><td><form method="post" action="/admin/models/include"><input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
+  </tbody>
+</table>
+{{end}}
+
+<h2>Fixed models <small>not trained here</small></h2>
+<table class="users">
+  <tbody>
+  <tr><th scope="row">CLIP</th><td>Search by words or by photo, similar photos, categories, telling memes apart. Categories are prompts you can edit: <code>~/.archivis/categories.txt</code>, then <code>archivis retag</code>.</td></tr>
+  <tr><th scope="row">MUSIQ</th><td>The learned half of the technical score (trained on rated photos elsewhere).</td></tr>
+  <tr><th scope="row">Faces</th><td>Finding faces and telling them apart (InsightFace). What it learns from you is the names, above.</td></tr>
+  </tbody>
+</table>
+</div>
+{{end}}
+{{end}}

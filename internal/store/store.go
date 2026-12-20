@@ -271,9 +271,29 @@ CREATE TABLE IF NOT EXISTS aesthetic_feedback (
 	verdict    TEXT,
 	shown      REAL,
 	models     TEXT,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	-- set when an admin took this rater's judgement of this photo out of
+	-- training (it pulled the model the wrong way); kept for the record
+	excluded_at INTEGER NOT NULL DEFAULT 0,
+	excluded_by TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS aesthetic_feedback_photo ON aesthetic_feedback(photo_id);
+
+-- Raters whose judgements are all left out of training (models.go).
+CREATE TABLE IF NOT EXISTS feedback_excluded_raters (
+	rater TEXT PRIMARY KEY,
+	by    TEXT NOT NULL,
+	at    INTEGER NOT NULL
+);
+
+-- Named faces an admin looked at and kept, though they looked unlike the
+-- person's others: not listed as suspect again while named the same.
+CREATE TABLE IF NOT EXISTS label_reviews (
+	face_id   INTEGER PRIMARY KEY REFERENCES faces(id) ON DELETE CASCADE,
+	person_id INTEGER NOT NULL,
+	by        TEXT NOT NULL,
+	at        INTEGER NOT NULL
+);
 
 -- Photos each account has starred (user_id 0: everyone, without accounts).
 -- Accounts are never deleted (only disabled), so their stars stay theirs.

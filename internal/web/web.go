@@ -54,6 +54,10 @@ type Server struct {
 	// its context ends, and it is waited for, before ListenAndServe returns.
 	OnStart func(ctx context.Context)
 
+	mmu             sync.Mutex
+	modelJob        *modelJob        // the last model job (Models page)
+	feedbackChecked *feedbackChecked // the last check of the aesthetic feedback
+
 	hasUsers           atomic.Bool
 	ipLimit, nameLimit *auth.Limiter
 
@@ -146,6 +150,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.handleSettings)
 	mux.HandleFunc("POST /admin/settings", s.saveSettings)
 	mux.HandleFunc("POST /admin/albums/name", s.renameAlbum)
+	mux.HandleFunc("GET /admin/models", s.handleModels)
+	mux.HandleFunc("POST /admin/models/{action}", s.modelsAction)
 	var h http.Handler = mux
 	h = s.authenticate(h)
 	h = sameOrigin(h)
@@ -1476,7 +1482,9 @@ func (s *Server) apiAssign(w http.ResponseWriter, r *http.Request) {
 	if req.Match {
 		// The manual labels are already saved, so a matching failure is a
 		// partial success: report it rather than fail the whole request.
-		n, err := s.cat.AutoMatch(catalog.MatchOptions{Threshold: catalog.DefaultMatch.Threshold, Margin: catalog.DefaultMatch.Margin, PersonID: id})
+		o := catalog.MatchFromSettings(s.cat.Store.GetSettings())
+		o.PersonID = id
+		n, err := s.cat.AutoMatch(o)
 		resp["auto"] = n
 		if err != nil {
 			log.Printf("auto-match for person %d: %v", id, err)
@@ -1557,7 +1565,7 @@ func (s *Server) apiDeletePerson(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiMatch(w http.ResponseWriter, r *http.Request) {
-	n, err := s.cat.AutoMatch(catalog.DefaultMatch)
+	n, err := s.cat.AutoMatch(catalog.MatchFromSettings(s.cat.Store.GetSettings()))
 	if n > 0 {
 		s.labelsChanged()
 	}

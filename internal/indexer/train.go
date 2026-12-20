@@ -66,15 +66,18 @@ type TrainOptions struct {
 // TrainResult describes a trained model and how it did on held-out
 // feedback, compared with the current blend (the prior it started from).
 type TrainResult struct {
-	Model               *ml.Aesthetic
-	Parent              string // the blend it was trained from
-	Samples, Ratings    int
-	Lambda              float64
-	PriorRMSE, RMSE     float64 // weighted, on held-out samples
-	PriorRho, Rho       float64 // Spearman on held-out ratings (NaN with < 5)
-	Mix                 float64 // the new model's share of the blend that predicted held-out samples best
-	Better              bool    // the blend with the new model beats the current one
-	Weights             map[string]float64
+	Model            *ml.Aesthetic
+	Parent           string // the blend it was trained from
+	Samples, Ratings int
+	Lambda           float64
+	PriorRMSE, RMSE  float64 // weighted, on held-out samples
+	PriorRho, Rho    float64 // Spearman on held-out ratings (NaN with < 5)
+	Mix              float64 // the new model's share of the blend that predicted held-out samples best
+	Better           bool    // the blend with the new model beats the current one
+	Weights          map[string]float64
+	// OOF is each sample's out-of-fold prediction at the chosen λ: what a
+	// model fitted without it (its fold) predicts for it
+	OOF                 []float64
 	BlendRMSE, BlendRho float64 // held-out quality of that blend
 }
 
@@ -200,6 +203,7 @@ func TrainAesthetic(samples []Sample, active []AestheticModel, opt TrainOptions)
 		}
 	}
 	bestPred := preds[chosen]
+	res.OOF = bestPred
 	res.Lambda = Lambdas[chosen]
 	res.RMSE, res.PriorRMSE = math.Sqrt(errs[chosen]), wrmse(priorPred, y, c)
 	priorRank := make([]float64, n)
@@ -430,4 +434,18 @@ func ranks(v []float64) []float64 {
 		i = j + 1
 	}
 	return r
+}
+
+// MetricsNote summarises a trained model's stored evaluation ("" if it
+// has none).
+func MetricsNote(js string) string {
+	var m struct {
+		Samples   int      `json:"samples"`
+		PriorRMSE *float64 `json:"prior_rmse"`
+		RMSE      *float64 `json:"rmse"`
+	}
+	if js == "" || json.Unmarshal([]byte(js), &m) != nil || m.PriorRMSE == nil || m.RMSE == nil {
+		return ""
+	}
+	return fmt.Sprintf("trained on %d judgements; held-out error %.2f -> %.2f", m.Samples, *m.PriorRMSE, *m.RMSE)
 }

@@ -210,3 +210,20 @@ table.users form { margin: 0; display: inline; }
 .flagmoves th, .flagmoves td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }
+
+/* Models page */
+.models-page h2 small, .models-page h3 small { font-weight: 400; color: var(--muted); font-size: 13px; }
+.models-page .bad { color: var(--bad); }
+.models-page label.check { flex-direction: row; align-items: center; gap: 6px; }
+.models-page .job { background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; padding: 4px 16px 8px; margin: 16px 0; }
+.models-page table.users input { padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; max-width: 6em; }
+.models-page form.blend { overflow-x: auto; }
+.models-page tr.hurts td { color: var(--bad); }
+.models-page img.mini { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; vertical-align: middle; }
+.suspects { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; margin: 8px 0 16px; }
+.suspect { display: flex; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.suspect img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; flex: none; }
+.suspect p { margin: 0 0 4px; }
+.suspect ul { margin: 0 0 6px; padding-left: 18px; }
+.suspect .inviteform { margin: 4px 0 0; gap: 6px; }
+.models-page table.users { display: block; overflow-x: auto; max-width: 100%; }

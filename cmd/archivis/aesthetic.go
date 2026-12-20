@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -26,8 +25,17 @@ active models.
                                   predicts held-out judgements better
   aesthetic use ID[=WEIGHT]...    set the blend (IDs may be abbreviated)
   aesthetic import FILE           register a model JSON {"name","w","b"}
-  aesthetic export ID             print a model's JSON`)
-	rater := fs.String("rater", "", "train: use only this rater's judgements (default: everyone's)")
+  aesthetic export ID             print a model's JSON
+  aesthetic suspects              judgements and raters that pull the model
+                                  the wrong way (what the others' predict
+                                  far from them; raters whose judgements make
+                                  predictions of the others' worse)
+  aesthetic exclude ID...         leave judgements out of training (the IDs
+  aesthetic exclude --rater NAME  suspects lists), or every one of a rater
+  aesthetic include ID...         take them back (or --rater NAME)
+  aesthetic excluded              list what is left out
+Also on the web interface's Models page.`)
+	rater := fs.String("rater", "", "train: use only this rater's judgements (default: everyone's); exclude, include: every judgement of this rater")
 	name := fs.String("name", "", "train: name of the new model (default: the rater, or \"user\")")
 	minN := fs.Int("min", 20, "train: minimum number of judgements")
 	dry := fs.Bool("dry-run", false, "train: evaluate and report, but do not save the model")
@@ -155,6 +163,79 @@ active models.
 		}
 		fmt.Printf("registered %s; add it to the blend with `archivis aesthetic use`\n", a.ID)
 		return nil
+	case "suspects":
+		fb, embs, err := st.LatestFeedback("")
+		if err != nil {
+			return err
+		}
+		active, err := indexer.ActiveAesthetics(st)
+		if err != nil {
+			return err
+		}
+		c, err := indexer.CheckFeedback(fb, embs, active, indexer.TrainOptions{MinSamples: *minN})
+		if err != nil {
+			return err
+		}
+		printFeedbackCheck(c)
+		return nil
+	case "exclude", "include":
+		who := "archivis " + pos[0]
+		if *rater != "" {
+			if len(pos) != 1 {
+				return fmt.Errorf("usage: aesthetic %s --rater NAME (or IDs, not both)", pos[0])
+			}
+			if pos[0] == "exclude" {
+				err = st.ExcludeRater(*rater, who)
+			} else {
+				err = st.IncludeRater(*rater)
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%sd every judgement of %s; train again for the model to follow (archivis aesthetic train)\n", pos[0], *rater)
+			return nil
+		}
+		if len(pos) < 2 {
+			return fmt.Errorf("usage: aesthetic %s ID... | --rater NAME", pos[0])
+		}
+		var ids []int64
+		for _, a := range pos[1:] {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("%q is not a judgement id (archivis aesthetic suspects lists them)", a)
+			}
+			ids = append(ids, id)
+		}
+		var n int
+		if pos[0] == "exclude" {
+			n, err = st.ExcludeFeedback(ids, who)
+		} else {
+			n, err = st.IncludeFeedback(ids)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train)\n", pos[0], n)
+		return nil
+	case "excluded":
+		rs, err := st.ExcludedRaters()
+		if err != nil {
+			return err
+		}
+		for _, r := range rs {
+			fmt.Printf("rater %s: every judgement (by %s, %s)\n", r.Rater, r.By, time.Unix(r.At, 0).Format("2006-01-02"))
+		}
+		fs, err := st.ExcludedFeedback(1000)
+		if err != nil {
+			return err
+		}
+		for _, f := range fs {
+			fmt.Printf("%6d  photo %d  %s: %s (by %s, %s)\n", f.ID, f.PhotoID, f.Rater, judgementText(f), f.ExcludedBy, time.Unix(f.ExcludedAt, 0).Format("2006-01-02"))
+		}
+		if len(rs)+len(fs) == 0 {
+			fmt.Println("nothing is left out of training")
+		}
+		return nil
 	case "export":
 		if len(pos) != 2 {
 			return fmt.Errorf("usage: aesthetic export ID")
@@ -177,7 +258,7 @@ active models.
 		}
 		return nil
 	}
-	return fmt.Errorf("unknown aesthetic command %q (models, train, use, import, export)", pos[0])
+	return fmt.Errorf("unknown aesthetic command %q (models, train, use, import, export, suspects, exclude, include, excluded)", pos[0])
 }
 
 func listAesthetic(st *store.Store) error {
@@ -191,7 +272,7 @@ func listAesthetic(st *store.Store) error {
 		if m.Active {
 			w = strconv.FormatFloat(m.Weight, 'g', 3, 64)
 		}
-		note := metricsNote(m.Metrics)
+		note := indexer.MetricsNote(m.Metrics)
 		if len(m.Model) == 0 {
 			note = "earlier scores, kept for the record"
 		}
@@ -251,15 +332,46 @@ func rho(v float64) string {
 	return fmt.Sprintf(", rank agreement with ratings %.2f", v)
 }
 
-// metricsNote summarises a trained model's evaluation.
-func metricsNote(js string) string {
-	var m struct {
-		Samples   int      `json:"samples"`
-		PriorRMSE *float64 `json:"prior_rmse"`
-		RMSE      *float64 `json:"rmse"`
+// judgementText is a judgement in words.
+func judgementText(f store.Feedback) string {
+	if f.Rating.Valid {
+		return fmt.Sprintf("rated %.0f", f.Rating.Float64)
 	}
-	if js == "" || json.Unmarshal([]byte(js), &m) != nil || m.PriorRMSE == nil || m.RMSE == nil {
-		return ""
+	return map[string]string{"high": "score too high", "low": "score too low", "agree": "score right"}[f.Verdict]
+}
+
+// printFeedbackCheck prints what CheckFeedback found.
+func printFeedbackCheck(c *indexer.FeedbackCheck) {
+	fmt.Printf("%d judgements; a model fitted to them is off by %.2f points on judgements it did not see\n", c.Samples, c.RMSE)
+	if len(c.Raters) > 0 {
+		fmt.Println("\nraters (error on the other raters' judgements, with this rater's and without):")
+		for _, r := range c.Raters {
+			verdict := "helps, or makes no difference"
+			if r.Hurts {
+				verdict = "MAKES IT WORSE: archivis aesthetic exclude --rater " + r.Rater
+			}
+			fmt.Printf("  %-20s %4d judgements  %.2f with, %.2f without  %s\n", r.Rater, r.Judgements, r.With, r.Without, verdict)
+		}
 	}
-	return fmt.Sprintf("trained on %d judgements; held-out error %.2f -> %.2f", m.Samples, *m.PriorRMSE, *m.RMSE)
+	if len(c.Judgements) > 0 {
+		fmt.Println("\njudgements far from what the others' predict (leave one out: archivis aesthetic exclude ID):")
+		for _, j := range c.Judgements {
+			fmt.Printf("  %6d  photo %-8d %-16s %s, predicted %.1f\n", j.Feedback.ID, j.Feedback.PhotoID, j.Feedback.Rater, judgementText(j.Feedback), j.Predicted)
+		}
+	}
+	if len(c.Conflicts) > 0 {
+		fmt.Println("\nphotos rated far apart:")
+		for _, x := range c.Conflicts {
+			fmt.Printf("  photo %-8d %s %.0f (id %d), %s %.0f (id %d)\n", x.PhotoID, x.A.Rater, x.A.Rating.Float64, x.A.ID, x.B.Rater, x.B.Rating.Float64, x.B.ID)
+		}
+	}
+	if len(c.Judgements)+len(c.Conflicts) == 0 {
+		hurts := false
+		for _, r := range c.Raters {
+			hurts = hurts || r.Hurts
+		}
+		if !hurts {
+			fmt.Println("nothing pulls the model the wrong way")
+		}
+	}
 }

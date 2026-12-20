@@ -25,7 +25,7 @@ func TestSettings(t *testing.T) {
 	if got := st.GetSettings(); got.BurstGap != 5 {
 		t.Fatalf("round trip: %+v", got)
 	}
-	if names := strings.Join(SettingNames(), " "); names != "burst_gap scene_gap similar_clip stack_bursts stack_hamming" {
+	if names := strings.Join(SettingNames(), " "); names != "burst_gap match_margin match_threshold scene_gap similar_clip stack_bursts stack_hamming" {
 		t.Fatalf("settings offered: %v", names)
 	}
 	// stacking settings round-trip too

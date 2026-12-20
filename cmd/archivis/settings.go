@@ -17,6 +17,12 @@ page, for admins).
   settings set NAME VALUE
 Settings:
   burst_gap      most seconds between frames of one burst (1-60, default 3)
+  match_margin   how far, in points, the best-matching person must lead the
+                 next for a face to be labelled automatically (0-30,
+                 default 8; also on the Models page)
+  match_threshold  how alike, in percent, an unnamed face must be to a
+                 person's named faces to be labelled automatically (30-80,
+                 default 45; also on the Models page)
   scene_gap      most minutes between one camera's shots of one scene, whose
                  alike shots stack (0-120, default 10; 0: only bursts stack)
   similar_clip   how alike shots of one scene must look to stack and be
