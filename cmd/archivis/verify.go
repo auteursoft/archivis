@@ -1,0 +1,126 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/indexer"
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+const verifyHelp = `Read photos again and compare their content with what was catalogued
+(fixity). A photo whose size and date are as catalogued but whose content
+is not has been corrupted on disk: restore it from a backup before the
+backup ages out. Those checked longest ago (or never) go first.
+  verify                    check up to --limit photos (default 1000)
+  verify --all              check every photo
+  verify --for 30m          check for up to 30 minutes
+  verify --collection DIR   only photos below DIR
+  verify status             how much is checked, what failed, and how many
+                            photos have no other copy catalogued
+index --verify 30m does the same after each nightly index.`
+
+func runVerify(g *globals, args []string) error {
+	fs := newFlagSet("verify", verifyHelp)
+	all := fs.Bool("all", false, "check every photo")
+	limit := fs.Int("limit", 1000, "check at most this many photos")
+	budget := fs.Duration("for", 0, "stop after this long")
+	dir := fs.String("collection", "", "only photos below this folder")
+	g.register(fs)
+	pos := parseInterleaved(fs, args)
+	st, err := store.Open(indexer.Layout{Dir: g.data}.DB())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	under := ""
+	if *dir != "" {
+		abs, err := filepath.Abs(*dir)
+		if err != nil {
+			return err
+		}
+		under = store.TrimDir(abs)
+	}
+	if len(pos) == 1 && pos[0] == "status" {
+		return verifyStatus(st, under, os.Stdout)
+	}
+	if len(pos) != 0 {
+		return fmt.Errorf("usage: verify [--all | --limit N] [--for DURATION] [--collection DIR] | verify status")
+	}
+	o := indexer.VerifyOptions{Dir: under, Limit: *limit, Progress: os.Stderr}
+	if *all {
+		o.Limit = 0
+	}
+	if *budget > 0 {
+		o.Deadline = time.Now().Add(*budget)
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	res, err := indexer.Verify(ctx, st, o)
+	reportVerify(os.Stdout, res, err)
+	if err != nil {
+		return err
+	}
+	if len(res.Corrupt) > 0 {
+		return fmt.Errorf("%d photos are corrupted (listed above)", len(res.Corrupt))
+	}
+	return nil
+}
+
+// reportVerify says what a check found.
+func reportVerify(w io.Writer, res indexer.VerifyResult, err error) {
+	fmt.Fprintf(w, "verify: %d photos read again, %d as catalogued", res.Checked, res.OK)
+	if res.Changed > 0 {
+		fmt.Fprintf(w, "; %d edited since indexed (the next index reads them)", res.Changed)
+	}
+	if res.Missing > 0 {
+		fmt.Fprintf(w, "; %d not there (deleted, or a drive not mounted)", res.Missing)
+	}
+	fmt.Fprintln(w)
+	for _, p := range res.Corrupt {
+		fmt.Fprintf(w, "error: verify: %s: %s\n", p.Path, p.Why)
+	}
+	for _, p := range res.Unreadable {
+		fmt.Fprintf(w, "warning: verify: %s can't be read: %s\n", p.Path, p.Why)
+	}
+	if err != nil {
+		fmt.Fprintf(w, "warning: verify stopped: %v (the rest waits for the next run)\n", err)
+	}
+}
+
+// verifyStatus says how much is checked, below a folder or in all.
+func verifyStatus(st *store.Store, under string, w io.Writer) error {
+	s, err := st.FixityStatusOf(under)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "%d photos; %d checked with their current content", s.Photos, s.Checked)
+	if s.Since > 0 {
+		fmt.Fprintf(w, " (the oldest check %s)", time.Unix(s.Since, 0).Format("2006-01-02"))
+	}
+	fmt.Fprintf(w, "; %d in the last 7 days\n", s.Checked7)
+	fmt.Fprintf(w, "%d photos have no other copy catalogued (archivis list --copies one); a backup may still hold them\n", s.OneCopy)
+	fs, err := st.FixityFailures(1000)
+	if err != nil {
+		return err
+	}
+	if under != "" {
+		var in []store.FixityFailure
+		for _, f := range fs {
+			if store.InDir(f.Path, under) {
+				in = append(in, f)
+			}
+		}
+		fs = in
+	}
+	if len(fs) == 0 {
+		fmt.Fprintln(w, "no photo's content was found changed")
+	}
+	for _, f := range fs {
+		fmt.Fprintf(w, "CORRUPT  %s  (found %s): restore it from a backup\n", f.Path, time.Unix(f.CheckedAt, 0).Format("2006-01-02"))
+	}
+	return nil
+}

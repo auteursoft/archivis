@@ -321,6 +321,17 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	at INTEGER NOT NULL
 );
 
+-- Fixity (fixity.go): each photo's file read again, and its content
+-- compared with the fingerprint it was catalogued with. fingerprint is the
+-- one checked: a photo indexed again with new content is unchecked again.
+CREATE TABLE IF NOT EXISTS fixity (
+	photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	fingerprint TEXT NOT NULL,
+	checked_at  INTEGER NOT NULL,
+	ok          INTEGER NOT NULL,
+	got         TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,

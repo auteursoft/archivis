@@ -71,6 +71,8 @@
       {{if .GPSLat.Valid}}<tr><th>Location</th><td><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat={{.GPSLat.Float64}}&mlon={{.GPSLon.Float64}}#map=15/{{.GPSLat.Float64}}/{{.GPSLon.Float64}}">{{printf "%.5f, %.5f" .GPSLat.Float64 .GPSLon.Float64}}</a></td></tr>{{end}}
       {{if .Artist}}<tr><th>Artist</th><td>{{.Artist}}</td></tr>{{end}}
       {{end}}
+      <tr><th>Copies</th><td>{{with .CopyPaths}}{{len .}} more with the same content: {{range $i, $c := .}}{{if $i}}, {{end}}<code class="path">{{$c}}</code>{{end}}{{else}}<span class="warn" title="No other file with this content is catalogued. A backup may still hold it: Archivis can't see backups.">no other copy catalogued</span>{{end}}</td></tr>
+      <tr><th>Checked</th><td>{{if not .CheckedAt}}<span class="note">its content has not been checked since it was indexed (archivis verify)</span>{{else if .CheckedOK}}content as catalogued, {{date .CheckedAt}}{{else}}<b class="bad">its content changed on disk, though its size and date did not ({{date .CheckedAt}}): restore it from a backup</b>{{end}}</td></tr>
     </table>
   </aside>
 </div>

@@ -853,6 +853,39 @@ as below; copied without the backslashes, the job silently never runs.
 Point `archivis-backups` at another disk if you can. Time Machine and most
 backup tools also work, but a `.backup` copy is guaranteed to be consistent.
 
+### Checking your photos (fixity)
+
+A photo can go bad on a drive without anyone noticing until they open it
+(a failing disk, "bit rot"). Archivis catalogued each photo with a
+fingerprint of its whole content, and can read the files again and compare:
+
+```sh
+archivis verify              # up to 1000 photos, those checked longest ago (or never) first
+archivis verify --for 2h     # for up to two hours
+archivis verify --all        # every photo
+archivis verify status       # how much is checked, what failed, photos with only one copy
+```
+
+- A photo whose size and date are as catalogued but whose content is not
+  is reported as **corrupted** (and the command fails). Restore it from a
+  backup while the backup still has it.
+- A photo edited since it was indexed (its size or date changed) is not a
+  failure: the next index reads it again.
+- A missing photo, or one on a drive that isn't plugged in, is skipped and
+  checked another time.
+
+Add `--verify 30m` to the nightly index (see [Index new photos every
+night](#7-index-new-photos-every-night)) to check a slice every night: the
+whole archive is covered every few weeks. The photo's page says when its
+content was last checked.
+
+**Only one copy.** The photo's page also says whether another file with
+the same content is catalogued (on another drive or folder). The **Copies**
+filter (`archivis list --copies one`) lists photos with no other copy
+catalogued: if your backups don't cover a drive, those are the photos that
+a failure would lose. Archivis can't see your backups, so a photo listed
+may still be in one.
+
 ## Accounts
 
 A shared password suits one person. For several people, give each their own

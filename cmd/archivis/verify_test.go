@@ -1,0 +1,61 @@
+package main
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+// verifyOut runs fn and returns what it printed.
+func verifyOut(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() { b, _ := io.ReadAll(r); done <- string(b) }()
+	err = fn()
+	w.Close()
+	os.Stdout = old
+	return <-done, err
+}
+
+// verify reads photos again, fails when one is corrupted, and verify status
+// lists it with how many photos have no other copy.
+func TestVerifyCommand(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	out, err := verifyOut(t, func() error { return runVerify(g, nil) })
+	if err != nil || !strings.Contains(out, "verify: 2 photos read again, 2 as catalogued") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	withStore(t, g, func(st *store.Store) { // a while later
+		st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	})
+	p := filepath.Join(root, "a.jpg")
+	fi, _ := os.Stat(p)
+	b, _ := os.ReadFile(p)
+	b[0] ^= 0xff
+	os.WriteFile(p, b, 0o644)
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	out, err = verifyOut(t, func() error { return runVerify(g, []string{"--all"}) })
+	if err == nil || !strings.Contains(out, "error: verify: "+p) {
+		t.Fatalf("a corrupted photo: %v\n%s", err, out)
+	}
+	out, err = verifyOut(t, func() error { return runVerify(g, []string{"status"}) })
+	if err != nil || !strings.Contains(out, "2 photos; 2 checked") || !strings.Contains(out, "CORRUPT  "+p) || !strings.Contains(out, "2 photos have no other copy") {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+	if out, _ := verifyOut(t, func() error { return runVerify(g, []string{"status", "--collection", filepath.Join(root, "sub")}) }); strings.Contains(out, "CORRUPT") {
+		t.Fatalf("status of another folder lists it:\n%s", out)
+	}
+	if err := runVerify(g, []string{"nonsense"}); err == nil {
+		t.Fatal("an unknown argument")
+	}
+}

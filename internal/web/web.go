@@ -495,6 +495,9 @@ func parseFilter(r *http.Request) store.Filter {
 	}
 	f.YearFrom, f.YearTo = yearRange(q)
 	f.Source = sourceFilter(q.Get("source"))
+	if c := q.Get("copies"); c == "one" || c == "many" {
+		f.Copies = c
+	}
 	if q.Get("starred") == "1" {
 		f.Starred, f.StarredBy = true, starUser(r)
 	}
@@ -749,6 +752,11 @@ type photoData struct {
 	// Feedback is this viewer's latest judgement of the aesthetic score.
 	Feedback *store.Feedback
 	Slow     bool // its file is in slow storage (moved there on a flag)
+	// its other copies (same content), and when its content was last
+	// checked against the catalogue (0: never) and whether it matched
+	CopyPaths []string
+	CheckedAt int64
+	CheckedOK bool
 }
 
 type metricRow struct {
@@ -772,6 +780,10 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		d.Slow = store.InDir(ph.Path, cold)
 	}
 	var errs pageErrs
+	d.CopyPaths, err = s.cat.Store.CopiesOf(id)
+	errs.note("copies", err)
+	d.CheckedAt, d.CheckedOK, err = s.cat.Store.FixityOf(id)
+	errs.note("content check", err)
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()
