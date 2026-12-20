@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,7 +44,11 @@ func TestAddCollection(t *testing.T) {
 		"no folder":             {"  ", "no folder"},
 		"inside the delete one": {f.trash, "storage location"},
 	} {
-		if _, err := AddCollection(f.st, c.dir, data, true); err == nil || !strings.Contains(err.Error(), c.want) {
+		_, err := AddCollection(f.st, c.dir, data, true)
+		if c.want == "no such file" && errors.Is(err, os.ErrNotExist) { // worded otherwise on Windows
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s (%s): %v, want %q", name, c.dir, err, c.want)
 		}
 	}

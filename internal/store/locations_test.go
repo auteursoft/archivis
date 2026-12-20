@@ -123,7 +123,9 @@ func TestMigrateFlagLocations(t *testing.T) {
 // catalogued, and marks Albums for working out again.
 func TestRelocatePrefix(t *testing.T) {
 	st := pathStore(t, "/vol/pics/a.jpg", "/vol/pics/2024/été/b.jpg", "/vol/pics2/c.jpg", "/vol/picsx.jpg", "/other/d.jpg")
-	st.RecordRoots([]string{"/vol/pics", "/vol/pics2"})
+	for _, r := range []string{"/vol/pics", "/vol/pics2"} { // as given: RecordRoots would make them absolute for this system
+		st.DB.Exec(`INSERT INTO roots (path, added_at) VALUES (?, 1)`, r)
+	}
 	st.SetAlbumName("/vol/pics", "Archive")
 	st.RecordError("/vol/pics/bad.jpg", 1, 1, "broken")
 	st.StartMove(1, FlagSlow, "/vol/pics/a.jpg", "/cold/pics/a.jpg")

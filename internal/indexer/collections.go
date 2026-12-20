@@ -55,6 +55,11 @@ func collectionPath(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// before trimming: on Windows, D:\ trimmed is D:, which means the
+	// current folder on that drive
+	if filepath.Dir(abs) == abs {
+		return "", fmt.Errorf("%s is the top of a disk: choose the folder your photos are in", abs)
+	}
 	return store.TrimDir(abs), nil
 }
 
