@@ -235,3 +235,19 @@ func TestCountAndSampleUnder(t *testing.T) {
 		t.Fatalf("sample of 3: %v", s)
 	}
 }
+
+// A collection typed with composed letters finds photos whose paths macOS
+// stored decomposed, and the other way round.
+func TestRelocatePrefixEitherSpelling(t *testing.T) {
+	composed, decomposed := "/Volumes/Caf\u00e9", "/Volumes/Cafe\u0301"
+	st := pathStore(t, decomposed+"/a.jpg", composed+"/b.jpg")
+	if n, _ := st.CountUnder(composed); n != 2 {
+		t.Fatalf("count: %d", n)
+	}
+	if n, err := st.RelocatePrefix(composed, "/Volumes/New"); err != nil || n != 2 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if got := allPaths(t, st); !reflect.DeepEqual(got, []string{"/Volumes/New/a.jpg", "/Volumes/New/b.jpg"}) {
+		t.Fatalf("paths: %v", got)
+	}
+}

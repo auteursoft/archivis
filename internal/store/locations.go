@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // The locations flagged files are moved to, set by the operator (archivis
@@ -260,16 +262,25 @@ func (s *Store) StorageDirs() ([]string, error) {
 }
 
 // underRanges are the ranges of paths below dir, one per separator a path
-// like dir may use: [lo, hi) in byte order, which the path index serves.
+// like dir may use, and per spelling of its accented letters (macOS may
+// store names decomposed while a typed path is composed): [lo, hi) in byte
+// order, which the path index serves.
 func underRanges(dir string) [][2]string {
 	dir = TrimDir(dir)
 	var out [][2]string
-	for _, sep := range seps(dir) {
-		lo := dir + string(sep)
-		if strings.HasSuffix(dir, string(sep)) { // "/"
-			lo = dir
+	seen := map[string]bool{}
+	for _, d := range []string{dir, norm.NFC.String(dir), norm.NFD.String(dir)} {
+		if seen[d] {
+			continue
 		}
-		out = append(out, [2]string{lo, lo[:len(lo)-1] + string(rune(sep)+1)})
+		seen[d] = true
+		for _, sep := range seps(d) {
+			lo := d + string(sep)
+			if strings.HasSuffix(d, string(sep)) { // "/"
+				lo = d
+			}
+			out = append(out, [2]string{lo, lo[:len(lo)-1] + string(rune(sep)+1)})
+		}
 	}
 	return out
 }

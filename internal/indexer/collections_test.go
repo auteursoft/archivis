@@ -219,3 +219,17 @@ func TestSetStorageSwitchesToANewFolder(t *testing.T) {
 		t.Fatalf("back: %+v", ls)
 	}
 }
+
+// The sample is looked for below the new folder whichever spelling the
+// catalogue has for the old one's accented letters.
+func TestBelowEitherSpelling(t *testing.T) {
+	for _, c := range [][3]string{
+		{"/Volumes/Cafe\u0301/2024/a.jpg", "/Volumes/Caf\u00e9", "/2024/a.jpg"},
+		{"/Volumes/Caf\u00e9/a.jpg", "/Volumes/Cafe\u0301", "/a.jpg"},
+		{"/pics/a.jpg", "/pics", "/a.jpg"},
+	} {
+		if got := below(c[0], c[1]); got != c[2] {
+			t.Errorf("below(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}

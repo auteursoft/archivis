@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/store"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Collections are the folders indexed (the catalogue's roots): an index
@@ -177,7 +178,7 @@ func PlanRelocation(st *store.Store, old, new, dataDir string) (RelocatePlan, er
 	}
 	for _, s := range sample {
 		p.Sampled++
-		there := n + s.Path[len(o):]
+		there := n + below(s.Path, o)
 		if fi, err := os.Stat(there); err == nil && fi.Mode().IsRegular() && fi.Size() == s.Size {
 			p.Found++
 		} else if len(p.Missing) < 5 {
@@ -185,6 +186,17 @@ func PlanRelocation(st *store.Store, old, new, dataDir string) (RelocatePlan, er
 		}
 	}
 	return p, nil
+}
+
+// below is the part of path below dir, whichever spelling of dir's
+// accented letters path has (macOS may store names decomposed).
+func below(path, dir string) string {
+	for _, d := range []string{dir, norm.NFC.String(dir), norm.NFD.String(dir)} {
+		if strings.HasPrefix(path, d) {
+			return path[len(d):]
+		}
+	}
+	return path[min(len(dir), len(path)):]
 }
 
 // Problem says why the relocation can't go ahead (nil if it can): photos
