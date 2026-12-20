@@ -33,6 +33,8 @@ type Filter struct {
 	Mono          string // "", "only", "exclude"
 	Source        string // "" (any), "photos" (no memes or screenshots), "camera", "saved", "memes"
 	Starred       bool   // only the photos StarredBy has starred
+	Keyword       string // a keyword the file carries (any case)
+	Words         string // words in the file's title, headline, caption, keywords or place
 	StarredBy     int64  // the account whose stars (0: the shared list, without accounts)
 	Flag          string // "" (any photo), "any" (flagged), "none", "keep", "slow", "delete": by FlagBy
 	FlagBy        int64  // the account whose flags (0: the shared list, without accounts)
@@ -129,6 +131,14 @@ func (f Filter) where() (string, []any) {
 	}
 	if f.Starred {
 		add("id IN (SELECT photo_id FROM stars WHERE user_id = ?)", f.StarredBy)
+	}
+	if k := strings.TrimSpace(f.Keyword); k != "" {
+		add("id IN (SELECT photo_id FROM photo_keywords WHERE keyword = ?)", k)
+	}
+	for _, w := range strings.Fields(f.Words) {
+		like := "%" + likeEscape(w) + "%"
+		add(`id IN (SELECT photo_id FROM photo_meta WHERE title LIKE ? ESCAPE '\' OR headline LIKE ? ESCAPE '\'
+			OR caption LIKE ? ESCAPE '\' OR keywords LIKE ? ESCAPE '\' OR place LIKE ? ESCAPE '\')`, like, like, like, like, like)
 	}
 	switch f.Source {
 	case "photos":

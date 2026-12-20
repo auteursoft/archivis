@@ -1,0 +1,85 @@
+package indexer
+
+import (
+	"context"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/xmp"
+)
+
+// What files say about themselves (XMP, IPTC-IIM, sidecars) is read when a
+// photo is indexed, copied or moved; again when its sidecar changes; and
+// for photos catalogued before, by BackfillMeta.
+
+// ReadFileMeta reads a photo file's metadata.
+func ReadFileMeta(path string) (*store.FileMeta, error) {
+	m, side, err := xmp.Read(path)
+	if err != nil {
+		return nil, err
+	}
+	fm := &store.FileMeta{Title: m.Title, Caption: m.Caption, Headline: m.Headline, Keywords: m.Keywords, Rating: m.Rating,
+		Label: m.Label, Creator: strings.Join(m.Creator, ", "), Place: m.Place(), Sources: m.Sources, ReadAt: time.Now().Unix()}
+	for _, r := range m.People {
+		fm.People = append(fm.People, store.FileRegion{Name: r.Name, X: r.X, Y: r.Y, W: r.W, H: r.H})
+	}
+	if side != "" {
+		if fi, err := os.Stat(side); err == nil {
+			fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, fi.Size(), fi.ModTime().Unix()
+		}
+	}
+	return fm, nil
+}
+
+// readMeta is ReadFileMeta, logging a failure (the photo is indexed
+// without it, and what was read before is kept).
+func (ix *Indexer) readMeta(path string) *store.FileMeta {
+	m, err := ReadFileMeta(path)
+	if err != nil {
+		ix.logf("\nwarning: reading the metadata of %s: %v\n", path, err)
+		return nil
+	}
+	return m
+}
+
+// metaStale reports whether an unchanged photo's metadata is to be read
+// again: its sidecar appeared, changed, went, or is another file. A photo
+// with no sidecar whose metadata was never read is BackfillMeta's: looking
+// into every unchanged file would read terabytes on the first run.
+func metaStale(path string, k *store.Known) bool {
+	side, fi := xmp.Sidecar(path)
+	if side == "" {
+		return k.MetaRead && k.Sidecar != ""
+	}
+	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().Unix() != k.SidecarMTime
+}
+
+// BackfillMeta reads the metadata of photos catalogued before it was read,
+// until deadline (zero: all), and returns how many it read. Photos whose
+// files are not there now are left for another run.
+func BackfillMeta(ctx context.Context, st *store.Store, deadline time.Time) (int, error) {
+	n := 0
+	after := int64(0)
+	for {
+		batch, err := st.MetaUnread(after, 200)
+		if err != nil || len(batch) == 0 {
+			return n, err
+		}
+		for _, b := range batch {
+			if ctx.Err() != nil || (!deadline.IsZero() && time.Now().After(deadline)) {
+				return n, ctx.Err()
+			}
+			after = b.ID
+			m, err := ReadFileMeta(b.Path)
+			if err != nil {
+				continue // not there, or unreadable: another run
+			}
+			if err := st.SetFileMeta(b.ID, m); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
+}

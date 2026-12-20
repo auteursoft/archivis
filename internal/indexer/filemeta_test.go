@@ -1,0 +1,297 @@
+package indexer
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/auteursoft/archivis/internal/store"
+)
+
+// withXMP puts an XMP packet (APP1) at the front of a JPEG.
+func withXMP(t *testing.T, src string, packet string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(src)
+	if err != nil || len(b) < 2 || b[0] != 0xFF || b[1] != 0xD8 {
+		t.Fatalf("%s: %v", src, err)
+	}
+	payload := append([]byte("http://ns.adobe.com/xap/1.0/\x00"), packet...)
+	var out bytes.Buffer
+	out.Write(b[:2])
+	out.Write([]byte{0xFF, 0xE1})
+	binary.Write(&out, binary.BigEndian, uint16(len(payload)+2))
+	out.Write(payload)
+	out.Write(b[2:])
+	return out.Bytes()
+}
+
+func packet(title string, keywords ...string) string {
+	var kw strings.Builder
+	for _, k := range keywords {
+		kw.WriteString("<rdf:li>" + k + "</rdf:li>")
+	}
+	return `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="3">
+ <dc:title><rdf:Alt><rdf:li xml:lang="x-default">` + title + `</rdf:li></rdf:Alt></dc:title>
+ <dc:subject><rdf:Bag>` + kw.String() + `</rdf:Bag></dc:subject>
+</rdf:Description></rdf:RDF></x:xmpmeta>`
+}
+
+type metaRig struct {
+	t      *testing.T
+	root   string
+	st     *store.Store
+	layout Layout
+}
+
+func newMetaRig(t *testing.T) *metaRig {
+	st, err := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return &metaRig{t: t, root: t.TempDir(), st: st, layout: Layout{Dir: t.TempDir()}}
+}
+
+func (r *metaRig) run() *Indexer {
+	r.t.Helper()
+	ix := New(Config{Roots: []string{r.root}, Workers: 1}, r.st, &Engines{}, r.layout)
+	if err := ix.Run(context.Background()); err != nil {
+		r.t.Fatal(err)
+	}
+	return ix
+}
+
+func (r *metaRig) id(p string) int64 {
+	r.t.Helper()
+	k, err := r.st.Lookup(p)
+	if err != nil || k == nil {
+		r.t.Fatalf("%s not catalogued: %v", p, err)
+	}
+	return k.ID
+}
+
+func (r *metaRig) meta(p string) *store.FileMeta {
+	r.t.Helper()
+	m, err := r.st.FileMetaOf(r.id(p))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return m
+}
+
+func (r *metaRig) keywordPhotos(k string) (int, error) {
+	var n int
+	err := r.st.DB.QueryRow(`SELECT COUNT(*) FROM photo_keywords WHERE keyword = ?`, k).Scan(&n)
+	return n, err
+}
+
+// write writes a file and dates it (sidecars written within a second of
+// each other would otherwise look alike but for their size).
+func write(t *testing.T, p string, b []byte, at time.Time) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(p, at, at)
+}
+
+func TestIndexReadsFileMeta(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	b := filepath.Join(r.root, "b.jpg")
+	write(t, a, withXMP(t, "../imageio/testdata/astronaut.jpg", packet("Moon walk", "space", "NASA")), day)
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, b, coffee, day)
+
+	// new photos: read as they are analysed; one that says nothing is
+	// recorded as read, so neither the walker nor backfill reads it again
+	ix := r.run()
+	if ix.Stats.Indexed.Load() != 2 {
+		t.Fatalf("indexed %d", ix.Stats.Indexed.Load())
+	}
+	m := r.meta(a)
+	if m == nil || m.Title != "Moon walk" || !reflect.DeepEqual(m.Keywords, []string{"space", "NASA"}) || m.Rating == nil || *m.Rating != 3 ||
+		!reflect.DeepEqual(m.Sources, []string{"embedded XMP"}) || m.Sidecar != "" {
+		t.Fatalf("a.jpg: %+v", m)
+	}
+	if m := r.meta(b); m == nil || !m.Empty() {
+		t.Fatalf("b.jpg read as %+v", m)
+	}
+	if left, _ := r.st.MetaUnread(0, 10); len(left) != 0 {
+		t.Fatalf("left unread: %+v", left)
+	}
+
+	// nothing changed: nothing read again
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 || ix.Stats.Unchanged.Load() != 2 {
+		t.Fatalf("unchanged run read %d", ix.Stats.Meta.Load())
+	}
+
+	// a sidecar appears beside an unchanged photo: read again, not analysed
+	side := filepath.Join(r.root, "b.xmp")
+	write(t, side, []byte(packet("Coffee", "cup")), day.Add(time.Hour))
+	var progress strings.Builder
+	ix = New(Config{Roots: []string{r.root}, Workers: 1, Progress: &progress}, r.st, &Engines{}, r.layout)
+	if err := ix.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ix.Stats.Meta.Load() != 1 || ix.Stats.Indexed.Load() != 0 {
+		t.Fatalf("sidecar added: meta %d indexed %d", ix.Stats.Meta.Load(), ix.Stats.Indexed.Load())
+	}
+	if !strings.Contains(progress.String(), "| unchanged 2 | sidecars read 1 |") {
+		t.Fatalf("progress: %q", progress.String())
+	}
+	m = r.meta(b)
+	if m.Title != "Coffee" || m.Sidecar != side || m.SidecarSize == 0 || m.SidecarMTime != day.Add(time.Hour).Unix() {
+		t.Fatalf("with its sidecar: %+v", m)
+	}
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 {
+		t.Fatalf("an unchanged sidecar read again (%d)", ix.Stats.Meta.Load())
+	}
+
+	// the sidecar changes (same size, new date)
+	write(t, side, []byte(packet("Kaffee", "cup")), day.Add(2*time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Kaffee" {
+		t.Fatalf("sidecar changed: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// a NAME.EXT.xmp takes over from NAME.xmp
+	write(t, b+".xmp", []byte(packet("Espresso")), day.Add(2*time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Espresso" || r.meta(b).Sidecar != b+".xmp" {
+		t.Fatalf("another sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// the sidecars go: what they said goes with them
+	os.Remove(side)
+	os.Remove(b + ".xmp")
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || !r.meta(b).Empty() || r.meta(b).Sidecar != "" {
+		t.Fatalf("sidecar removed: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	if n, _ := r.keywordPhotos("cup"); n != 0 {
+		t.Fatalf("the sidecar's keyword stayed on %d photos", n)
+	}
+
+	// a copy is read as it is catalogued
+	c := filepath.Join(r.root, "c.jpg")
+	ab, _ := os.ReadFile(a)
+	write(t, c, ab, day)
+	if ix := r.run(); ix.Stats.Copied.Load() != 1 || r.meta(c) == nil || r.meta(c).Title != "Moon walk" {
+		t.Fatalf("copy: copied %d, %+v", ix.Stats.Copied.Load(), r.meta(c))
+	}
+
+	// a move is read at its new place, with the sidecar it has there
+	id := r.id(a)
+	moved := filepath.Join(r.root, "sub", "a.jpg")
+	os.MkdirAll(filepath.Dir(moved), 0o755)
+	if err := os.Rename(a, moved); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.root, "sub", "a.xmp"), []byte(packet("Moon walk, 1969", "Apollo")), day)
+	ix = r.run()
+	if ix.Stats.Moved.Load() != 1 || r.id(moved) != id {
+		t.Fatalf("moved %d, id %d (was %d)", ix.Stats.Moved.Load(), r.id(moved), id)
+	}
+	if m := r.meta(moved); m.Title != "Moon walk, 1969" || !reflect.DeepEqual(m.Keywords, []string{"Apollo"}) {
+		t.Fatalf("after the move: %+v", m)
+	}
+}
+
+// Photos catalogued before metadata was read: the walker leaves those with
+// no sidecar to BackfillMeta, which reads them in id order until its
+// deadline and skips files that are not there.
+func TestBackfillMeta(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	b := filepath.Join(r.root, "b.jpg")
+	g := filepath.Join(r.root, "0gone.jpg") // first, so a backfill stopping at it would miss the rest
+	write(t, a, withXMP(t, "../imageio/testdata/astronaut.jpg", packet("Moon walk", "space")), day)
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, b, coffee, day)
+	orient, _ := os.ReadFile("../imageio/testdata/orient6.jpg")
+	write(t, g, orient, day)
+	r.run()
+	if _, err := r.st.DB.Exec(`DELETE FROM photo_meta; DELETE FROM photo_keywords`); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(g)
+
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 {
+		t.Fatalf("the walker read %d photos without sidecars", ix.Stats.Meta.Load())
+	}
+	if n, err := BackfillMeta(context.Background(), r.st, time.Now().Add(-time.Second)); n != 0 || err != nil {
+		t.Fatalf("past its deadline: read %d, %v", n, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, _ := BackfillMeta(ctx, r.st, time.Time{}); n != 0 {
+		t.Fatalf("cancelled: read %d", n)
+	}
+	n, err := BackfillMeta(context.Background(), r.st, time.Time{})
+	if n != 2 || err != nil {
+		t.Fatalf("read %d, %v", n, err)
+	}
+	if m := r.meta(a); m == nil || m.Title != "Moon walk" {
+		t.Fatalf("a.jpg: %+v", m)
+	}
+	if m := r.meta(b); m == nil || !m.Empty() {
+		t.Fatalf("b.jpg: %+v", m)
+	}
+	if n, _ := r.keywordPhotos("space"); n != 1 {
+		t.Fatalf("keyword on %d photos", n)
+	}
+	left, _ := r.st.MetaUnread(0, 10)
+	if len(left) != 1 || left[0].Path != g {
+		t.Fatalf("left unread: %+v", left)
+	}
+	if n, _ := BackfillMeta(context.Background(), r.st, time.Time{}); n != 0 {
+		t.Fatalf("read again: %d", n)
+	}
+
+	// a never-read photo with a sidecar is the walker's
+	if _, err := r.st.DB.Exec(`DELETE FROM photo_meta WHERE photo_id = ?`, r.id(b)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.root, "b.xmp"), []byte(packet("Coffee")), day)
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Coffee" {
+		t.Fatalf("sidecar, never read: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+}
+
+func TestMetaStale(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "x.jpg")
+	at := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	if metaStale(p, &store.Known{}) {
+		t.Fatal("never read, no sidecar: backfill's")
+	}
+	if metaStale(p, &store.Known{MetaRead: true}) {
+		t.Fatal("read, no sidecar then or now")
+	}
+	if !metaStale(p, &store.Known{MetaRead: true, Sidecar: filepath.Join(dir, "x.xmp")}) {
+		t.Fatal("its sidecar went")
+	}
+	side := filepath.Join(dir, "x.xmp")
+	write(t, side, []byte("12345"), at)
+	k := store.Known{MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix()}
+	if metaStale(p, &k) {
+		t.Fatal("same sidecar")
+	}
+	for name, k := range map[string]store.Known{
+		"never read":    {Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix()},
+		"another size":  {MetaRead: true, Sidecar: side, SidecarSize: 6, SidecarMTime: at.Unix()},
+		"another date":  {MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix() - 1},
+		"another file":  {MetaRead: true, Sidecar: p + ".xmp", SidecarSize: 5, SidecarMTime: at.Unix()},
+		"none recorded": {MetaRead: true},
+	} {
+		if !metaStale(p, &k) {
+			t.Errorf("%s: not read again", name)
+		}
+	}
+}

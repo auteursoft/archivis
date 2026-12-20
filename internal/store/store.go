@@ -321,6 +321,35 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	at INTEGER NOT NULL
 );
 
+-- What the files say about themselves (filemeta.go): read from embedded
+-- XMP, IPTC-IIM and XMP sidecars, as Lightroom, Capture One, Photo
+-- Mechanic and others wrote it. Never written back by Archivis. sidecar
+-- (with its size and date) is the sidecar read, so that one changed since
+-- is read again although the photo is unchanged.
+CREATE TABLE IF NOT EXISTS photo_meta (
+	photo_id      INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	title         TEXT NOT NULL DEFAULT '',
+	caption       TEXT NOT NULL DEFAULT '',
+	headline      TEXT NOT NULL DEFAULT '',
+	keywords      TEXT NOT NULL DEFAULT '',
+	rating        INTEGER,
+	label         TEXT NOT NULL DEFAULT '',
+	creator       TEXT NOT NULL DEFAULT '',
+	place         TEXT NOT NULL DEFAULT '',
+	people        TEXT NOT NULL DEFAULT '',
+	sources       TEXT NOT NULL DEFAULT '',
+	sidecar       TEXT NOT NULL DEFAULT '',
+	sidecar_size  INTEGER NOT NULL DEFAULT 0,
+	sidecar_mtime INTEGER NOT NULL DEFAULT 0,
+	read_at       INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_keywords (
+	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+	keyword  TEXT NOT NULL COLLATE NOCASE,
+	PRIMARY KEY (photo_id, keyword)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS photo_keywords_kw ON photo_keywords(keyword);
+
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
 	name        TEXT NOT NULL,
@@ -709,12 +738,20 @@ type Known struct {
 	Size    int64
 	MTime   int64
 	Version int
+	// what the file's metadata was read with: whether it was read, and
+	// the sidecar ("" for none) with its size and date
+	MetaRead                  bool
+	Sidecar                   string
+	SidecarSize, SidecarMTime int64
 }
 
 // Lookup returns the catalogue state of a path, if any.
 func (s *Store) Lookup(path string) (*Known, error) {
 	var k Known
-	err := s.DB.QueryRow(`SELECT id, size, mtime, version FROM photos WHERE path = ?`, path).Scan(&k.ID, &k.Size, &k.MTime, &k.Version)
+	err := s.DB.QueryRow(`SELECT p.id, p.size, p.mtime, p.version, m.photo_id IS NOT NULL,
+		COALESCE(m.sidecar, ''), COALESCE(m.sidecar_size, 0), COALESCE(m.sidecar_mtime, 0)
+		FROM photos p LEFT JOIN photo_meta m ON m.photo_id = p.id WHERE p.path = ?`, path).
+		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.MetaRead, &k.Sidecar, &k.SidecarSize, &k.SidecarMTime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -803,6 +840,9 @@ type Result struct {
 	// AestheticScores holds each aesthetic model's rating of the photo, by
 	// model ID; Photo.Aesthetic is their blend.
 	AestheticScores map[string]float64
+	// Meta is what the file says about itself (nil: not read; what was
+	// read before is kept)
+	Meta *FileMeta
 }
 
 // Save writes results in a single transaction, replacing earlier versions of
@@ -899,6 +939,11 @@ func (s *Store) Save(results []*Result) error {
 		}
 		if _, err := delE.Exec(p.Path); err != nil {
 			return err
+		}
+		if r.Meta != nil {
+			if err := setFileMeta(tx, p.ID, r.Meta); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

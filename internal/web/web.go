@@ -345,10 +345,14 @@ var funcs = template.FuncMap{
 		}
 		return out
 	},
-	"f0":  func(v float64) string { return fmt.Sprintf("%.0f", v) },
-	"f1":  func(v float64) string { return fmt.Sprintf("%.1f", v) },
-	"f2":  func(v float64) string { return fmt.Sprintf("%.2f", v) },
-	"f3":  func(v float32) string { return fmt.Sprintf("%.3f", v) },
+	"f0":    func(v float64) string { return fmt.Sprintf("%.0f", v) },
+	"f1":    func(v float64) string { return fmt.Sprintf("%.1f", v) },
+	"f2":    func(v float64) string { return fmt.Sprintf("%.2f", v) },
+	"f3":    func(v float32) string { return fmt.Sprintf("%.3f", v) },
+	"deref": func(p *int) int { return *p },
+	"stars": func(n int) string {
+		return strings.Repeat("★", max(0, min(n, 5))) + strings.Repeat("☆", 5-max(0, min(n, 5)))
+	},
 	"pct": func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) },
 	"pct1": func(v float64) string {
 		return fmt.Sprintf("%.1f%%", v*100)
@@ -413,8 +417,10 @@ type page struct {
 	Data   any
 	People []store.Person
 	Tags   []store.Tag
-	Params map[string]string
-	Years  []int // years with photos, for the filter form's year pickers
+	// the keywords files carry, most used first (for the filter form)
+	Keywords []store.KeywordCount
+	Params   map[string]string
+	Years    []int // years with photos, for the filter form's year pickers
 
 	User    *store.User // signed in; nil without accounts
 	CanEdit bool        // may change labels, rate and download originals
@@ -488,6 +494,8 @@ func parseFilter(r *http.Request) store.Filter {
 		Lens:          q.Get("lens"),
 		PathContains:  q.Get("path"),
 		Tag:           q.Get("tag"),
+		Keyword:       strings.TrimSpace(q.Get("keyword")),
+		Words:         strings.TrimSpace(q.Get("words")),
 		Faces:         q.Get("faces"),
 		Mono:          q.Get("mono"),
 		Sort:          q.Get("sort"),
@@ -607,6 +615,7 @@ func (s *Server) filterForm(r *http.Request, p *page, action string) {
 	}
 	p.People, _ = s.cat.Store.People()
 	p.Tags, _ = s.cat.Store.TagCounts()
+	p.Keywords, _ = s.cat.Store.KeywordCounts(200)
 	p.Years = s.yearList()
 }
 
@@ -749,6 +758,8 @@ type photoData struct {
 	// Feedback is this viewer's latest judgement of the aesthetic score.
 	Feedback *store.Feedback
 	Slow     bool // its file is in slow storage (moved there on a flag)
+	// what the file says about itself (nil: not read yet)
+	File *store.FileMeta
 }
 
 type metricRow struct {
@@ -772,6 +783,8 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		d.Slow = store.InDir(ph.Path, cold)
 	}
 	var errs pageErrs
+	d.File, err = s.cat.Store.FileMetaOf(id)
+	errs.note("the file's own metadata", err)
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

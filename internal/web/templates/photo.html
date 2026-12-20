@@ -15,6 +15,21 @@
     <p class="triage-row"><span class="triage words" data-flag="{{.Photo.ID}}" data-keys="1" role="group" aria-label="Flag this photo"><button type="button" data-set="keep" aria-pressed="false" title="Keep (k)">Keep</button><button type="button" data-set="slow" aria-pressed="false" title="Move to slow storage (s)">Slow storage</button><button type="button" data-set="delete" aria-pressed="false" title="Delete (d)">Delete</button></span> <small class="hint">Your flag: what you want done with this photo (keys k, s, d; x clears). {{if $.User}}{{if $.Admin}}As an admin, yours decides: files move when the server next applies flags.{{else}}An admin decides whether it happens.{{end}}{{else}}Files move when the server next applies flags.{{end}}</small></p>
   </div>
   <aside class="info">
+    {{with .File}}{{if not .Empty}}
+    <h2>From the file</h2>
+    <table class="exif filemeta">
+      {{with .Title}}<tr><th>Title</th><td>{{.}}</td></tr>{{end}}
+      {{with .Headline}}<tr><th>Headline</th><td>{{.}}</td></tr>{{end}}
+      {{with .Caption}}<tr><th>Caption</th><td class="caption">{{.}}</td></tr>{{end}}
+      {{with .Keywords}}<tr><th>Keywords</th><td class="tags">{{range .}}<a href="/?keyword={{.}}">{{.}}</a> {{end}}</td></tr>{{end}}
+      {{with .Rating}}{{$r := deref .}}<tr><th>Rating</th><td>{{if lt $r 0}}rejected{{else}}<span title="{{$r}} of 5" aria-hidden="true">{{stars $r}}</span><span class="visually-hidden">{{$r}} of 5</span>{{end}}</td></tr>{{end}}
+      {{with .Label}}<tr><th>Label</th><td>{{.}}</td></tr>{{end}}
+      {{with .Place}}<tr><th>Place</th><td>{{.}}</td></tr>{{end}}
+      {{with .Creator}}<tr><th>Creator</th><td>{{.}}</td></tr>{{end}}
+      {{with .People}}<tr><th>People</th><td>{{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Name}}{{end}}</td></tr>{{end}}
+    </table>
+    <p class="note">As the file says (from {{range $i, $s := .Sources}}{{if $i}}, {{end}}{{$s}}{{end}}). Archivis reads it and never changes it.</p>
+    {{end}}{{end}}
     <h2>Quality</h2>
     <table class="metrics">
     {{range .Metrics}}
