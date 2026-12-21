@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -335,7 +336,7 @@ func TestWriteOverRefusesAChangedFile(t *testing.T) {
 	os.WriteFile(p, []byte("old"), 0o644)
 	was, _ := os.Stat(p)
 	os.WriteFile(p, []byte("theirs, newer"), 0o644)
-	if err := writeOver(p, []byte("mine"), was, []byte("old")); err == nil || read(t, p) != "theirs, newer" {
+	if err := writeOver(p, []byte("mine"), was, []byte("old"), 0o644); err == nil || read(t, p) != "theirs, newer" {
 		t.Fatalf("%v %q", err, read(t, p))
 	}
 	// changed with its size and date kept, as an editor or a sync can
@@ -344,7 +345,7 @@ func TestWriteOverRefusesAChangedFile(t *testing.T) {
 	rWas, _ := os.Stat(r)
 	os.WriteFile(r, []byte("xyz"), 0o644)
 	os.Chtimes(r, rWas.ModTime(), rWas.ModTime())
-	if err := writeOver(r, []byte("mine"), rWas, []byte("abc")); err == nil || read(t, r) != "xyz" {
+	if err := writeOver(r, []byte("mine"), rWas, []byte("abc"), 0o644); err == nil || read(t, r) != "xyz" {
 		t.Fatalf("same size and date, other bytes: %v %q", err, read(t, r))
 	}
 	if err := removeAsRead(r, rWas, []byte("abc")); err == nil || read(t, r) != "xyz" {
@@ -355,10 +356,10 @@ func TestWriteOverRefusesAChangedFile(t *testing.T) {
 	}
 	q := filepath.Join(dir, "b.xmp")
 	os.WriteFile(q, []byte("appeared"), 0o644)
-	if err := writeOver(q, []byte("mine"), nil, nil); err == nil || read(t, q) != "appeared" {
+	if err := writeOver(q, []byte("mine"), nil, nil, 0o644); err == nil || read(t, q) != "appeared" {
 		t.Fatalf("%v", err)
 	}
-	if err := writeOver(filepath.Join(dir, "c.xmp"), []byte("mine"), nil, nil); err != nil || read(t, filepath.Join(dir, "c.xmp")) != "mine" {
+	if err := writeOver(filepath.Join(dir, "c.xmp"), []byte("mine"), nil, nil, 0o644); err != nil || read(t, filepath.Join(dir, "c.xmp")) != "mine" {
 		t.Fatal(err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".*archivis*")); len(left) != 0 {
@@ -445,5 +446,156 @@ func TestWriteSidecarsWhenTheSidecarHasGone(t *testing.T) {
 	r.st.DB.Exec(`UPDATE photos SET path = ? WHERE id = ?`, renamed, r.ids["a.jpg"])
 	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, renamed+".xmp"), "Ada") {
 		t.Fatalf("renamed: %+v", res)
+	}
+}
+
+// Another program's sidecar is never written over or removed, even when it
+// is saved just as Archivis writes: what another program saved stays.
+func TestWriteSidecarsNeverOverAnotherSave(t *testing.T) {
+	theirs := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>`
+	save := func(t *testing.T, p string) {
+		// as an editor saves: a new file put in its place
+		tmp := p + ".editor"
+		os.WriteFile(tmp, []byte(theirs), 0o644)
+		os.Rename(tmp, p)
+	}
+	hook := func(t *testing.T, fn func(string)) {
+		t.Cleanup(func() { sidecarReplacing = nil })
+		sidecarReplacing = func(p string) { sidecarReplacing = nil; fn(p) }
+	}
+	t.Run("a new sidecar, one saved meanwhile", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		hook(t, func(p string) { save(t, p) })
+		res := r.write(SidecarOptions{})
+		if got := read(t, r.path("a.jpg.xmp")); got != theirs {
+			t.Fatalf("written over what another program saved: %+v\n%s", res, got)
+		}
+		if len(res.Failed) != 1 {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("a new sidecar, no hard links on that disk", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		old := linkFile
+		t.Cleanup(func() { linkFile = old })
+		linkFile = func(a, b string) error { return &os.LinkError{Op: "link", Old: a, New: b, Err: syscall.EPERM} }
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, r.path("a.jpg.xmp")), "Ada") {
+			t.Fatalf("%+v", res)
+		}
+		r.label("a.jpg", "Bob", 1)
+		hook(t, func(p string) { save(t, p) })
+		r.write(SidecarOptions{})
+		if got := read(t, r.path("a.jpg.xmp")); got != theirs {
+			t.Fatalf("written over what another program saved:\n%s", got)
+		}
+	})
+	t.Run("a new sidecar, no hard links, one saved meanwhile", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		old := linkFile
+		t.Cleanup(func() { linkFile = old })
+		linkFile = func(a, b string) error { return &os.LinkError{Op: "link", Old: a, New: b, Err: syscall.EPERM} }
+		hook(t, func(p string) { save(t, p) })
+		if res := r.write(SidecarOptions{}); len(res.Failed) != 1 {
+			t.Fatalf("%+v", res)
+		}
+		if got := read(t, r.path("a.jpg.xmp")); got != theirs {
+			t.Fatalf("written over what another program saved:\n%s", got)
+		}
+	})
+	t.Run("saved over meanwhile, and again as it is put back", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		r.label("a.jpg", "Bob", 1)
+		newest := strings.Replace(theirs, `"5"`, `"4"`, 1)
+		t.Cleanup(func() { sidecarReplacing = nil })
+		n := 0
+		sidecarReplacing = func(p string) {
+			n++
+			switch n {
+			case 1:
+				save(t, p)
+			case 2: // as it is put back, another save
+				os.WriteFile(p, []byte(newest), 0o644)
+				sidecarReplacing = nil
+			}
+		}
+		res := r.write(SidecarOptions{})
+		if len(res.Failed) != 1 || !strings.Contains(res.Failed[0].Why, "kept as") {
+			t.Fatalf("%+v", res)
+		}
+		if got := read(t, r.path("a.jpg.xmp")); got != newest {
+			t.Fatalf("the newest save was written over:\n%s", got)
+		}
+		ms, _ := filepath.Glob(filepath.Join(filepath.Dir(r.path("a.jpg")), ".a.jpg.xmp"+asideMark+"*"))
+		if len(ms) != 1 || read(t, ms[0]) != theirs {
+			t.Fatalf("the save before it was not kept: %v", ms)
+		}
+	})
+	t.Run("one written before, saved over meanwhile", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		r.label("a.jpg", "Bob", 1)
+		hook(t, func(p string) { save(t, p) })
+		if res := r.write(SidecarOptions{}); len(res.Failed) != 1 {
+			t.Fatalf("%+v", res)
+		}
+		if got := read(t, r.path("a.jpg.xmp")); got != theirs {
+			t.Fatalf("written over what another program saved:\n%s", got)
+		}
+	})
+	t.Run("one emptied, saved over meanwhile", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		r.st.UnassignFaces(r.faces("a.jpg")[:1])
+		hook(t, func(p string) { save(t, p) })
+		if res := r.write(SidecarOptions{}); len(res.Failed) != 1 {
+			t.Fatalf("%+v", res)
+		}
+		if got := read(t, r.path("a.jpg.xmp")); got != theirs {
+			t.Fatalf("removed what another program saved:\n%s", got)
+		}
+	})
+}
+
+// A new sidecar is no more open than its photo: one only its owner may read
+// gives no one else the names written beside it.
+func TestWriteSidecarsAsOpenAsThePhoto(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not Windows'")
+	}
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg", "b.jpg": "../imageio/testdata/coffee.jpg"}, 300, 400)
+	r.label("a.jpg", "Ada", 0)
+	r.label("b.jpg", "Bob", 0)
+	os.Chmod(r.path("a.jpg"), 0o600)
+	os.Chmod(r.path("b.jpg"), 0o640)
+	r.write(SidecarOptions{})
+	for p, want := range map[string]os.FileMode{"a.jpg.xmp": 0o600, "b.jpg.xmp": 0o640} {
+		if fi, err := os.Stat(r.path(p)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v, want %v (%v)", p, fi.Mode().Perm(), want, err)
+		}
+	}
+}
+
+// A sidecar left aside by a write cut short (power lost between moving it
+// aside and putting the new one in place) is put back by the next write,
+// and written into: nothing it held is lost.
+func TestWriteSidecarsPutsBackOneLeftAside(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	r.label("a.jpg", "Ada", 0)
+	theirs := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>`
+	left := filepath.Join(filepath.Dir(r.path("a.jpg")), ".a.jpg.xmp"+asideMark+"12345")
+	os.WriteFile(left, []byte(theirs), 0o644)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	got := read(t, r.path("a.jpg.xmp"))
+	if !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "Ada") || regular(left) {
+		t.Fatalf("left aside: %v\n%s", regular(left), got)
 	}
 }

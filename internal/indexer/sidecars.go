@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -242,6 +243,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	}
 	var before []byte
 	var was os.FileInfo
+	recoverAside(side)
 	if fi, err := os.Lstat(side); err == nil {
 		if !fi.Mode().IsRegular() {
 			note(&res.Failed, "%s is not a regular file (a link?): left alone", side)
@@ -285,7 +287,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 				return nil
 			}
 			logf("removed %s: Archivis made it, and it holds nothing now\n", side)
-		} else if err := writeOver(side, after, was, before); err != nil {
+		} else if err := writeOver(side, after, was, before, photoMode(c.Path)); err != nil {
 			note(&res.Failed, "%s can't be written: %v", side, err)
 			return nil
 		} else if f.forget(); len(w.Faces) == 0 {
@@ -328,19 +330,51 @@ func asRead(path string, was os.FileInfo, read []byte) error {
 	return nil
 }
 
-// removeAsRead removes path if it is still the file read.
+// sidecarReplacing, if set, is called just before a sidecar is replaced,
+// written or removed (tests use it to save another program's edit then).
+var sidecarReplacing func(path string)
+
+func replacing(path string) {
+	if sidecarReplacing != nil {
+		sidecarReplacing(path)
+	}
+}
+
+// removeAsRead removes path if it is still the file read (was, read). It is
+// moved aside first and checked there, so another program's save at the
+// same moment is put back, never removed.
 func removeAsRead(path string, was os.FileInfo, read []byte) error {
 	if err := asRead(path, was, read); err != nil {
 		return err
 	}
-	return os.Remove(path)
+	replacing(path)
+	aside, err := moveAside(path)
+	if err != nil {
+		return errChangedMeanwhile
+	}
+	if err := asRead(aside, was, read); err != nil {
+		return keepAside(aside, path)
+	}
+	return os.Remove(aside)
 }
 
-// writeOver writes b as path at once (through a file beside it, renamed
-// over it), keeping its permissions; it refuses if path is not the file
-// read (was, read; was nil: none was there).
-func writeOver(path string, b []byte, was os.FileInfo, read []byte) error {
-	mode := fs.FileMode(0o644)
+// errAppeared: a sidecar was made where Archivis was writing a new one.
+var errAppeared = errors.New("a sidecar appeared there meanwhile: written next time")
+
+// writeOver writes b as path, never over another program's file. A new one
+// (was nil: none was there) is put in place only where nothing is (a hard
+// link to a file written beside it, or, on a disk without hard links, made
+// there anew), with mode. One that is there is moved aside first, and
+// checked there to be the file read (was, read); the new one is then put in
+// its place as a new one is, and the old one goes. If the one moved aside
+// changed since it was read, it is put back (or, if its place has been
+// taken meanwhile, kept beside it), and nothing is written.
+//
+// What can't be avoided: for a moment between the two, the sidecar is not
+// there (a program reading it just then finds none); and a write cut short
+// just then (power lost) leaves it aside, under a hidden name, which the
+// next write puts back first (recoverAside).
+func writeOver(path string, b []byte, was os.FileInfo, read []byte, mode fs.FileMode) error {
 	if was != nil {
 		mode = was.Mode().Perm()
 	}
@@ -349,7 +383,7 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte) error {
 		return err
 	}
 	name := tmp.Name()
-	defer os.Remove(name) // after a rename: nothing there
+	defer os.Remove(name) // its link at path, if made, stays
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
@@ -365,13 +399,148 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte) error {
 		return err
 	}
 	if was == nil {
-		if _, err := os.Lstat(path); err == nil {
-			return errors.New("a sidecar appeared there meanwhile: written next time")
-		}
-	} else if err := asRead(path, was, read); err != nil {
+		replacing(path)
+		return publish(name, path, b, mode)
+	}
+	if err := asRead(path, was, read); err != nil {
 		return err
 	}
-	return replaceFile(name, path)
+	replacing(path)
+	aside, err := moveAside(path)
+	if err != nil {
+		return errChangedMeanwhile
+	}
+	if err := asRead(aside, was, read); err != nil {
+		return keepAside(aside, path)
+	}
+	if err := publish(name, path, b, mode); err != nil {
+		return fmt.Errorf("%w (the one there before is kept as %s)", err, aside)
+	}
+	return os.Remove(aside)
+}
+
+// publish puts the file written at tmp (holding b) in place at path, only
+// if nothing is there: as a hard link (made at once, never over a file),
+// or, on a disk without hard links, as a file made there anew.
+func publish(tmp, path string, b []byte, mode fs.FileMode) error {
+	err := linkFile(tmp, path)
+	switch {
+	case err == nil:
+		return nil
+	case os.IsExist(err):
+		return errAppeared
+	}
+	if err := createExcl(path, b, mode); os.IsExist(err) {
+		return errAppeared
+	} else {
+		return err
+	}
+}
+
+// createExcl makes path holding b, only if nothing is there; one left half
+// written is removed (if it is still the one made here).
+func createExcl(path string, b []byte, mode fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	mine, serr := f.Stat()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		if now, lerr := os.Lstat(path); lerr == nil && serr == nil && os.SameFile(now, mine) {
+			os.Remove(path)
+		}
+	}
+	return err
+}
+
+// moveAside moves path to a hidden name beside it, and returns that name.
+func moveAside(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+asideMark+"*")
+	if err != nil {
+		return "", err
+	}
+	aside := f.Name()
+	f.Close()
+	if err := renameFile(path, aside); err != nil {
+		os.Remove(aside)
+		return "", err
+	}
+	return aside, nil
+}
+
+// asideMark is in the name a sidecar is moved aside to while it is
+// replaced or removed.
+const asideMark = ".archivis-old-"
+
+// keepAside puts a file moved aside back at path, as it was, only if
+// nothing has been put there since; otherwise it stays aside, and the error
+// says where.
+func keepAside(aside, path string) error {
+	replacing(path)
+	if putAside(aside, path) {
+		return errChangedMeanwhile
+	}
+	return fmt.Errorf("%w; it is kept as %s", errChangedMeanwhile, aside)
+}
+
+// putAside puts aside back at path (never over a file), and reports whether
+// it did.
+func putAside(aside, path string) bool {
+	err := linkFile(aside, path)
+	if err == nil {
+		os.Remove(aside)
+		return true
+	}
+	if os.IsExist(err) {
+		return false
+	}
+	// no hard links: a copy made anew, with the date it had
+	fi, ferr := os.Stat(aside)
+	b, rerr := os.ReadFile(aside)
+	if ferr != nil || rerr != nil || createExcl(path, b, fi.Mode().Perm()) != nil {
+		return false
+	}
+	os.Chtimes(path, fi.ModTime(), fi.ModTime())
+	os.Remove(aside)
+	return true
+}
+
+// recoverAside puts back a sidecar left aside by a write cut short (power
+// lost between moving it aside and putting the new one in place), if its
+// place is free and there is one such file to tell.
+func recoverAside(side string) {
+	if _, err := os.Lstat(side); !os.IsNotExist(err) {
+		return
+	}
+	pattern := filepath.Join(filepath.Dir(side), "."+globEscape(filepath.Base(side))+asideMark+"*")
+	if ms, _ := filepath.Glob(pattern); len(ms) == 1 {
+		putAside(ms[0], side)
+	}
+}
+
+// globEscape escapes what filepath.Match takes for patterns.
+func globEscape(s string) string {
+	if runtime.GOOS == "windows" {
+		return strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]").Replace(s)
+	}
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(s)
+}
+
+// photoMode is the mode a new sidecar of the photo at path gets: its own
+// read and write bits, so the names beside a photo are no more open than
+// the photo (0600 if it can't be told).
+func photoMode(path string) fs.FileMode {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Mode().Perm() & 0o666
+	}
+	return 0o600
 }
 
 // besidePhoto reports whether side is in the photo's folder under one of

@@ -1138,10 +1138,22 @@ archivis sidecars write --dry-run   # what would be written
   MWG guidelines say, with its Exif orientation undone.
 - **Taking them out again:** turn the setting off, then run `archivis
   sidecars remove`. Archivis takes out only what it wrote, and deletes a
-  sidecar it made that then holds nothing.
+  sidecar it made that then holds nothing (and nothing anyone else added:
+  a comment, say).
 
-Writing goes through a file beside the sidecar, renamed over it, and
-skips a sidecar that changed since it was read (it is written next time).
+**Another program's sidecar is never written over.** A new sidecar is put
+in place only where none is. One that is there is moved aside to a hidden
+name beside it, checked to be the file read, and only then replaced (or,
+emptied, removed). If another program saved it meanwhile, its file is put
+back, or, if its place was taken again in the meantime, kept beside it
+under that hidden name, and the index log says where. Nothing is written
+that time, and it is tried again at the next index. Two things can't be
+avoided: for a moment while a sidecar is replaced, it isn't there (a
+program reading it just then finds none), and power lost at that moment
+leaves it aside, which the next index puts back before writing.
+
+**Who can read them:** a new sidecar gets its photo's permissions, so the
+names written beside a photo are no more readable than the photo itself.
 
 ### Flags and slow storage
 
