@@ -150,7 +150,7 @@ func TestIndexReadsFileMeta(t *testing.T) {
 		t.Fatalf("progress: %q", progress.String())
 	}
 	m = r.meta(b)
-	if m.Title != "Coffee" || m.Sidecar != side || m.SidecarSize == 0 || m.SidecarMTime != day.Add(time.Hour).Unix() {
+	if m.Title != "Coffee" || m.Sidecar != side || m.SidecarSize == 0 || m.SidecarMTime != day.Add(time.Hour).UnixNano() {
 		t.Fatalf("with its sidecar: %+v", m)
 	}
 	if ix := r.run(); ix.Stats.Meta.Load() != 0 {
@@ -161,6 +161,16 @@ func TestIndexReadsFileMeta(t *testing.T) {
 	write(t, side, []byte(packet("Kaffee", "cup")), day.Add(2*time.Hour))
 	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Kaffee" {
 		t.Fatalf("sidecar changed: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// changed again within the second, the same size: read again
+	write(t, side, []byte(packet("Koffie", "cup")), day.Add(2*time.Hour+300*time.Millisecond))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Koffie" {
+		t.Fatalf("sidecar changed within a second: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// one that can't be read (being written, or damaged) keeps what was read
+	write(t, side, []byte(packet("Koffie", "cup")[:40]), day.Add(3*time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 || r.meta(b).Title != "Koffie" {
+		t.Fatalf("a bad sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
 	}
 	// a NAME.EXT.xmp takes over from NAME.xmp
 	write(t, b+".xmp", []byte(packet("Espresso")), day.Add(2*time.Hour))
@@ -279,15 +289,15 @@ func TestMetaStale(t *testing.T) {
 	}
 	side := filepath.Join(dir, "x.xmp")
 	write(t, side, []byte("12345"), at)
-	k := store.Known{MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix()}
+	k := store.Known{MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano()}
 	if metaStale(p, &k) {
 		t.Fatal("same sidecar")
 	}
 	for name, k := range map[string]store.Known{
-		"never read":    {Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix()},
-		"another size":  {MetaRead: true, Sidecar: side, SidecarSize: 6, SidecarMTime: at.Unix()},
-		"another date":  {MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.Unix() - 1},
-		"another file":  {MetaRead: true, Sidecar: p + ".xmp", SidecarSize: 5, SidecarMTime: at.Unix()},
+		"never read":    {Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano()},
+		"another size":  {MetaRead: true, Sidecar: side, SidecarSize: 6, SidecarMTime: at.UnixNano()},
+		"another date":  {MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano() - 1},
+		"another file":  {MetaRead: true, Sidecar: p + ".xmp", SidecarSize: 5, SidecarMTime: at.UnixNano()},
 		"none recorded": {MetaRead: true},
 	} {
 		if !metaStale(p, &k) {

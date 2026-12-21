@@ -204,3 +204,28 @@ func TestRead(t *testing.T) {
 		t.Fatal("a missing file")
 	}
 }
+
+// Areas that are not finite numbers are no areas: the name stays.
+func TestRegionsNotFinite(t *testing.T) {
+	for _, area := range []string{`stArea:x="NaN" stArea:y="0.5" stArea:w="0.1" stArea:h="0.1"`, `stArea:x="0.5" stArea:y="0.5" stArea:w="Inf" stArea:h="0.1"`,
+		`stArea:x="-Inf" stArea:y="0.5" stArea:w="0.1" stArea:h="0.1"`, `stArea:x="0.5" stArea:y="1e400" stArea:w="0.1" stArea:h="0.1"`} {
+		p := strings.Replace(lightroom, `stArea:x="0.5" stArea:y="0.4" stArea:w="0.2" stArea:h="0.3"`, area, 1)
+		m, err := ParsePacket([]byte(p))
+		if err != nil || len(m.People) != 1 || m.People[0] != (Region{Name: "Ada Lovelace"}) {
+			t.Errorf("%s: %+v %v", area, m.People, err)
+		}
+	}
+}
+
+// A sidecar that is there but can't be read as XMP (being written, or
+// damaged) is an error, not a file that says nothing: what was read before
+// is kept.
+func TestReadBadSidecar(t *testing.T) {
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	os.WriteFile(photo, jpegWith(darktable, nil), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.xmp"), []byte(lightroom[:len(lightroom)/2]), 0o644)
+	if _, side, err := Read(photo); err == nil || side != filepath.Join(dir, "a.xmp") || !strings.Contains(err.Error(), "a.xmp") {
+		t.Fatalf("%q %v", side, err)
+	}
+}

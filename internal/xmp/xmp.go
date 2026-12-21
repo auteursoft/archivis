@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -292,7 +293,8 @@ func regions(root *node) []Region {
 				return v
 			}
 			x, y, w, h := num("x"), num("y"), num("w"), num("h")
-			if unit := f[xml.Name{Space: nsArea, Local: "unit"}]; (unit != "" && unit != "normalized") || w <= 0 || h <= 0 {
+			finite := !math.IsNaN(x+y+w+h) && !math.IsInf(x+y+w+h, 0) && !math.IsInf(x, 0) && !math.IsInf(y, 0)
+			if unit := f[xml.Name{Space: nsArea, Local: "unit"}]; (unit != "" && unit != "normalized") || !finite || w <= 0 || h <= 0 {
 				out = append(out, Region{Name: name}) // a name without a usable area
 				return
 			}
@@ -403,14 +405,23 @@ func Read(path string) (Meta, string, error) {
 			}
 		}
 	}
+	// a sidecar that is there but can't be read as XMP (being written, or
+	// damaged) is an error, so that what was read before is kept
 	side, _ := Sidecar(path)
 	if side != "" {
 		b, err := os.ReadFile(side)
-		if err == nil {
-			if sm, err := ParsePacket(b); err == nil && !sm.Empty() {
-				m.over(sm, false)
-				m.Sources = append(m.Sources, filepath.Base(side))
-			}
+		if err != nil {
+			return m, side, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(side), err)
+		}
+		sm, err := ParsePacket(b)
+		if err != nil {
+			return m, side, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(side), err)
+		}
+		// one holding Archivis's own names alone is not where anything
+		// the file says came from
+		if !sm.Empty() {
+			m.over(sm, false)
+			m.Sources = append(m.Sources, filepath.Base(side))
 		}
 	}
 	return m, side, nil

@@ -132,13 +132,13 @@ func (f Filter) where() (string, []any) {
 	if f.Starred {
 		add("id IN (SELECT photo_id FROM stars WHERE user_id = ?)", f.StarredBy)
 	}
+	// in any case, as Unicode has it (NameKey): SQLite's NOCASE and LIKE
+	// fold ASCII only
 	if k := strings.TrimSpace(f.Keyword); k != "" {
-		add("id IN (SELECT photo_id FROM photo_keywords WHERE keyword = ?)", k)
+		add("id IN (SELECT photo_id FROM photo_keywords WHERE key = ?)", NameKey(k))
 	}
 	for _, w := range strings.Fields(f.Words) {
-		like := "%" + likeEscape(w) + "%"
-		add(`id IN (SELECT photo_id FROM photo_meta WHERE title LIKE ? ESCAPE '\' OR headline LIKE ? ESCAPE '\'
-			OR caption LIKE ? ESCAPE '\' OR keywords LIKE ? ESCAPE '\' OR place LIKE ? ESCAPE '\')`, like, like, like, like, like)
+		add(`id IN (SELECT photo_id FROM photo_meta WHERE search LIKE ? ESCAPE '\')`, "%"+likeEscape(NameKey(w))+"%")
 	}
 	switch f.Source {
 	case "photos":

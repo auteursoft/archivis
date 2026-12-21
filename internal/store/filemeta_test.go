@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -130,14 +131,14 @@ func TestFileMetaEmpty(t *testing.T) {
 // Keyword is one whole keyword in any case; each of Words is found in the
 // title, headline, caption, keywords or place, literally (% and _ too).
 func TestKeywordAndWordsFilters(t *testing.T) {
-	st, rs := metaStore(t, 6)
+	st, rs := metaStore(t, 7)
 	metas := []*FileMeta{
 		{Title: "March in Paris", Keywords: []string{"Paris", "protest"}},
 		{Caption: "A Parisian café", Keywords: []string{"Parisian"}},
 		{Headline: "Protest", Place: "Lyon, France", Keywords: []string{"paris"}},
 		{Caption: "100% cotton", Keywords: []string{"fabric"}},
 		{Caption: "1000 threads, a_b"},
-		nil, // never read
+		{Title: "Ein STRASSENFEST", Keywords: []string{"Été", "straße"}},
 	}
 	for i, m := range metas {
 		if m != nil {
@@ -184,7 +185,12 @@ func TestKeywordAndWordsFilters(t *testing.T) {
 		{Filter{Words: "a%b"}, nil},
 		{Filter{Words: `\`}, nil},
 		{Filter{Keyword: "paris", Words: "lyon"}, []int{2}},
-		{Filter{Words: "  "}, []int{0, 1, 2, 3, 4, 5}},
+		{Filter{Words: "  "}, []int{0, 1, 2, 3, 4, 5, 6}},
+		// in any case, as Unicode has it (not ASCII alone)
+		{Filter{Keyword: "ÉTÉ"}, []int{5}},
+		{Filter{Keyword: "STRASSE"}, []int{5}},
+		{Filter{Words: "CAFÉ"}, []int{1}},
+		{Filter{Words: "straßenfest été"}, []int{5}},
 	} {
 		if got := match(c.f); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%+v: got %v, want %v", c.f, got, c.want)
@@ -222,5 +228,33 @@ func TestKeywordCountsAndMetaUnread(t *testing.T) {
 	st.DB.Exec(`DELETE FROM photo_meta`)
 	if left, _ := st.MetaUnread(rs[1].Photo.ID, 2); len(left) != 2 || left[0].ID != rs[2].Photo.ID || left[1].ID != rs[3].Photo.ID {
 		t.Fatalf("after %d, 2: %+v", rs[1].Photo.ID, left)
+	}
+}
+
+// Keywords differing only in case, as Unicode has it, are one keyword.
+func TestKeywordCountsUnicode(t *testing.T) {
+	st, rs := metaStore(t, 3)
+	for i, kws := range [][]string{{"Été"}, {"été"}, {"ÉTÉ", "été"}} {
+		if err := st.SetFileMeta(rs[i].Photo.ID, &FileMeta{Keywords: kws}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ks, err := st.KeywordCounts(10)
+	if err != nil || len(ks) != 1 || ks[0].Photos != 3 {
+		t.Fatalf("%+v %v", ks, err)
+	}
+}
+
+// A region that is not finite, however it came, does not stop the photo
+// being recorded.
+func TestFileMetaNotFinite(t *testing.T) {
+	st, rs := metaStore(t, 1)
+	rs[0].Meta = &FileMeta{Title: "t", People: []FileRegion{{Name: "Ada", X: math.NaN(), Y: 0.1, W: math.Inf(1), H: 0.2}}}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.FileMetaOf(rs[0].Photo.ID)
+	if err != nil || m == nil || m.People[0] != (FileRegion{Name: "Ada"}) {
+		t.Fatalf("%+v %v", m, err)
 	}
 }
