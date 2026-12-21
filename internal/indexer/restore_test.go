@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -328,9 +329,17 @@ func TestRestorePutBackNeedsTheDeletedCopyGone(t *testing.T) {
 	}
 	t.Run("can't be read there", func(t *testing.T) {
 		f, id, gone := setup(t)
-		dir := filepath.Dir(gone)
-		os.RemoveAll(dir)
-		os.WriteFile(dir, []byte("a file where its folder was"), 0o644) // a lookup there fails, but not as "not there"
+		os.Remove(gone)
+		// a lookup there fails, but not as "not there": no access, or an
+		// I/O error
+		old := lstatDeleted
+		t.Cleanup(func() { lstatDeleted = old })
+		lstatDeleted = func(p string) (os.FileInfo, error) {
+			if p == gone {
+				return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.EIO}
+			}
+			return old(p)
+		}
 		a := f.apply(FlagApplyOptions{})
 		if len(a.Restores.Restored) != 0 {
 			t.Fatalf("taken for moved back: %+v", a.Restores)

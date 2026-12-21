@@ -141,6 +141,10 @@ func notThere(dir string) string {
 	return ""
 }
 
+// lstatDeleted is os.Lstat (a variable so tests can make a lookup fail as
+// one without access, or an I/O error, does, on any system).
+var lstatDeleted = os.Lstat
+
 // deletedCopyGone says why a deleted photo's copy in the delete location is
 // not known to be gone ("" if it is): with wait, because that can't be
 // told now (the location not ready, or a lookup failing otherwise than
@@ -153,7 +157,7 @@ func deletedCopyGone(st *store.Store, deleted string) (why string, wait bool) {
 	if err := FlagDirProblem(st, loc); err != nil {
 		return fmt.Sprintf("whether its deleted copy at %s is gone can't be told: %v", deleted, err), true
 	}
-	switch _, err := os.Lstat(deleted); {
+	switch _, err := lstatDeleted(deleted); {
 	case err == nil:
 		return fmt.Sprintf("its deleted copy is still at %s: remove that one (or the one put back) yourself", deleted), false
 	case os.IsNotExist(err):
