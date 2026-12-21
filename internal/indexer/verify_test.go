@@ -42,19 +42,22 @@ func TestVerify(t *testing.T) {
 	if at, _, _ := f.st.FixityOf(f.ids["edited.jpg"]); at != 0 {
 		t.Fatal("an edited file was recorded as checked")
 	}
-	// the next run, a while later: those never checked come first (and
-	// still can't be), then the oldest checks; a limit counts photos
-	// looked at
+	// the next run, a while later: those checked or tried longest ago come
+	// first (here the three checked, then two of the four tried and still
+	// unchecked); a limit counts photos looked at
 	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 50`)
 	res, err = Verify(context.Background(), f.st, VerifyOptions{Limit: 5})
-	if err != nil || res.Missing+res.Changed != 4 || res.Checked != 1 {
+	if err != nil || res.Checked != 3 || res.Missing+res.Changed != 2 {
 		t.Fatalf("second run: %+v %v", res, err)
 	}
 	// a deadline already past checks nothing
 	if res, _ := Verify(context.Background(), f.st, VerifyOptions{Deadline: time.Now().Add(-time.Second)}); res.Checked != 0 {
 		t.Fatalf("past the deadline: %+v", res)
 	}
-	// below a folder only
+	// below a folder only (a while later again: what was tried this second
+	// waits for the next run)
+	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 10`)
 	if res, _ := Verify(context.Background(), f.st, VerifyOptions{Dir: filepath.Join(f.root, "away")}); res.Checked != 0 || res.Missing != 2 {
 		t.Fatalf("below away: %+v", res)
 	}
@@ -103,5 +106,52 @@ func TestVerifyFollowsLinksToFiles(t *testing.T) {
 	}
 	if at, ok, _ := f.st.FixityOf(r.Photo.ID); at == 0 || !ok {
 		t.Fatal("the linked photo was not recorded as checked")
+	}
+}
+
+// Photos that can't be checked (not there, edited since, unreadable) are
+// tried, and go to the end of the queue like those checked: a drive left
+// unplugged doesn't hold every run to the same photos while the rest are
+// never checked.
+func TestVerifyQueueMovesPastWhatCantBeChecked(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"0a.jpg": "aaaa", "0b.jpg": "bbbb", "0c.jpg": "cccc", "x.jpg": "xxxx", "y.jpg": "yyyy"})
+	// the first three in the queue (the lowest ids) are not there
+	gone := []string{}
+	for _, rel := range []string{"0a.jpg", "0b.jpg", "0c.jpg"} {
+		if f.ids[rel] > f.ids["x.jpg"] || f.ids[rel] > f.ids["y.jpg"] {
+			t.Skip("ids not in the order assumed")
+		}
+		os.Remove(f.src(rel))
+		gone = append(gone, rel)
+	}
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 3}); err != nil || res.Missing != 3 || res.Checked != 0 {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 3})
+	if err != nil || res.Checked != 2 || res.OK != 2 {
+		t.Fatalf("second run checked %+v %v: the missing photos held the queue", res, err)
+	}
+	for _, rel := range gone {
+		if at, _, _ := f.st.FixityOf(f.ids[rel]); at != 0 {
+			t.Errorf("%s, not there, recorded as checked", rel)
+		}
+	}
+}
+
+// A file that changes while it is read is edited, not corrupted.
+func TestVerifyFileChangedWhileRead(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa"})
+	old := fingerprintOf
+	t.Cleanup(func() { fingerprintOf = old })
+	fingerprintOf = func(path string, size int64, want string) (string, error) {
+		os.WriteFile(path, []byte("an edit, saved now"), 0o644)
+		return old(path, size, want)
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{})
+	if err != nil || len(res.Corrupt) != 0 || res.Changed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, _, _ := f.st.FixityOf(f.ids["a.jpg"]); at != 0 {
+		t.Fatal("recorded as checked")
 	}
 }

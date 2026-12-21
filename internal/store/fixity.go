@@ -12,7 +12,8 @@ import (
 // back, and it should be known before the backup ages out.
 
 // ToVerify is a photo to check, with its place in the queue (Key: when it
-// was last checked with its content, 0 for never; then ID).
+// was last checked with its content, or tried and could not be, whichever
+// is later; 0 for never; then ID).
 type ToVerify struct {
 	ID          int64
 	Path        string
@@ -25,9 +26,11 @@ type ToVerify struct {
 // were last checked before the time before (a run's start: those it has
 // checked are not listed again), after the place after (the last one of
 // the previous batch; the zero value for the start): those never checked
-// with their current content first, then those checked longest ago.
+// with their current content (nor tried) first, then those checked or
+// tried longest ago. A photo that can't be checked (on a drive not
+// mounted, say) is tried and goes to the end, so it doesn't hold every run.
 func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int) ([]ToVerify, error) {
-	const key = `CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at ELSE 0 END`
+	const key = `MAX(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at ELSE 0 END, COALESCE(t.tried_at, 0))`
 	where, args := []string{"(" + key + ", p.id) > (?, ?)", key + " < ?"}, []any{after.Key, after.ID, before}
 	if dir != "" {
 		var parts []string
@@ -38,7 +41,8 @@ func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int)
 		where = append(where, "("+strings.Join(parts, " OR ")+")")
 	}
 	rows, err := s.DB.Query(`SELECT p.id, p.path, p.size, p.mtime, p.fingerprint, `+key+` FROM photos p
-		LEFT JOIN fixity x ON x.photo_id = p.id WHERE `+strings.Join(where, " AND ")+`
+		LEFT JOIN fixity x ON x.photo_id = p.id LEFT JOIN fixity_tries t ON t.photo_id = p.id
+		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY `+key+`, p.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -61,6 +65,14 @@ func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int)
 func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
 	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, ?, ?, ?, ? FROM photos WHERE id = ?`,
 		fingerprint, time.Now().Unix(), got == "", got, id)
+	return err
+}
+
+// TriedFixity records that verify tried the photo id and could not check it
+// (not there, edited since, unreadable): it stays unchecked, and goes to the
+// end of the queue.
+func (s *Store) TriedFixity(id int64) error {
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity_tries (photo_id, tried_at) SELECT id, ? FROM photos WHERE id = ?`, time.Now().Unix(), id)
 	return err
 }
 

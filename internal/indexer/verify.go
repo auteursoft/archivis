@@ -52,9 +52,10 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 		}
 	}
 	absent := map[string]bool{} // folders found not there, this run
-	// a cursor through the queue: photos checked go to its end, those
-	// that can't be checked (missing, a drive not mounted) keep their
-	// place for the next run, and this one moves past them
+	// a cursor through the queue: photos checked go to its end, and so do
+	// those that can't be checked (missing, a drive not mounted, edited
+	// since, unreadable), tried and still unchecked: else a drive left
+	// unplugged would hold every run to the same photos
 	var after store.ToVerify
 	start := time.Now().Unix()
 	for done := 0; done < limit; {
@@ -71,30 +72,43 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				return res, ctx.Err()
 			}
 			done++
+			// still the file catalogued: its size and date, before and
+			// after reading it (one edited meanwhile is not corrupted)
+			same := func() (string, bool) {
+				fi, err := os.Stat(v.Path) // not Lstat: the index follows a link to a file
+				switch {
+				case err != nil && os.IsNotExist(err):
+					res.Missing++
+				case err != nil:
+					res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
+				case !fi.Mode().IsRegular() || fi.Size() != v.Size || fi.ModTime().Unix() != v.MTime:
+					res.Changed++
+				default:
+					return "", true
+				}
+				return "", false
+			}
+			ok := false
+			var got string
 			if absentDir(v.Path, absent) {
 				res.Missing++
-				continue
+			} else if _, ok = same(); ok {
+				var err error
+				got, err = fingerprintOf(v.Path, v.Size, v.Fingerprint)
+				if err != nil {
+					res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
+					ok = false
+				} else {
+					_, ok = same()
+				}
 			}
-			// Stat, not Lstat: the index follows a link to a file, and
-			// catalogues the file it leads to
-			fi, err := os.Stat(v.Path)
-			switch {
-			case err != nil && os.IsNotExist(err):
-				res.Missing++
-				continue
-			case err != nil:
-				res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
-				continue
-			case !fi.Mode().IsRegular() || fi.Size() != v.Size || fi.ModTime().Unix() != v.MTime:
-				res.Changed++
+			if !ok {
+				if err := st.TriedFixity(v.ID); err != nil {
+					return res, err
+				}
 				continue
 			}
 			res.Checked++
-			got, err := fingerprintLike(v.Path, v.Size, v.Fingerprint)
-			if err != nil {
-				res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
-				continue
-			}
 			if got == v.Fingerprint {
 				res.OK++
 				got = ""
@@ -109,6 +123,10 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 	}
 	return res, nil
 }
+
+// fingerprintOf is fingerprintLike (a variable so tests can change the file
+// while it is read).
+var fingerprintOf = fingerprintLike
 
 // fingerprintLike is the file's fingerprint of the kind want is (whole
 // content, or the earlier size-and-edges kind).
