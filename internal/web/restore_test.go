@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
@@ -40,6 +41,19 @@ func TestRestoreFromMovedList(t *testing.T) {
 	if rec := admin.do("POST", "/admin/flags/restore", url.Values{"id": {id}}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("asked twice: %d", rec.Code)
 	}
+	// not while an index run, which may be moving it back now, holds the
+	// lock: taking it back then could not stop the move
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := admin.do("POST", "/admin/flags/unrestore", url.Values{"id": {id}}); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "index run") {
+		t.Fatalf("taken back during a run: %d %s", rec.Code, rec.Body)
+	}
+	if p, _ := cat.Store.PendingRestores(); len(p) != 1 {
+		t.Fatal("taken back during a run")
+	}
+	unlock()
 	admin.do("POST", "/admin/flags/unrestore", url.Values{"id": {id}})
 	if p, _ := cat.Store.PendingRestores(); len(p) != 0 {
 		t.Fatal("not taken back")

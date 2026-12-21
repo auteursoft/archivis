@@ -101,7 +101,13 @@ func runFlags(g *globals, args []string) error {
 				return fmt.Errorf("%q is not a number from archivis flags deleted", a)
 			}
 			if *cancelRestore {
+				// not under an index run, which may be moving it back now
+				unlock, lerr := indexer.LockIndex(g.data)
+				if lerr != nil {
+					return fmt.Errorf("%d: an index run, which may be moving it back now, is under way: take it back once it has finished: %w", id, lerr)
+				}
 				err = st.CancelRestore(id)
+				unlock()
 			} else {
 				err = st.RequestRestore(id, "archivis flags restore")
 			}

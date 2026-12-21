@@ -140,3 +140,42 @@ func TestRestoreWhenItCannot(t *testing.T) {
 		t.Fatalf("a failed restore counts as a failed flag move: %+v", a)
 	}
 }
+
+// A restore goes only through real folders: a folder below the collection
+// replaced by a link (which could lead anywhere) is refused, and nothing is
+// put where it leads.
+func TestRestoreRefusesALinkedFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "b.jpg": "bb"})
+	_, gone := f.deleteAndAsk("2024/a.jpg")
+	outside := t.TempDir()
+	folder := filepath.Dir(f.src("2024/a.jpg"))
+	os.RemoveAll(folder)
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "is a link or a file, not a folder") {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 || !exists(gone) {
+		t.Fatalf("restored through the link: %v; still in the delete location: %v", left, exists(gone))
+	}
+}
+
+// A file in the delete location that is not the one deleted, though it has
+// its size and date, is not restored (the names kept would go to another
+// picture).
+func TestRestoreRefusesOtherContent(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("a.jpg")
+	fi, _ := os.Stat(gone)
+	os.WriteFile(gone, []byte("zzzz"), 0o644)
+	os.Chtimes(gone, fi.ModTime(), fi.ModTime())
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "is not the one deleted") || exists(f.src("a.jpg")) {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+		t.Fatalf("state %s", d.State())
+	}
+}

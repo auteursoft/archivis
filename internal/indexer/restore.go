@@ -53,6 +53,12 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("its collection %s %s", root, why)})
 			continue
 		}
+		// only through real folders: one below the collection replaced by
+		// a link could lead anywhere
+		if err := folderUnder(root, filepath.Dir(d.Path), false); err != nil {
+			res.Failed = append(res.Failed, SkippedMove{d.Path, err.Error()})
+			continue
+		}
 		want := &expect{Size: d.Size, MTime: d.MTime, Fingerprint: d.Fingerprint}
 		if fi, err := os.Lstat(d.Path); err == nil {
 			// back already (by hand), or something else is there
@@ -75,6 +81,12 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 				continue
 			}
 			res.Failed = append(res.Failed, SkippedMove{d.Path, why})
+			continue
+		}
+		// the deleted file, by its content, not only its size and date:
+		// what was kept of it goes with it
+		if !matchesFingerprint(d.DeletedPath, d.Size, d.Fingerprint) {
+			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("the file at %s is not the one deleted (changed since?)", d.DeletedPath)})
 			continue
 		}
 		if dryRun {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
@@ -39,6 +41,14 @@ func TestFlagsRestoreCommand(t *testing.T) {
 	if out, _ := captureStdout(t, func() error { return runFlags(g, []string{"deleted"}) }); !strings.Contains(out, "restore asked") {
 		t.Fatalf("%s", out)
 	}
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runFlags(g, []string{"restore", "--cancel", fmt.Sprint(id)}); !errors.Is(err, indexer.ErrIndexRunning) {
+		t.Fatalf("taken back during a run: %v", err)
+	}
+	unlock()
 	captureStdout(t, func() error { return runFlags(g, []string{"restore", "--cancel", fmt.Sprint(id)}) })
 	withStore(t, g, func(st *store.Store) {
 		if p, _ := st.PendingRestores(); len(p) != 0 {

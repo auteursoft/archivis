@@ -134,3 +134,30 @@ func TestDeletedPhotoCopiedBackByHand(t *testing.T) {
 		t.Fatal("another file at the old path took the deleted photo's rating")
 	}
 }
+
+// Only a whole-content fingerprint shows a file anywhere is the deleted
+// one: an old size-and-edges fingerprint can be shared by other pictures.
+func TestDeletedReturningNotByLegacyFingerprint(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "l.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const legacy = "0123456789abcdef01234567" // 24: size and edges only
+	r := &Result{Photo: Photo{Path: "/pics/old.jpg", Size: 10, MTime: 100, Fingerprint: legacy, Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	st.SetFlag(0, r.Photo.ID, FlagDelete)
+	if _, err := st.MovedToDelete(r.Photo.ID, "/pics/old.jpg", "/trash/old.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	other := &Result{Photo: Photo{Path: "/elsewhere/other.jpg", Size: 10, MTime: 555, Fingerprint: legacy, Version: SchemaVersion}}
+	if err := st.Save([]*Result{other}); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, _ := st.DeletedPhotos(10, 0)
+	if len(ds) != 1 || ds[0].RestoredAt != 0 {
+		t.Fatalf("another picture with the old fingerprint took the deleted one's place: %+v", ds)
+	}
+}

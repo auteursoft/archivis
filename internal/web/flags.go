@@ -271,7 +271,15 @@ func (s *Server) restoreFlag(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
 	var err error
 	if action == "unrestore" {
+		// not under an index run, which may be moving the file back now:
+		// taking the restore back then could not stop the move
+		unlock, lerr := indexer.LockIndex(s.cat.Layout.Dir)
+		if lerr != nil {
+			http.Error(w, "an index run, which may be moving this photo back now, is under way: take the restore back once it has finished ("+lerr.Error()+")", http.StatusConflict)
+			return
+		}
 		err = s.cat.Store.CancelRestore(id)
+		unlock()
 	} else {
 		err = s.cat.Store.RequestRestore(id, rater(r))
 	}

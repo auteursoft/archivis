@@ -156,11 +156,12 @@ func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 
 // deletedReturning is the deleted photo p is, coming back (nil if none):
 // at its old path with its size and date (moved back as a restore does),
-// or anywhere with its content (copied back by hand). The latest deleted
-// first.
+// or anywhere with its content (copied back by hand), which only a
+// whole-content fingerprint shows (an old size-and-edges one, 24 digits,
+// can be shared by other pictures). The latest deleted first.
 func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
-		WHERE restored_at = 0 AND ((path = ? AND size = ? AND mtime = ?) OR (fingerprint = ? AND ? != ''))
+		WHERE restored_at = 0 AND ((path = ? AND size = ? AND mtime = ?) OR (fingerprint = ? AND length(?) = 32))
 		ORDER BY deleted_at DESC, id DESC LIMIT 1`, p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
