@@ -362,6 +362,10 @@ func Sidecars(path string) []string {
 	return []string{path + ".xmp", path + ".XMP", stem + ".xmp", stem + ".XMP"}
 }
 
+// MaxSidecar is the largest sidecar read (a real one is a few kilobytes):
+// a larger one is an error, not taken for no sidecar.
+const MaxSidecar = 16 << 20
+
 // SidecarFile is a sidecar beside a photo.
 type SidecarFile struct {
 	Path string
@@ -370,7 +374,7 @@ type SidecarFile struct {
 
 func sidecarFile(names ...string) *SidecarFile {
 	for _, s := range names {
-		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() && fi.Size() < 16<<20 {
+		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() {
 			return &SidecarFile{s, fi}
 		}
 	}
@@ -418,6 +422,21 @@ func Sidecar(path string) (string, os.FileInfo) {
 	return fs[len(fs)-1].Path, fs[len(fs)-1].Info
 }
 
+// readSidecar reads a sidecar, refusing one larger than MaxSidecar (even if
+// it grew since it was found).
+func readSidecar(side string) ([]byte, error) {
+	f, err := os.Open(side)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxSidecar+1))
+	if err == nil && len(b) > MaxSidecar {
+		err = fmt.Errorf("it is too large (more than %d MB) to be a sidecar Archivis reads", MaxSidecar>>20)
+	}
+	return b, err
+}
+
 // Read reads a photo's metadata: its embedded XMP, its IPTC-IIM (JPEG) to
 // fill what XMP lacks, then its sidecars over both (SidecarFiles), as the Metadata Working
 // Group's guidelines order them for sidecars written by raw editors. It
@@ -463,11 +482,11 @@ func ReadFiles(path string) (Meta, []SidecarFile, error) {
 		}
 	}
 	// its sidecars: the shared one, then its own over it. One that is there
-	// but can't be read as XMP (being written, or damaged) is an error, so
-	// that what was read before is kept
+	// but can't be read as XMP (being written, or damaged, or too large) is
+	// an error, so that what was read before is kept
 	fs := SidecarFiles(path)
 	for _, sf := range fs {
-		b, err := os.ReadFile(sf.Path)
+		b, err := readSidecar(sf.Path)
 		if err != nil {
 			return m, fs, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(sf.Path), err)
 		}

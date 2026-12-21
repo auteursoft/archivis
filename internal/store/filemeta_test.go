@@ -42,6 +42,7 @@ func TestFileMetaRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := st.FileMetaOf(rs[0].Photo.ID)
+	want.Keywords = []string{"space", "NASA"} // a blank one is no keyword
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("read back\n got %+v\nwant %+v (%v)", got, want, err)
 	}
@@ -219,7 +220,7 @@ func TestKeywordCountsAndMetaUnread(t *testing.T) {
 		t.Fatalf("limit: %+v", ks)
 	}
 	left, err := st.MetaUnread(0, 10)
-	if err != nil || len(left) != 1 || left[0] != (MetaToRead{rs[4].Photo.ID, "/m/4.jpg"}) {
+	if err != nil || len(left) != 1 || left[0] != (MetaToRead{rs[4].Photo.ID, "/m/4.jpg", rs[4].Photo.Size, rs[4].Photo.MTime}) {
 		t.Fatalf("unread: %+v %v", left, err)
 	}
 	if left, _ := st.MetaUnread(rs[4].Photo.ID, 10); len(left) != 0 {
@@ -255,6 +256,20 @@ func TestFileMetaNotFinite(t *testing.T) {
 	}
 	m, err := st.FileMetaOf(rs[0].Photo.ID)
 	if err != nil || m == nil || m.People[0] != (FileRegion{Name: "Ada"}) {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
+
+// Keywords that differ only in case, as Unicode has it (or in how an accent
+// is written), are one: shown once, as first spelt.
+func TestFileMetaKeywordsOnceInAnyCase(t *testing.T) {
+	st, rs := metaStore(t, 1)
+	kws := []string{"Straße", "STRASSE", "Été", "e\u0301te\u0301", "beach"}
+	if err := st.SetFileMeta(rs[0].Photo.ID, &FileMeta{Keywords: kws}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.FileMetaOf(rs[0].Photo.ID)
+	if err != nil || m == nil || !reflect.DeepEqual(m.Keywords, []string{"Straße", "Été", "beach"}) {
 		t.Fatalf("%+v %v", m, err)
 	}
 }

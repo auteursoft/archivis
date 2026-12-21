@@ -229,3 +229,21 @@ func TestReadBadSidecar(t *testing.T) {
 		t.Fatalf("%q %v", side, err)
 	}
 }
+
+// A sidecar too large to read is an error, not taken for no sidecar: what
+// was read before is kept, and the photo stays to be read again.
+func TestReadOversizedSidecar(t *testing.T) {
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	os.WriteFile(photo, jpegWith(darktable, nil), 0o644)
+	big := filepath.Join(dir, "a.xmp")
+	f, _ := os.Create(big)
+	f.Truncate(MaxSidecar + 1)
+	f.Close()
+	if s, _ := Sidecar(photo); s != big {
+		t.Fatalf("not found: %q", s)
+	}
+	if _, side, err := Read(photo); err == nil || side != big || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("%q %v", side, err)
+	}
+}

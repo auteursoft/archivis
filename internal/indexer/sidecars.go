@@ -244,7 +244,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			note(&res.Failed, "%s is not a regular file (a link?): left alone", side)
 			return nil
 		}
-		if fi.Size() > 16<<20 {
+		if fi.Size() > xmp.MaxSidecar {
 			note(&res.Failed, "%s is over 16 MB: left alone", side)
 			return nil
 		}
