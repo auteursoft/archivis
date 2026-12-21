@@ -597,6 +597,19 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // out again afterwards (the photos' paths changed). Callers hold the index
 // lock.
 func (s *Store) RelocatePrefix(old, new string) (int64, error) {
+	return s.relocate(old, new, false)
+}
+
+// RelocateUnconfirmed is RelocatePrefix for a collection whose new folder
+// is not known to hold the same files: each photo relocated is left to be
+// confirmed by its content when it is next indexed (its date set to 0, so
+// it doesn't pass for unchanged), keeping its record only if it is the
+// same file.
+func (s *Store) RelocateUnconfirmed(old, new string) (int64, error) {
+	return s.relocate(old, new, true)
+}
+
+func (s *Store) relocate(old, new string, unconfirmed bool) (int64, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -605,6 +618,13 @@ func (s *Store) RelocatePrefix(old, new string) (int64, error) {
 	n, err := relocateIn(tx, old, new)
 	if err != nil {
 		return 0, err
+	}
+	if unconfirmed {
+		for _, r := range underRanges(TrimDir(new)) {
+			if _, err := tx.Exec(`UPDATE photos SET mtime = 0 WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
+				return 0, err
+			}
+		}
 	}
 	return n, tx.Commit()
 }
@@ -655,21 +675,22 @@ func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
 
 // PathSize is a catalogued file's path and size.
 type PathSize struct {
-	Path string
-	Size int64
+	Path        string
+	Size        int64
+	Fingerprint string
 }
 
 // SampleUnder picks up to n photos catalogued below dir, at random.
 func (s *Store) SampleUnder(dir string, n int) ([]PathSize, error) {
 	var out []PathSize
 	for _, r := range underRanges(dir) {
-		rows, err := s.DB.Query(`SELECT path, size FROM photos WHERE path >= ? AND path < ? ORDER BY random() LIMIT ?`, r[0], r[1], n)
+		rows, err := s.DB.Query(`SELECT path, size, fingerprint FROM photos WHERE path >= ? AND path < ? ORDER BY random() LIMIT ?`, r[0], r[1], n)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var p PathSize
-			if err := rows.Scan(&p.Path, &p.Size); err != nil {
+			if err := rows.Scan(&p.Path, &p.Size, &p.Fingerprint); err != nil {
 				rows.Close()
 				return nil, err
 			}

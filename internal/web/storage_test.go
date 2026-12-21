@@ -30,7 +30,11 @@ func storageFolders(t *testing.T, cat *catalog.Catalog) (root, base string) {
 	for i, n := range []string{"a.jpg", "b.jpg"} {
 		p := filepath.Join(root, n)
 		os.WriteFile(p, []byte(strings.Repeat("x", 10+i)), 0o644)
-		rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: int64(10 + i), MTime: 1, Fingerprint: n, Version: store.SchemaVersion}})
+		fp, err := indexer.Fingerprint(p, int64(10+i)) // as the index catalogues it
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: int64(10 + i), MTime: 1, Fingerprint: fp, Version: store.SchemaVersion}})
 	}
 	if err := cat.Store.Save(rs); err != nil {
 		t.Fatal(err)

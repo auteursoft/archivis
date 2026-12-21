@@ -78,8 +78,9 @@ func New(cfg Config, st *store.Store, eng *Engines, layout Layout) *Indexer {
 }
 
 type job struct {
-	path string
-	info os.FileInfo
+	path  string
+	info  os.FileInfo
+	known *store.Known // as catalogued at path, if it is
 }
 
 type outcome struct {
@@ -95,6 +96,7 @@ type moveOp struct {
 	id    int64
 	path  string
 	mtime int64
+	same  bool // not moved: the file at its path, confirmed by its content
 }
 
 var skipDirNames = map[string]bool{
@@ -226,8 +228,12 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					}
 				}
 				ix.Stats.Queued.Add(1)
+				var known *store.Known
+				if !ix.cfg.Force {
+					known, _ = ix.store.Lookup(p)
+				}
 				select {
-				case jobs <- job{p, info}:
+				case jobs <- job{p, info, known}:
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -312,7 +318,11 @@ loop:
 					ix.logf("\nerror recording failure of %s: %v\n", o.path, err)
 				}
 			case o.move != nil:
-				ix.Stats.Moved.Add(1)
+				if o.move.same {
+					ix.Stats.Unchanged.Add(1)
+				} else {
+					ix.Stats.Moved.Add(1)
+				}
 				if err := ix.store.MovePath(o.move.id, o.move.path, o.move.mtime); err != nil {
 					ix.Stats.Gaps.Add(1)
 					ix.logf("\nerror recording move of %s: %v\n", o.path, err)
@@ -351,6 +361,13 @@ func (ix *Indexer) process(j job) (o outcome) {
 		return
 	}
 	if !ix.cfg.Force {
+		// the file catalogued at this path, its date changed (or left to
+		// be confirmed, as relocating leaves it) but its content the same:
+		// its date is noted, and its analysis kept
+		if k := j.known; k != nil && k.Size == j.info.Size() && k.Version >= store.SchemaVersion && sameAsKnown(j, k, fp) {
+			o.move = &moveOp{k.ID, j.path, j.info.ModTime().Unix(), true}
+			return
+		}
 		if ix.reuse(j, fp, false, &o) {
 			return
 		}
@@ -373,6 +390,16 @@ func (ix *Indexer) process(j job) (o outcome) {
 	ix.Stats.Indexed.Add(1)
 	o.res, o.faces = a.Result, len(a.Faces)
 	return
+}
+
+// sameAsKnown reports whether the file's content is the one catalogued at
+// its path, by the kind of fingerprint it was catalogued with.
+func sameAsKnown(j job, k *store.Known, fp string) bool {
+	if len(k.Fingerprint) == 24 {
+		lfp, err := LegacyFingerprint(j.path, j.info.Size())
+		return err == nil && lfp == k.Fingerprint
+	}
+	return k.Fingerprint == fp
 }
 
 // skippedMove says why a file skipped for its size may be a catalogued
@@ -425,7 +452,7 @@ func (ix *Indexer) reuse(j job, fp string, legacy bool, o *outcome) bool {
 		}
 		if _, err := os.Stat(p.Path); os.IsNotExist(err) {
 			// The file was moved or renamed: keep its record.
-			o.move = &moveOp{p.ID, j.path, j.info.ModTime().Unix()}
+			o.move = &moveOp{p.ID, j.path, j.info.ModTime().Unix(), false}
 			return true
 		}
 		if legacy {

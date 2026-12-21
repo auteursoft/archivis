@@ -1115,10 +1115,14 @@ how many photos it holds, and whether it is there now.
   the nightly index is running, it stops at once and says so.
 - **Change… → It is now at** moves a collection: give its new path. The
   page first checks up to 200 of its photos, picked at random, at the new
-  path (same size) and shows what it found. Once you confirm, every photo
-  is re-pointed there, keeping its names, ratings, stars, flags and
-  scores; nothing is copied or re-analysed. If fewer than 80% are found
-  it asks you to confirm again. It refuses a folder where photos are
+  path (same size), reads 20 of those to check they are the same files,
+  and shows what it found. Once you confirm, every photo is re-pointed
+  there, keeping its names, ratings, stars, flags and scores; nothing is
+  copied. If fewer than 80% are found, or any read is another file of the
+  same size, it asks you to confirm again. The next index then reads each
+  relocated photo once (as long as copying it would take) to confirm it is
+  the same file: one that is gets its date noted and nothing more; one
+  that isn't is analysed again like any changed file. It refuses a folder where photos are
   already catalogued (indexed there already: let the nightly index
   recognise the moved files instead). From the command line:
   `archivis roots relocate [--dry-run] OLD NEW`.

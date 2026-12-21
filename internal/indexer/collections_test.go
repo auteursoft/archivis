@@ -267,3 +267,40 @@ func TestRelocationNotIntoItself(t *testing.T) {
 		t.Errorf("to the folder the link leads to: %v", err)
 	}
 }
+
+// Paths, sizes and dates prove little: a folder at the new path with other
+// files of the same sizes (a copy that went its own way, say) is refused
+// unless forced, by a sample checked by content; and every photo relocated
+// is confirmed by its content when it is next indexed, so none keeps
+// another file's record for long.
+func TestRelocationChecksContent(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bbbb"})
+	base := filepath.Dir(f.root)
+	other := filepath.Join(base, "Other", "Archive1")
+	os.MkdirAll(other, 0o755)
+	for _, rel := range []string{"a.jpg", "b.jpg"} {
+		fi, _ := os.Stat(f.src(rel))
+		p := filepath.Join(other, rel)
+		os.WriteFile(p, []byte("zzzz"), 0o644) // the same size, other content
+		os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	}
+	p, err := PlanRelocation(f.st, f.root, other, "")
+	if err != nil || p.Found != 2 || p.ContentChecked != 2 || p.ContentSame != 0 {
+		t.Fatalf("plan: %+v %v", p, err)
+	}
+	if err := p.Problem(false); err == nil || !strings.Contains(err.Error(), "content") {
+		t.Fatalf("refused? %v", err)
+	}
+	if _, err := RelocateCollection(f.st, f.root, other, "", false); err == nil {
+		t.Fatal("relocated onto other files")
+	}
+	// forced: relocated, but not taken for the same files
+	if _, err := RelocateCollection(f.st, f.root, other, "", true); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := f.st.Lookup(filepath.Join(other, "a.jpg"))
+	fi, _ := os.Stat(filepath.Join(other, "a.jpg"))
+	if k == nil || k.MTime == fi.ModTime().Unix() {
+		t.Fatalf("relocated photos still look unchanged to the index: %+v", k)
+	}
+}

@@ -24,7 +24,8 @@
     <tr><th>From</th><td><code>{{.Old}}</code></td></tr>
     <tr><th>To</th><td><code>{{.New}}</code></td></tr>
     <tr><th>Photos</th><td>{{.Photos}} catalogued photos are re-pointed, with their names, ratings, stars, flags and groups</td></tr>
-    <tr><th>Checked</th><td>{{.Found}} of {{.Sampled}} photos picked at random are at the new path, with the same size</td></tr>
+    <tr><th>Checked</th><td>{{.Found}} of {{.Sampled}} photos picked at random are at the new path, with the same size{{if .ContentChecked}}; {{.ContentSame}} of {{.ContentChecked}} of those read are the same files{{end}}</td></tr>
+    <tr><th>Then</th><td>The next index reads each photo once, to confirm it is the same file (nothing is analysed again unless it isn't)</td></tr>
     {{if .Missing}}<tr><th>Not there</th><td>{{range .Missing}}<code>{{.}}</code><br>{{end}}</td></tr>{{end}}
   </table>
   {{if $.Data.Problem}}<p class="error">{{$.Data.Problem}}</p>{{end}}

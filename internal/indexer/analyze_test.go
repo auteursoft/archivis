@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/auteursoft/archivis/internal/imageio"
 	"github.com/auteursoft/archivis/internal/store"
@@ -466,5 +467,45 @@ func TestRunCountsSmallMoves(t *testing.T) {
 	}
 	if g := run(); g != 1 {
 		t.Fatalf("a catalogued small photo renamed: gaps %d, want 1", g)
+	}
+}
+
+// A file whose date changed but whose content is what is catalogued at its
+// path (a relocated photo, or one only touched) has its date noted, and is
+// not analysed again; one whose content differs is analysed again.
+func TestIndexConfirmsTheSameContent(t *testing.T) {
+	root := t.TempDir()
+	jpg, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	a, b := filepath.Join(root, "a.jpg"), filepath.Join(root, "b.jpg")
+	os.WriteFile(a, jpg, 0o644)
+	os.WriteFile(b, append(bytes.Clone(jpg), 'b'), 0o644)
+	st, _ := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	defer st.Close()
+	run := func() *Indexer {
+		ix := New(Config{Roots: []string{root}, Workers: 1}, st, &Engines{}, Layout{Dir: t.TempDir()})
+		if err := ix.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return ix
+	}
+	run()
+	st.DB.Exec(`UPDATE photos SET mtime = 0`) // as a relocation leaves them
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(a, later, later)
+	other := append(bytes.Clone(jpg), 'B') // b replaced: its size kept, its content not
+	os.WriteFile(b, other, 0o644)
+	ix := run()
+	if ix.Stats.Indexed.Load() != 1 || ix.Stats.Unchanged.Load() != 1 {
+		t.Fatalf("indexed %d, unchanged %d: want b analysed again, a confirmed", ix.Stats.Indexed.Load(), ix.Stats.Unchanged.Load())
+	}
+	for _, p := range []string{a, b} {
+		k, _ := st.Lookup(p)
+		fi, _ := os.Stat(p)
+		if k == nil || k.MTime != fi.ModTime().Unix() {
+			t.Fatalf("%s: %+v", p, k)
+		}
+	}
+	if ix := run(); ix.Stats.Indexed.Load() != 0 {
+		t.Fatal("analysed again on the next run")
 	}
 }

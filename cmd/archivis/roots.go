@@ -100,7 +100,7 @@ They are also on the web interface's Storage page.
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s -> %s: %d photos; %d of %d checked are there\n", p.Old, p.New, p.Photos, p.Found, p.Sampled)
+		fmt.Printf("%s -> %s: %d photos; %d of %d checked are there; %d of %d of those read are the same files\n", p.Old, p.New, p.Photos, p.Found, p.Sampled, p.ContentSame, p.ContentChecked)
 		for _, m := range p.Missing {
 			fmt.Printf("  not there: %s\n", m)
 		}

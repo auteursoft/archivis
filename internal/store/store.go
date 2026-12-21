@@ -726,16 +726,17 @@ var updatePhotoSQL = func() string {
 
 // Known describes what the catalogue already has for a path.
 type Known struct {
-	ID      int64
-	Size    int64
-	MTime   int64
-	Version int
+	ID          int64
+	Size        int64
+	MTime       int64 // 0: to be confirmed by its content (a relocated photo)
+	Version     int
+	Fingerprint string
 }
 
 // Lookup returns the catalogue state of a path, if any.
 func (s *Store) Lookup(path string) (*Known, error) {
 	var k Known
-	err := s.DB.QueryRow(`SELECT id, size, mtime, version FROM photos WHERE path = ?`, path).Scan(&k.ID, &k.Size, &k.MTime, &k.Version)
+	err := s.DB.QueryRow(`SELECT id, size, mtime, version, fingerprint FROM photos WHERE path = ?`, path).Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.Fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

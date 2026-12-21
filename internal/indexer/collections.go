@@ -133,6 +133,9 @@ type RelocatePlan struct {
 	// a sample of Old's photos looked for below New (same size)
 	Sampled, Found int
 	Missing        []string // some of those not found there, as they would be
+	// some of those found, checked by content: the same file, or another
+	// one of its size
+	ContentChecked, ContentSame int
 }
 
 // MinFound is the share of sampled photos that must be found below the new
@@ -193,12 +196,33 @@ func PlanRelocation(st *store.Store, old, new, dataDir string) (RelocatePlan, er
 		there := n + below(s.Path, o)
 		if fi, err := os.Stat(there); err == nil && fi.Mode().IsRegular() && fi.Size() == s.Size {
 			p.Found++
+			// a few by content too: a folder of other files of the same
+			// sizes (a copy that went its own way) is not the collection
+			if p.ContentChecked < ContentSample {
+				p.ContentChecked++
+				if fp, err := fingerprintAs(there, s.Size, s.Fingerprint); err == nil && fp == s.Fingerprint {
+					p.ContentSame++
+				}
+			}
 		} else if len(p.Missing) < 5 {
 			p.Missing = append(p.Missing, there)
 		}
 	}
 	return p, nil
 }
+
+// fingerprintAs is the file's fingerprint of the kind as is (whole content,
+// or the earlier size-and-edges kind).
+func fingerprintAs(path string, size int64, as string) (string, error) {
+	if len(as) == 24 {
+		return LegacyFingerprint(path, size)
+	}
+	return Fingerprint(path, size)
+}
+
+// ContentSample is how many of the sampled photos found below the new
+// folder are also read, to check their content.
+const ContentSample = 20
 
 // nested reports whether one folder is inside the other (not the same).
 func nested(a, b string) bool {
@@ -226,6 +250,9 @@ func (p RelocatePlan) Problem(force bool) error {
 	if !force && p.Sampled > 0 && float64(p.Found) < MinFound*float64(p.Sampled) {
 		return fmt.Errorf("only %d of %d photos checked are below %s with the same size (is it the right folder, and are the files copied?)", p.Found, p.Sampled, p.New)
 	}
+	if !force && p.ContentSame < p.ContentChecked {
+		return fmt.Errorf("%d of %d photos read below %s have the same size but other content: those are other files, not this collection's (a copy that has changed since?)", p.ContentChecked-p.ContentSame, p.ContentChecked, p.New)
+	}
 	return nil
 }
 
@@ -240,5 +267,7 @@ func RelocateCollection(st *store.Store, old, new, dataDir string, force bool) (
 	if err := p.Problem(force); err != nil {
 		return 0, err
 	}
-	return st.RelocatePrefix(p.Old, p.New)
+	// each photo is confirmed by its content at the next index: a sample
+	// can't tell for every file
+	return st.RelocateUnconfirmed(p.Old, p.New)
 }
