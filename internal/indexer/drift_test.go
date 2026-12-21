@@ -163,3 +163,96 @@ func TestCheckFeedbackSlipsAreNotATaste(t *testing.T) {
 		}
 	}
 }
+
+// Every judgement of one photo is in one fold: a model fitted with one
+// person's judgement of a photo is never judged on another person's
+// judgement of that same photo, which it has as good as seen.
+func TestRaterFoldsKeepAPhotoTogether(t *testing.T) {
+	var photos []int64
+	for p := int64(1); p <= 60; p++ {
+		for r := int64(0); r <= p%3; r++ { // one to three people judged each
+			photos = append(photos, p)
+		}
+	}
+	fold := raterFolds(photos, 5, 1)
+	of := map[int64]int{}
+	count := make([]int, 5)
+	for i, p := range photos {
+		if f, ok := of[p]; ok && f != fold[i] {
+			t.Fatalf("photo %d is in folds %d and %d", p, f, fold[i])
+		}
+		of[p] = fold[i]
+		count[fold[i]]++
+	}
+	for f, c := range count {
+		if c == 0 {
+			t.Fatalf("fold %d is empty: %v", f, count)
+		}
+	}
+}
+
+// A rater is checked only with enough judgements left once those set aside
+// (suspect, or conflicting with another rater's) are out, and the count
+// shown is of those.
+func TestCheckRatersCountsWhatIsLeft(t *testing.T) {
+	fb, embs, active := driftFeedback(t)
+	// dee judges six photos bob judged too, five of them far from bob
+	n := len(fb)
+	for i := 0; i < 6; i++ {
+		f := fb[90+i] // bob's
+		y := 10.0 // far from bob's (ConflictPoints or more apart), but the last
+		if f.Rating.Float64 >= 5 {
+			y = 0
+		}
+		if i == 5 {
+			y = f.Rating.Float64
+		}
+		fb = append(fb, store.Feedback{ID: int64(n + i + 1), PhotoID: f.PhotoID, Rater: "dee", Rating: sql.NullFloat64{Float64: y, Valid: true}})
+		embs = append(embs, embs[90+i])
+	}
+	c, err := CheckFeedback(fb, embs, active, TrainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range c.Raters {
+		if r.Rater == "dee" {
+			t.Fatalf("dee, with %d judgements left, was checked: %+v", r.Judgements, r)
+		}
+		if r.Rater == "bob" && r.Judgements >= 91 {
+			t.Fatalf("bob's count includes judgements set aside: %d", r.Judgements)
+		}
+	}
+}
+
+// A rater is checked only against enough of the others' judgements left
+// once those set aside are out: with one other rater, four of whose six
+// judgements are left (two in conflict), ann is not checked.
+func TestCheckRatersNeedsOthersLeft(t *testing.T) {
+	fb, embs, active := driftFeedback(t)
+	var keep []store.Feedback
+	var keepE [][]byte
+	for i, f := range fb {
+		if f.Rater == "ann" {
+			keep, keepE = append(keep, f), append(keepE, embs[i])
+		}
+	}
+	for i := 0; i < 6; i++ {
+		f := keep[i]
+		y := f.Rating.Float64 // as ann, but the first two far from ann's
+		if i < 2 {
+			y = 10
+			if f.Rating.Float64 >= 5 {
+				y = 0
+			}
+		}
+		keep = append(keep, store.Feedback{ID: int64(1000 + i), PhotoID: f.PhotoID, Rater: "dee", Rating: sql.NullFloat64{Float64: y, Valid: true}})
+		keepE = append(keepE, keepE[i])
+	}
+	c, err := CheckFeedback(keep, keepE, active, TrainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Raters) != 0 {
+		t.Fatalf("checked against judgements set aside: %+v", c.Raters)
+	}
+}

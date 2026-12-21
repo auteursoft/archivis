@@ -156,6 +156,26 @@ func CheckFeedback(fb []store.Feedback, embs [][]byte, active []AestheticModel, 
 	return out, err
 }
 
+// raterFolds gives each judgement (of the photo photos[i]) a fold, every
+// judgement of one photo the same: a model fitted with one person's
+// judgement of a photo is never judged on another's judgement of it, which
+// it has as good as seen.
+func raterFolds(photos []int64, folds int, seed int64) []int {
+	place := map[int64]int{}
+	for _, p := range photos {
+		if _, ok := place[p]; !ok {
+			place[p] = len(place)
+		}
+	}
+	folds = max(1, min(folds, len(place)))
+	perm := rand.New(rand.NewSource(seed)).Perm(len(place))
+	fold := make([]int, len(photos))
+	for i, p := range photos {
+		fold[i] = perm[place[p]] % folds
+	}
+	return fold
+}
+
 // checkRaters fits, for each rater with enough judgements, one model with
 // and one without their judgements on each fold (the folds training uses),
 // and compares both on the other raters' held-out judgements. Judgements
@@ -167,9 +187,15 @@ func checkRaters(samples []Sample, from []int, fb []store.Feedback, aside []bool
 		return nil, err
 	}
 	n := len(samples)
+	// judgements set aside count for nothing: not toward a rater's
+	// minimum, nor in the count shown
 	byRater := map[string]int{}
-	for _, i := range from {
-		byRater[fb[i].Rater]++
+	usable := 0
+	for i, j := range from {
+		if !aside[i] {
+			byRater[fb[j].Rater]++
+			usable++
+		}
 	}
 	if len(byRater) < 2 {
 		return nil, nil
@@ -178,14 +204,14 @@ func checkRaters(samples []Sample, from []int, fb []store.Feedback, aside []bool
 	if folds <= 1 {
 		folds = 5
 	}
-	folds = min(folds, n)
-	fold := rand.New(rand.NewSource(opt.Seed + 1)).Perm(n)
-	for i := range fold {
-		fold[i] %= folds
+	photos := make([]int64, n)
+	for i := range samples {
+		photos[i] = fb[from[i]].PhotoID
 	}
+	fold := raterFolds(photos, folds, opt.Seed+1)
 	var raters []string
 	for r, k := range byRater {
-		if k >= MinRaterSamples && n-k >= MinRaterSamples {
+		if k >= MinRaterSamples && usable-k >= MinRaterSamples {
 			raters = append(raters, r)
 		}
 	}
