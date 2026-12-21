@@ -358,28 +358,46 @@ func Sidecars(path string) []string {
 const MaxSidecar = 16 << 20
 
 // Sidecar is the sidecar a photo has now ("" for none), with its file info.
-func Sidecar(path string) (string, os.FileInfo) {
+// A lookup that fails otherwise than "not there" (no access, a link loop, an
+// I/O error) is an error: it is not known to have none.
+func Sidecar(path string) (string, os.FileInfo, error) {
 	for _, s := range Sidecars(path) {
-		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() {
-			return s, fi
+		fi, err := os.Stat(s)
+		switch {
+		case err == nil && fi.Mode().IsRegular():
+			return s, fi, nil
+		case err != nil && !os.IsNotExist(err):
+			return "", nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
 		}
 	}
-	return "", nil
+	return "", nil, nil
 }
 
+// SidecarRead, if set, is called once a sidecar's bytes are read (tests use
+// it to change the file just then).
+var SidecarRead func(path string)
+
 // readSidecar reads a sidecar, refusing one larger than MaxSidecar (even if
-// it grew since it was found).
-func readSidecar(side string) ([]byte, error) {
+// it grew since it was found), and returns the file info of the very file
+// read (not of one saved over it since).
+func readSidecar(side string) ([]byte, os.FileInfo, error) {
 	f, err := os.Open(side)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxSidecar+1))
+	if SidecarRead != nil {
+		SidecarRead(side)
+	}
 	if err == nil && len(b) > MaxSidecar {
 		err = fmt.Errorf("it is too large (more than %d MB) to be a sidecar Archivis reads", MaxSidecar>>20)
 	}
-	return b, err
+	return b, fi, err
 }
 
 // Read reads a photo's metadata: its embedded XMP, its IPTC-IIM (JPEG) to
@@ -388,10 +406,17 @@ func readSidecar(side string) ([]byte, error) {
 // returns the sidecar used ("" for none). A photo with none of these has
 // empty metadata, not an error.
 func Read(path string) (Meta, string, error) {
+	m, side, _, err := ReadInfo(path)
+	return m, side, err
+}
+
+// ReadInfo is Read, with the file info of the sidecar as it was read (nil
+// for none).
+func ReadInfo(path string) (Meta, string, os.FileInfo, error) {
 	var m Meta
 	f, err := os.Open(path)
 	if err != nil {
-		return m, "", err
+		return m, "", nil, err
 	}
 	defer f.Close()
 	packet, known, err := locate(f)
@@ -399,7 +424,7 @@ func Read(path string) (Meta, string, error) {
 		packet, err = FindPacket(f, MaxScan)
 	}
 	if err != nil {
-		return m, "", err
+		return m, "", nil, err
 	}
 	if packet != nil {
 		if pm, err := ParsePacket(packet); err == nil {
@@ -417,20 +442,25 @@ func Read(path string) (Meta, string, error) {
 	}
 	// a sidecar that is there but can't be read as XMP (being written, or
 	// damaged) is an error, so that what was read before is kept
-	side, _ := Sidecar(path)
+	side, _, err := Sidecar(path)
+	if err != nil {
+		return m, "", nil, err
+	}
+	var info os.FileInfo
 	if side != "" {
-		b, err := readSidecar(side)
+		var b []byte
+		b, info, err = readSidecar(side)
 		if err != nil {
-			return m, side, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(side), err)
+			return m, side, nil, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(side), err)
 		}
 		sm, err := ParsePacket(b)
 		if err != nil {
-			return m, side, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(side), err)
+			return m, side, nil, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(side), err)
 		}
 		m.over(sm, false)
 		m.Sources = append(m.Sources, filepath.Base(side))
 	}
-	return m, side, nil
+	return m, side, info, nil
 }
 
 func isJPEG(path string) bool {

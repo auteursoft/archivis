@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/xmp"
 )
 
 // withXMP puts an XMP packet (APP1) at the front of a JPEG.
@@ -336,5 +337,57 @@ func TestBackfillMetaOnlyTheCataloguedFile(t *testing.T) {
 	write(t, a, coffee, day) // as catalogued again
 	if n, _ := BackfillMeta(context.Background(), r.st, time.Time{}); n != 1 || r.meta(a) == nil {
 		t.Fatal("the catalogued file was not read")
+	}
+}
+
+// The size and date noted for a sidecar are those of the file whose content
+// was read: one saved over it meanwhile (an editor saving just then) looks
+// changed next time, and is read again, rather than its old content passing
+// for current.
+func TestReadFileMetaNotesTheSidecarRead(t *testing.T) {
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	b, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	os.WriteFile(photo, b, 0o644)
+	side := filepath.Join(dir, "a.jpg.xmp")
+	first := packet("First")
+	os.WriteFile(side, []byte(first), 0o644)
+	t.Cleanup(func() { xmp.SidecarRead = nil })
+	xmp.SidecarRead = func(p string) {
+		xmp.SidecarRead = nil
+		next := filepath.Join(dir, "next.xmp")
+		os.WriteFile(next, []byte(packet("Second, saved over it with a longer title")), 0o644)
+		os.Rename(next, p) // as an editor saves: a new file put in its place
+	}
+	m, err := ReadFileMeta(photo)
+	if err != nil || m.Title != "First" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if m.SidecarSize != int64(len(first)) {
+		t.Fatalf("noted size %d, but %d bytes were read", m.SidecarSize, len(first))
+	}
+	k := &store.Known{MetaRead: true, Sidecar: m.Sidecar, SidecarSize: m.SidecarSize, SidecarMTime: m.SidecarMTime}
+	if !metaStale(photo, k) {
+		t.Fatal("the sidecar saved meanwhile would not be read")
+	}
+}
+
+// A sidecar whose lookup fails (other than "not there") is not taken for
+// none: reading fails, so what was read before is kept, and it is read
+// again next time.
+func TestSidecarThatCantBeLookedUp(t *testing.T) {
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	b, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	os.WriteFile(photo, b, 0o644)
+	side := filepath.Join(dir, "a.jpg.xmp")
+	if err := os.Symlink(side, side); err != nil { // a loop: looking it up fails
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if _, err := ReadFileMeta(photo); err == nil {
+		t.Fatal("read as if it had no sidecar")
+	}
+	if !metaStale(photo, &store.Known{MetaRead: true, Sidecar: side, SidecarSize: 10, SidecarMTime: 1}) {
+		t.Fatal("not read again")
 	}
 }
