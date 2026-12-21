@@ -187,6 +187,19 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 	if cat.Store.FlagDir(store.FlagSlow) != cold2 {
 		t.Fatal("a location was set during an index run")
 	}
+	// not during an index run, which would record it again as it ends
+	unlock, err = indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = local.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {moved}})
+	unlock()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "already running") {
+		t.Fatalf("removed during an index run: %d", rec.Code)
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 1 {
+		t.Fatalf("removed during an index run: %v", roots)
+	}
 	if rec := local.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {moved}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("remove: %d", rec.Code)
 	}
@@ -202,6 +215,13 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 func TestHelperIndexProcess(t *testing.T) {
 	if os.Getenv("ARCHIVIS_HELPER_INDEX") != "1" {
 		return
+	}
+	if wait := os.Getenv("ARCHIVIS_HELPER_WAIT"); wait != "" { // until the test says
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(wait); err == nil {
+				break
+			}
+		}
 	}
 	fmt.Printf("indexing %s\rindexed 5 photos\n", os.Args[len(os.Args)-1])
 	if os.Getenv("ARCHIVIS_HELPER_FAIL") == "1" {
@@ -290,4 +310,41 @@ func TestStorageWarnsOfNamedFolders(t *testing.T) {
 	}
 	cat.Store.SetMeta(store.MetaIndexNamedFolders, "/Volumes/A\n/Volumes/B")
 	mustContain(t, "warning", b.do("GET", "/admin/storage", nil).Body.String(), "was given its own list of folders", "<code>/Volumes/B</code>")
+}
+
+// A run that ends once the server is shutting down loads nothing more into
+// the catalogue (which is about to close): its work is background work,
+// and shutting down has stopped taking any.
+func TestIndexNowEndingAtShutdown(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, _ := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	release := filepath.Join(t.TempDir(), "release")
+	s.IndexCommand = func(dir string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperIndexProcess$", "--", dir)
+		cmd.Env = append(os.Environ(), "ARCHIVIS_HELPER_INDEX=1", "ARCHIVIS_HELPER_WAIT="+release)
+		return cmd
+	}
+	if rec := local.do("POST", "/admin/storage/collection/index", url.Values{"dir": {root}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("index now: %d %s", rec.Code, rec.Body)
+	}
+	s.stopBackground()
+	os.WriteFile(release, nil, 0o644)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		s.imu.Lock()
+		done := !s.indexRun.Running
+		s.imu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run never ended")
+		}
+	}
+	if n := s.indexLoads.Load(); n != 0 {
+		t.Fatalf("loaded into the catalogue %d times while shutting down", n)
+	}
+	if s.goBackground(func() { t.Error("background work started while shutting down") }) {
+		t.Fatal("background work taken while shutting down")
+	}
 }

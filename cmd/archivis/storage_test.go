@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,33 @@ func TestIndexWithoutFolders(t *testing.T) {
 
 // roots relocate checks, can be a dry run, and re-points; roots add
 // refuses a folder inside a collection.
+// Stopping indexing a collection waits for an index run, which would record
+// it again as it ends.
+func TestRootsRemoveNotDuringAnIndex(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runRoots(g, []string{"remove", root}); !errors.Is(err, indexer.ErrIndexRunning) {
+		t.Fatalf("during a run: %v", err)
+	}
+	unlock()
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); len(roots) != 1 {
+			t.Fatalf("removed during a run: %v", roots)
+		}
+	})
+	if err := runRoots(g, []string{"remove", root}); err != nil {
+		t.Fatal(err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); len(roots) != 0 {
+			t.Fatalf("not removed: %v", roots)
+		}
+	})
+}
+
 func TestRootsRelocate(t *testing.T) {
 	g, root, ids := flagsCatalogue(t)
 	moved := filepath.Join(filepath.Dir(root), "Moved")

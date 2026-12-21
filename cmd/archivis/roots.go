@@ -33,8 +33,10 @@ They are also on the web interface's Storage page.
 	if len(pos) == 0 {
 		pos = []string{"list"}
 	}
-	if pos[0] == "relocate" {
+	if pos[0] == "relocate" || pos[0] == "remove" {
 		// not under an index run, which reads and records the same paths
+		// (and records its collections as it ends: one removed would be
+		// recorded again)
 		unlock, err := indexer.LockIndex(g.data)
 		if errors.Is(err, indexer.ErrIndexRunning) {
 			return fmt.Errorf("%w: run it when the index has finished", err)

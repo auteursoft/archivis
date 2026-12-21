@@ -59,8 +59,9 @@ type Server struct {
 	// Storage page's Index now.
 	IndexCommand func(dir string) *exec.Cmd
 
-	imu      sync.Mutex
-	indexRun *indexRun // the last Index now
+	imu        sync.Mutex
+	indexRun   *indexRun    // the last Index now
+	indexLoads atomic.Int64 // what Index now runs catalogued, loaded (for tests)
 
 	hasUsers           atomic.Bool
 	ipLimit, nameLimit *auth.Limiter
@@ -83,6 +84,35 @@ type Server struct {
 	lastRegroup atomic.Int64                    // unix time the last regroup started
 	background  sync.WaitGroup                  // background work in flight (waited for on shutdown, and by tests)
 	ctx         atomic.Pointer[context.Context] // the serving lifetime (nil: not serving, as in tests)
+	// bgMu guards closing: once shutting down, no background work starts
+	// (goBackground), so none can use the catalogue after it closes
+	bgMu    sync.Mutex
+	closing bool
+}
+
+// goBackground runs fn as background work, which shutting down waits for,
+// unless shutting down has begun (false: fn does not run).
+func (s *Server) goBackground(fn func()) bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.closing {
+		return false
+	}
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		fn()
+	}()
+	return true
+}
+
+// stopBackground takes no more background work and waits for what is in
+// flight: after it, nothing of the server's uses the catalogue.
+func (s *Server) stopBackground() {
+	s.bgMu.Lock()
+	s.closing = true
+	s.bgMu.Unlock()
+	s.background.Wait()
 }
 
 type queryEntry struct {
@@ -251,16 +281,10 @@ func (s *Server) ListenAndServe(addr string) error {
 	s.ctx.Store(&ctx)
 	defer func() {
 		stop() // a regroup in progress stops at its next step
-		s.background.Wait()
+		s.stopBackground()
 	}()
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
-		s.startup(ctx)
-	}()
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
+	s.goBackground(func() { s.startup(ctx) })
+	s.goBackground(func() {
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -275,7 +299,7 @@ func (s *Server) ListenAndServe(addr string) error {
 			s.expireQueries()
 			s.regroupInBackground(false)
 		}
-	}()
+	})
 	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
 }

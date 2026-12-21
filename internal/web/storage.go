@@ -273,6 +273,14 @@ func (s *Server) removeCollection(w http.ResponseWriter, r *http.Request) {
 		s.storageFail(w, r, nil, fmt.Errorf("%s is not a collection", r.PostFormValue("dir")))
 		return
 	}
+	// not under an index run, which records its collections as it ends
+	// and would record this one again
+	unlock, err := s.lockIndex()
+	if err != nil {
+		s.storageFail(w, r, nil, err)
+		return
+	}
+	defer unlock()
 	if _, err := s.cat.Store.RemoveRoot(dir); err != nil {
 		s.storageFail(w, r, nil, err)
 		return
@@ -441,25 +449,33 @@ func (s *Server) startIndex(dir string) error {
 	}
 	run := &indexRun{Dir: dir, Started: time.Now(), Running: true, log: logFile}
 	s.indexRun = run
+	// waiting for the run is not background work (shutting down does not
+	// wait for it); loading what it catalogued is, so it never runs once
+	// shutting down has begun and the catalogue may be closing
 	go func() {
 		err := cmd.Wait()
 		f.Close()
 		ended := time.Now()
+		finish := func() {
+			s.imu.Lock()
+			run.Running, run.Ended = false, ended
+			if err != nil {
+				run.Err = err.Error()
+			}
+			s.imu.Unlock()
+		}
 		// what it catalogued, into search and the pages, before the run
-		// shows as finished. Not as background work: shutting down does
-		// not wait for an index run, and regroup stops when serving ends.
-		if c := s.ctx.Load(); c == nil || (*c).Err() == nil {
+		// shows as finished
+		if !s.goBackground(func() {
+			s.indexLoads.Add(1)
 			if err := s.cat.Refresh(); err != nil {
 				log.Printf("loading what the index run catalogued: %v", err)
 			}
 			s.regroup(true)
+			finish()
+		}) {
+			finish()
 		}
-		s.imu.Lock()
-		run.Running, run.Ended = false, ended
-		if err != nil {
-			run.Err = err.Error()
-		}
-		s.imu.Unlock()
 	}()
 	return nil
 }
