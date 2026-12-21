@@ -240,7 +240,7 @@ func TestReadOversizedSidecar(t *testing.T) {
 	f, _ := os.Create(big)
 	f.Truncate(MaxSidecar + 1)
 	f.Close()
-	if s, _ := Sidecar(photo); s != big {
+	if s, _, _ := Sidecar(photo); s != big {
 		t.Fatalf("not found: %q", s)
 	}
 	if _, side, err := Read(photo); err == nil || side != big || !strings.Contains(err.Error(), "too large") {

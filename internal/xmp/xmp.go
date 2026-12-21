@@ -372,13 +372,20 @@ type SidecarFile struct {
 	Info os.FileInfo
 }
 
-func sidecarFile(names ...string) *SidecarFile {
+// sidecarFile is the first of names that is a sidecar (nil for none). A
+// lookup that fails otherwise than "not there" (no access, a link loop, an
+// I/O error) is an error: it is not known to be none.
+func sidecarFile(names ...string) (*SidecarFile, error) {
 	for _, s := range names {
-		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() {
-			return &SidecarFile{s, fi}
+		fi, err := os.Stat(s)
+		switch {
+		case err == nil && fi.Mode().IsRegular():
+			return &SidecarFile{s, fi}, nil
+		case err != nil && !os.IsNotExist(err):
+			return nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // SidecarFiles are the sidecars a photo has, in the order they are read:
@@ -386,10 +393,16 @@ func sidecarFile(names ...string) *SidecarFile {
 // Capture One and Photo Mechanic keep for a raw file, and the JPEG shot
 // with it shares), then the photo's own (NAME.EXT.xmp, as digiKam,
 // darktable and Archivis write it), which says what it says over it.
-func SidecarFiles(path string) []SidecarFile {
+func SidecarFiles(path string) ([]SidecarFile, error) {
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
-	shared := sidecarFile(stem+".xmp", stem+".XMP")
-	own := sidecarFile(path+".xmp", path+".XMP")
+	shared, err := sidecarFile(stem+".xmp", stem+".XMP")
+	if err != nil {
+		return nil, err
+	}
+	own, err := sidecarFile(path+".xmp", path+".XMP")
+	if err != nil {
+		return nil, err
+	}
 	var out []SidecarFile
 	if shared != nil && (own == nil || !os.SameFile(shared.Info, own.Info)) {
 		out = append(out, *shared)
@@ -397,7 +410,7 @@ func SidecarFiles(path string) []SidecarFile {
 	if own != nil {
 		out = append(out, *own)
 	}
-	return out
+	return out, nil
 }
 
 // Signature is what changes when any of a photo's sidecars does, or one
@@ -413,28 +426,40 @@ func Signature(fs []SidecarFile) string {
 }
 
 // Sidecar is the sidecar a photo has now, its own before the shared one
-// ("" for none), with its file info.
-func Sidecar(path string) (string, os.FileInfo) {
-	fs := SidecarFiles(path)
-	if len(fs) == 0 {
-		return "", nil
+// ("" for none), with its file info (see SidecarFiles for the error).
+func Sidecar(path string) (string, os.FileInfo, error) {
+	fs, err := SidecarFiles(path)
+	if err != nil || len(fs) == 0 {
+		return "", nil, err
 	}
-	return fs[len(fs)-1].Path, fs[len(fs)-1].Info
+	return fs[len(fs)-1].Path, fs[len(fs)-1].Info, nil
 }
 
+// SidecarRead, if set, is called once a sidecar's bytes are read (tests use
+// it to change the file just then).
+var SidecarRead func(path string)
+
 // readSidecar reads a sidecar, refusing one larger than MaxSidecar (even if
-// it grew since it was found).
-func readSidecar(side string) ([]byte, error) {
+// it grew since it was found), and returns the file info of the very file
+// read (not of one saved over it since).
+func readSidecar(side string) ([]byte, os.FileInfo, error) {
 	f, err := os.Open(side)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxSidecar+1))
+	if SidecarRead != nil {
+		SidecarRead(side)
+	}
 	if err == nil && len(b) > MaxSidecar {
 		err = fmt.Errorf("it is too large (more than %d MB) to be a sidecar Archivis reads", MaxSidecar>>20)
 	}
-	return b, err
+	return b, fi, err
 }
 
 // Read reads a photo's metadata: its embedded XMP, its IPTC-IIM (JPEG) to
@@ -482,14 +507,20 @@ func ReadFiles(path string) (Meta, []SidecarFile, error) {
 		}
 	}
 	// its sidecars: the shared one, then its own over it. One that is there
-	// but can't be read as XMP (being written, or damaged, or too large) is
-	// an error, so that what was read before is kept
-	fs := SidecarFiles(path)
-	for _, sf := range fs {
-		b, err := readSidecar(sf.Path)
+	// but can't be read as XMP (being written, or damaged, or too large),
+	// or whose lookup fails, is an error, so that what was read before is
+	// kept. Each is returned as the very file read (its file info taken
+	// from the file opened), so one saved over it since looks changed
+	fs, err := SidecarFiles(path)
+	if err != nil {
+		return m, nil, err
+	}
+	for i, sf := range fs {
+		b, info, err := readSidecar(sf.Path)
 		if err != nil {
 			return m, fs, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(sf.Path), err)
 		}
+		fs[i].Info = info
 		sm, err := ParsePacket(b)
 		if err != nil {
 			return m, fs, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(sf.Path), err)

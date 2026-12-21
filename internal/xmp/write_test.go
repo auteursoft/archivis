@@ -366,23 +366,23 @@ func TestReadRawJPEGPair(t *testing.T) {
 		!reflect.DeepEqual(m.Sources, []string{"IMG_0001.xmp", "IMG_0001.JPG.xmp"}) {
 		t.Fatalf("both: %+v", m)
 	}
-	fs := SidecarFiles(jpg)
+	fs, _ := SidecarFiles(jpg)
 	if len(fs) != 2 || fs[0].Path != shared || fs[1].Path != jpg+".xmp" {
 		t.Fatalf("sidecar files: %+v", fs)
 	}
 	sig := Signature(fs)
 	os.WriteFile(shared, []byte(strings.Replace(lightroom, "République", "Republique", 1)), 0o644)
-	if Signature(SidecarFiles(jpg)) == sig {
+	if now, _ := SidecarFiles(jpg); Signature(now) == sig {
 		t.Fatal("the shared sidecar changed and the signature did not")
 	}
 	// a photo with no extension has one name for both: read once
 	bare := filepath.Join(dir, "scan")
 	os.WriteFile(bare, jpegWith("", nil), 0o644)
 	os.WriteFile(bare+".xmp", []byte(darktable), 0o644)
-	if fs := SidecarFiles(bare); len(fs) != 1 {
+	if fs, _ := SidecarFiles(bare); len(fs) != 1 {
 		t.Fatalf("no extension: %+v", fs)
 	}
-	if fs := SidecarFiles(filepath.Join(dir, "none.jpg")); len(fs) != 0 || Signature(fs) != "" {
+	if fs, _ := SidecarFiles(filepath.Join(dir, "none.jpg")); len(fs) != 0 || Signature(fs) != "" {
 		t.Fatalf("none: %+v", fs)
 	}
 }

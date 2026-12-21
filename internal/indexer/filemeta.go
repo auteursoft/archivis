@@ -25,8 +25,9 @@ func ReadFileMeta(path string) (*store.FileMeta, error) {
 	for _, r := range m.People {
 		fm.People = append(fm.People, store.FileRegion{Name: r.Name, X: r.X, Y: r.Y, W: r.W, H: r.H})
 	}
-	// all it read, to tell when any changes; the photo's own (else the
-	// shared one) as its sidecar
+	// all it read (each as the very file read: one saved over it since
+	// looks changed next time), to tell when any changes; the photo's own
+	// (else the shared one) as its sidecar
 	fm.Sidecars = xmp.Signature(sides)
 	if n := len(sides); n > 0 {
 		s := sides[n-1]
@@ -53,7 +54,11 @@ func (ix *Indexer) readMeta(path string) *store.FileMeta {
 // read terabytes on the first run. One read before its sidecars were all
 // recorded (Sidecars "") is read again once.
 func metaStale(path string, k *store.Known) bool {
-	now := xmp.Signature(xmp.SidecarFiles(path))
+	fs, err := xmp.SidecarFiles(path)
+	if err != nil {
+		return true // read again: that fails, and keeps what was read before
+	}
+	now := xmp.Signature(fs)
 	if now == "" {
 		return k.MetaRead && (k.Sidecars != "" || k.Sidecar != "")
 	}
