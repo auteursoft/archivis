@@ -200,3 +200,63 @@ func TestSuspectLabelsOddOneOut(t *testing.T) {
 		t.Fatalf("suspects: %+v", sus)
 	}
 }
+
+// A face named by mistake "looks like" someone as matching would take it:
+// by that person's best example, however few named faces they have, not
+// by the average of them.
+func TestSuspectLabelsLikeAMatch(t *testing.T) {
+	c := open(t)
+	rng := rand.New(rand.NewSource(11))
+	face := func(dir int) []byte {
+		v := make([]float32, 512)
+		for i := range v {
+			v[i] = float32(0.01 * rng.NormFloat64())
+		}
+		v[dir] += 1
+		return vindex.EncodeF16(ml.Normalize(v))
+	}
+	// Ada: 6 faces (direction 0); Dan: one named face (4); Eve: 5 faces
+	// in as many directions (5 to 9), so her average is like none of them;
+	// one of Dan's and one like Eve's first named Ada by mistake
+	dirs := []int{0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 8, 9, 4, 5}
+	var rs []*store.Result
+	for i, d := range dirs {
+		r := photo(fmt.Sprintf("/m/%d.jpg", i), 3, -1)
+		r.Photo.FaceCount = 1
+		r.Faces = []store.Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: face(d)}}
+		rs = append(rs, r)
+	}
+	if err := c.Store.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, r := range rs {
+		fs, _ := c.Store.FacesForPhoto(r.Photo.ID)
+		ids = append(ids, fs[0].ID)
+	}
+	c.Store.LabelFaces("Ada", append(append([]int64{}, ids[:6]...), ids[12], ids[13]))
+	c.Store.LabelFaces("Dan", ids[6:7])
+	c.Store.LabelFaces("Eve", ids[7:12])
+	sus, err := c.SuspectLabels(DefaultMatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]SuspectLabel{}
+	for _, s := range sus {
+		got[s.FaceID] = s
+	}
+	if s := got[ids[12]]; s.Like != "Dan" || s.LikeSim < DefaultMatch.Threshold {
+		t.Errorf("Dan's face named Ada (Dan has one named face): %+v", s)
+	}
+	if s := got[ids[13]]; s.Like != "Eve" || s.LikeSim < 0.9 {
+		t.Errorf("Eve's face named Ada (like one of hers, not her average): %+v", s)
+	}
+	for _, a := range ids[:6] {
+		if s, bad := got[a]; bad {
+			t.Errorf("one of Ada's own faces is suspect: %+v", s)
+		}
+	}
+}

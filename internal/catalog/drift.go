@@ -28,8 +28,10 @@ type SuspectLabel struct {
 	// Own is how alike it is to the person's other named faces (their
 	// average), Typical the person's usual Own (median)
 	Own, Typical float32
-	// another person it looks more like than its own: like enough to be
-	// matched to them, and by the margin matching asks (0: none)
+	// another person matching would take it for, were it not named: by
+	// their best example, like enough and by the margin over anyone else
+	// (its own person by their other named faces) that AutoMatch asks
+	// (0: none)
 	LikeID   int64
 	Like     string
 	LikeSim  float32
@@ -83,7 +85,6 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 		}
 	}
 	var persons []int64
-	cent := map[int64][]float32{}
 	sum := map[int64][]float32{}
 	for p, fs := range byPerson {
 		sort.Slice(fs, func(i, j int) bool { return fs[i].id < fs[j].id })
@@ -94,7 +95,7 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 				s[i] += x
 			}
 		}
-		sum[p], cent[p] = s, normalized(s)
+		sum[p] = s
 	}
 	sort.Slice(persons, func(i, j int) bool { return persons[i] < persons[j] })
 	// the examples matching uses, and the auto-labelled faces each draws
@@ -150,17 +151,42 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 			}
 			sl := SuspectLabel{FaceID: f.id, PersonID: p, Person: names[p], Own: own[i], Typical: typical,
 				Exemplar: isExemplar[f.id], AutoLabels: draws[f.id]}
-			for _, q := range persons {
-				if q == p || len(byPerson[q]) < 2 {
+			// whom matching would take it for, were it not named, as
+			// AutoMatch decides: each person's best example, anyone with
+			// a named face, the best by the margin over the next. Its own
+			// person by the best of their other named faces (more than
+			// their examples: a name is kept unless clearly another's)
+			ownBest := float32(-2)
+			for _, g := range fs {
+				if g.id != f.id {
+					ownBest = max(ownBest, dot(f.v, g.v))
+				}
+			}
+			best := make([]float32, len(persons))
+			for j, q := range persons {
+				best[j] = -2
+				if q != p {
+					for _, e := range exemplars[q] {
+						best[j] = max(best[j], dot(f.v, e.v))
+					}
+				}
+			}
+			for j, q := range persons {
+				if q == p || best[j] < o.Threshold {
 					continue
 				}
-				// someone it would match, clearly better than its own
-				if s := dot(f.v, cent[q]); s >= o.Threshold && s > own[i]+o.Margin && s > sl.LikeSim {
-					sl.LikeID, sl.Like, sl.LikeSim = q, names[q], s
+				next := ownBest
+				for k := range persons {
+					if k != j {
+						next = max(next, best[k])
+					}
+				}
+				if best[j]-next >= o.Margin && best[j] > sl.LikeSim {
+					sl.LikeID, sl.Like, sl.LikeSim = q, names[q], best[j]
 				}
 			}
 			if sl.LikeID != 0 {
-				sl.Reasons = append(sl.Reasons, fmt.Sprintf("looks more like %s (%d%% alike) than like %s's other named faces (%d%%)", sl.Like, pct(sl.LikeSim), sl.Person, pct(own[i])))
+				sl.Reasons = append(sl.Reasons, fmt.Sprintf("looks more like %s (%d%% alike) than like %s's other named faces (%d%% at best)", sl.Like, pct(sl.LikeSim), sl.Person, pct(ownBest)))
 			}
 			if own[i] < typical-3*max(spread, 0.02) {
 				sl.Reasons = append(sl.Reasons, fmt.Sprintf("unlike %s's other named faces: %d%% alike, where %s's usually are %d%%", sl.Person, pct(own[i]), sl.Person, pct(typical)))
