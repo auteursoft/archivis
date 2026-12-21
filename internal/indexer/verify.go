@@ -75,7 +75,9 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				res.Missing++
 				continue
 			}
-			fi, err := os.Lstat(v.Path)
+			// Stat, not Lstat: the index follows a link to a file, and
+			// catalogues the file it leads to
+			fi, err := os.Stat(v.Path)
 			switch {
 			case err != nil && os.IsNotExist(err):
 				res.Missing++

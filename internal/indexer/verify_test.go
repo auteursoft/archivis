@@ -77,3 +77,31 @@ func TestVerifyLegacyFingerprint(t *testing.T) {
 	}
 	_ = store.FlagSlow
 }
+
+// A link to a file is catalogued as the file it leads to (the index follows
+// it), and is checked as that file.
+func TestVerifyFollowsLinksToFiles(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa"})
+	target := filepath.Join(filepath.Dir(f.root), "elsewhere.jpg")
+	os.WriteFile(target, []byte("linked"), 0o644)
+	link := filepath.Join(f.root, "link.jpg")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	fi, _ := os.Stat(link)
+	fp, err := Fingerprint(link, fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &store.Result{Photo: store.Photo{Path: link, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := f.st.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{})
+	if err != nil || res.Checked != 2 || res.OK != 2 || res.Changed != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(r.Photo.ID); at == 0 || !ok {
+		t.Fatal("the linked photo was not recorded as checked")
+	}
+}

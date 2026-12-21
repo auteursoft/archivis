@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
@@ -57,5 +60,29 @@ func TestVerifyCommand(t *testing.T) {
 	}
 	if err := runVerify(g, []string{"nonsense"}); err == nil {
 		t.Fatal("an unknown argument")
+	}
+}
+
+// index --verify fails the run when checking could not be done or recorded
+// (so a nightly job shows it), but not when the run was stopped or its time
+// ran out.
+func TestVerifyAfterIndex(t *testing.T) {
+	g, _, _ := flagsCatalogue(t)
+	st, err := store.Open(indexer.Layout{Dir: g.data}.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAfterIndex(context.Background(), st, time.Minute, io.Discard); err != nil {
+		t.Fatalf("a run that worked: %v", err)
+	}
+	st.Close() // every query now fails
+	var out strings.Builder
+	if err := verifyAfterIndex(context.Background(), st, time.Minute, &out); err == nil || !strings.Contains(out.String(), "verify stopped") {
+		t.Fatalf("a run that failed: %v\n%s", err, out.String())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := verifyAfterIndex(ctx, st, time.Minute, io.Discard); err != nil {
+		t.Fatalf("a run stopped: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -89,6 +90,19 @@ func reportVerify(w io.Writer, res indexer.VerifyResult, err error) {
 	if err != nil {
 		fmt.Fprintf(w, "warning: verify stopped: %v (the rest waits for the next run)\n", err)
 	}
+}
+
+// verifyAfterIndex is index --verify: it checks files for up to budget and
+// reports what it found. It returns the error that stopped it, which fails
+// the run (so a nightly job shows it), unless the run itself was stopped;
+// running out of time is not an error.
+func verifyAfterIndex(ctx context.Context, st *store.Store, budget time.Duration, w io.Writer) error {
+	res, err := indexer.Verify(ctx, st, indexer.VerifyOptions{Deadline: time.Now().Add(budget), Progress: w})
+	reportVerify(w, res, err)
+	if err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
 }
 
 // verifyStatus says how much is checked, below a folder or in all.

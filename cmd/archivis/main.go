@@ -460,9 +460,9 @@ func runIndex(g *globals, args []string) error {
 	if *backfill > 0 && ctx.Err() == nil {
 		backfillMUSIQ(ctx, cat.Store, eng.MUSIQ, time.Now().Add(*backfill), max(1, *workers/2), os.Stderr)
 	}
+	var verifyErr error
 	if *verify > 0 && ctx.Err() == nil {
-		res, err := indexer.Verify(ctx, cat.Store, indexer.VerifyOptions{Deadline: time.Now().Add(*verify), Progress: os.Stderr})
-		reportVerify(os.Stderr, res, err)
+		verifyErr = verifyAfterIndex(ctx, cat.Store, *verify, os.Stderr)
 	}
 	if ctx.Err() == nil {
 		release() // indexing is done: another index run may start while this regroups
@@ -470,6 +470,9 @@ func runIndex(g *globals, args []string) error {
 	}
 	st, _ := cat.Store.Stats()
 	fmt.Fprintf(os.Stderr, "catalogue: %d photos, %d faces, %d people\n", st.Photos, st.Faces, st.People)
+	if verifyErr != nil {
+		return fmt.Errorf("indexing finished, but checking files (--verify) failed: %w", verifyErr)
+	}
 	return nil
 }
 
