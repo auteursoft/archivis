@@ -30,7 +30,8 @@ type ToVerify struct {
 // tried longest ago. A photo that can't be checked (on a drive not
 // mounted, say) is tried and goes to the end, so it doesn't hold every run.
 func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int) ([]ToVerify, error) {
-	const key = `MAX(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at ELSE 0 END, COALESCE(t.tried_at, 0))`
+	const key = `MAX(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at ELSE 0 END,
+		CASE WHEN t.fingerprint = p.fingerprint THEN t.tried_at ELSE 0 END)`
 	where, args := []string{"(" + key + ", p.id) > (?, ?)", key + " < ?"}, []any{after.Key, after.ID, before}
 	if dir != "" {
 		var parts []string
@@ -70,9 +71,10 @@ func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
 
 // TriedFixity records that verify tried the photo id and could not check it
 // (not there, edited since, unreadable): it stays unchecked, and goes to the
-// end of the queue.
+// end of the queue while it is catalogued with the content it has now
+// (indexed again with new content, that is never checked, and goes first).
 func (s *Store) TriedFixity(id int64) error {
-	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity_tries (photo_id, tried_at) SELECT id, ? FROM photos WHERE id = ?`, time.Now().Unix(), id)
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity_tries (photo_id, tried_at, fingerprint) SELECT id, ?, fingerprint FROM photos WHERE id = ?`, time.Now().Unix(), id)
 	return err
 }
 

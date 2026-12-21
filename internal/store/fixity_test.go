@@ -176,3 +176,37 @@ func TestFixityFailuresUnder(t *testing.T) {
 		t.Fatalf("all: %+v", fs)
 	}
 }
+
+// A photo tried and not checked (edited since it was indexed, say), then
+// indexed again with its new content, is new content never checked: it
+// goes first, its try (of the old content) no longer holding it back.
+func TestFixityTriedThenIndexedAgain(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/a/2.jpg", Size: 1, MTime: 1, Fingerprint: full('2'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	edited, checked := rs[0].Photo.ID, rs[1].Photo.ID
+	st.RecordFixity(checked, full('2'), "")
+	st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	if err := st.TriedFixity(edited); err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 2 || q[0].ID != checked {
+		t.Fatalf("tried, not first: %+v", q)
+	}
+	again := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 2, MTime: 2, Fingerprint: full('3'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 2 || q[0].ID != edited || q[0].Key != 0 {
+		t.Fatalf("new content held back by a try of the old: %+v", q)
+	}
+}

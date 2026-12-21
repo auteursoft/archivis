@@ -332,10 +332,12 @@ CREATE TABLE IF NOT EXISTS fixity (
 	got         TEXT NOT NULL DEFAULT ''
 );
 -- when verify last tried a photo it could not check (not there, edited
--- since, unreadable): it goes to the end of the queue all the same
+-- since, unreadable): it goes to the end of the queue all the same, while
+-- it is catalogued with the content it had then (fingerprint)
 CREATE TABLE IF NOT EXISTS fixity_tries (
-	photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
-	tried_at INTEGER NOT NULL
+	photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	tried_at    INTEGER NOT NULL,
+	fingerprint TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS users (
