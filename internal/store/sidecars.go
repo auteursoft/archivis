@@ -117,9 +117,10 @@ func (s *Store) SidecarOf(id int64) (*SidecarWritten, error) {
 }
 
 // SidecarsWritten counts the photos whose sidecars hold names Archivis
-// wrote.
+// wrote (not those whose names the sidecar gave already: nothing of
+// Archivis's is there).
 func (s *Store) SidecarsWritten() (int, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM sidecar_state`).Scan(&n)
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM sidecar_state WHERE names != ''`).Scan(&n)
 	return n, err
 }

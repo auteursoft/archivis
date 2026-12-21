@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,30 +70,39 @@ func (f *folder) list(dir string) []string {
 // forget drops the listing (a file was made in it).
 func (f *folder) forget() { f.read = false }
 
-// sidecarFor is the sidecar to write a photo's names into: the one it has
-// (a photo's own NAME.EXT.xmp, or NAME.xmp), by the name it has on disk
-// (macOS and Windows find a file under any case), else a new NAME.xmp for
-// a raw file (as Lightroom, Capture One and Photo Mechanic name them) and
+// sidecarFor is the sidecar to write a photo's names into: the one it has,
+// found as the reader finds it (xmp.Sidecars: NAME.EXT.xmp, else NAME.xmp,
+// as named), by the name it has on disk (macOS and Windows find a file
+// under any case: writing keeps its own name); else a new NAME.xmp for a
+// raw file (as Lightroom, Capture One and Photo Mechanic name them) and
 // NAME.EXT.xmp for others (as digiKam and darktable do). A JPEG beside a raw
 // file of the same name leaves NAME.xmp to the raw file.
 func sidecarFor(path string, f *folder) string {
 	dir, base := filepath.Dir(path), filepath.Base(path)
 	names := f.list(dir)
-	find := func(want string) string { // as named, else in any case
+	// the sidecar called want, if the disk finds one by that name, by
+	// the name it has
+	onDisk := func(want string) string {
+		fi, err := os.Lstat(filepath.Join(dir, want))
+		if err != nil {
+			return ""
+		}
 		for _, n := range names {
 			if n == want {
 				return filepath.Join(dir, n)
 			}
 		}
 		for _, n := range names {
-			if strings.EqualFold(n, want) {
+			if g, err := os.Lstat(filepath.Join(dir, n)); err == nil && strings.EqualFold(n, want) && os.SameFile(fi, g) {
 				return filepath.Join(dir, n)
 			}
 		}
-		return ""
+		return filepath.Join(dir, want)
 	}
-	if own := find(base + ".xmp"); own != "" {
-		return own
+	for _, s := range []string{base + ".xmp", base + ".XMP"} {
+		if own := onDisk(s); own != "" {
+			return own
+		}
 	}
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	// a raw file of this name beside it: NAME.xmp is that file's (and two
@@ -102,8 +112,10 @@ func sidecarFor(path string, f *folder) string {
 			return path + ".xmp"
 		}
 	}
-	if shared := find(stem + ".xmp"); shared != "" {
-		return shared
+	for _, s := range []string{stem + ".xmp", stem + ".XMP"} {
+		if shared := onDisk(s); shared != "" {
+			return shared
+		}
 	}
 	if imageio.IsRawPath(path) {
 		return filepath.Join(dir, stem+".xmp")
@@ -265,12 +277,12 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			return nil
 		}
 		if gone {
-			if err := os.Remove(side); err != nil {
+			if err := removeAsRead(side, was, before); err != nil {
 				note(&res.Failed, "%s, which Archivis made and now holds nothing, can't be removed: %v", side, err)
 				return nil
 			}
 			logf("removed %s: Archivis made it, and it holds nothing now\n", side)
-		} else if err := writeOver(side, after, was); err != nil {
+		} else if err := writeOver(side, after, was, before); err != nil {
 			note(&res.Failed, "%s can't be written: %v", side, err)
 			return nil
 		} else if f.forget(); len(w.Faces) == 0 {
@@ -297,10 +309,34 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	return nil
 }
 
+// errChangedMeanwhile: a sidecar changed between being read and written.
+var errChangedMeanwhile = errors.New("it changed meanwhile: written next time")
+
+// asRead checks that path is still the file read (was, read): the same
+// size, date and bytes (an editor or a sync can keep the first two).
+func asRead(path string, was os.FileInfo, read []byte) error {
+	now, err := os.Lstat(path)
+	if err != nil || !now.Mode().IsRegular() || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime()) {
+		return errChangedMeanwhile
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, read) {
+		return errChangedMeanwhile
+	}
+	return nil
+}
+
+// removeAsRead removes path if it is still the file read.
+func removeAsRead(path string, was os.FileInfo, read []byte) error {
+	if err := asRead(path, was, read); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // writeOver writes b as path at once (through a file beside it, renamed
-// over it), keeping its permissions; it refuses if path changed since was
-// (nil: it was not there) was read.
-func writeOver(path string, b []byte, was os.FileInfo) error {
+// over it), keeping its permissions; it refuses if path is not the file
+// read (was, read; was nil: none was there).
+func writeOver(path string, b []byte, was os.FileInfo, read []byte) error {
 	mode := fs.FileMode(0o644)
 	if was != nil {
 		mode = was.Mode().Perm()
@@ -325,12 +361,12 @@ func writeOver(path string, b []byte, was os.FileInfo) error {
 	if err := os.Chmod(name, mode); err != nil {
 		return err
 	}
-	now, err := os.Lstat(path)
-	switch {
-	case was == nil && err == nil:
-		return errors.New("a sidecar appeared there meanwhile: written next time")
-	case was != nil && (err != nil || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime())):
-		return errors.New("it changed meanwhile: written next time")
+	if was == nil {
+		if _, err := os.Lstat(path); err == nil {
+			return errors.New("a sidecar appeared there meanwhile: written next time")
+		}
+	} else if err := asRead(path, was, read); err != nil {
+		return err
 	}
 	return replaceFile(name, path)
 }

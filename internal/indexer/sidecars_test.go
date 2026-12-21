@@ -52,6 +52,12 @@ func TestSidecarFor(t *testing.T) {
 	}
 	touch("A.CR2", "B.JPG", "C.CR2", "C.JPG", "D.JPG", "D.JPG.xmp", "E.jpg", "E.xmp", "F.jpg", "F.NEF", "F.xmp",
 		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP", "J.JPG", "j.jpg.xmp", "K.jpg", "k.cr2")
+	// a disk that finds a file under any case (macOS, Windows) finds
+	// j.jpg.xmp as J.JPG.xmp, as the reader does; another does not
+	jSidecar := "J.JPG.xmp"
+	if _, err := os.Lstat(filepath.Join(dir, "j.JPG.XMP")); err == nil {
+		jSidecar = "j.jpg.xmp"
+	}
 	for photo, want := range map[string]string{
 		"A.CR2":    "A.xmp",        // a raw file: NAME.xmp, as Lightroom names it
 		"B.JPG":    "B.JPG.xmp",    // others: NAME.EXT.xmp
@@ -64,7 +70,7 @@ func TestSidecarFor(t *testing.T) {
 		"G.CR2":    "G.CR2.xmp",    // two raw files can't share one
 		"H[1].jpg": "H[1].jpg.xmp", // a name with brackets still sees its pair
 		"I.heic":   "I.XMP",        // by its name on disk
-		"J.JPG":    "j.jpg.xmp",    // in any case, as macOS and Windows find it
+		"J.JPG":    jSidecar,       // as the reader finds it: in any case where the disk finds it so
 		"K.jpg":    "K.jpg.xmp",    // a raw file of its name in another case
 	} {
 		var f folder
@@ -329,15 +335,30 @@ func TestWriteOverRefusesAChangedFile(t *testing.T) {
 	os.WriteFile(p, []byte("old"), 0o644)
 	was, _ := os.Stat(p)
 	os.WriteFile(p, []byte("theirs, newer"), 0o644)
-	if err := writeOver(p, []byte("mine"), was); err == nil || read(t, p) != "theirs, newer" {
+	if err := writeOver(p, []byte("mine"), was, []byte("old")); err == nil || read(t, p) != "theirs, newer" {
 		t.Fatalf("%v %q", err, read(t, p))
+	}
+	// changed with its size and date kept, as an editor or a sync can
+	r := filepath.Join(dir, "r.xmp")
+	os.WriteFile(r, []byte("abc"), 0o644)
+	rWas, _ := os.Stat(r)
+	os.WriteFile(r, []byte("xyz"), 0o644)
+	os.Chtimes(r, rWas.ModTime(), rWas.ModTime())
+	if err := writeOver(r, []byte("mine"), rWas, []byte("abc")); err == nil || read(t, r) != "xyz" {
+		t.Fatalf("same size and date, other bytes: %v %q", err, read(t, r))
+	}
+	if err := removeAsRead(r, rWas, []byte("abc")); err == nil || read(t, r) != "xyz" {
+		t.Fatalf("removed though changed: %v", err)
+	}
+	if err := removeAsRead(r, rWas, []byte("xyz")); err != nil || regular(r) {
+		t.Fatalf("not removed as read: %v", err)
 	}
 	q := filepath.Join(dir, "b.xmp")
 	os.WriteFile(q, []byte("appeared"), 0o644)
-	if err := writeOver(q, []byte("mine"), nil); err == nil || read(t, q) != "appeared" {
+	if err := writeOver(q, []byte("mine"), nil, nil); err == nil || read(t, q) != "appeared" {
 		t.Fatalf("%v", err)
 	}
-	if err := writeOver(filepath.Join(dir, "c.xmp"), []byte("mine"), nil); err != nil || read(t, filepath.Join(dir, "c.xmp")) != "mine" {
+	if err := writeOver(filepath.Join(dir, "c.xmp"), []byte("mine"), nil, nil); err != nil || read(t, filepath.Join(dir, "c.xmp")) != "mine" {
 		t.Fatal(err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".*archivis*")); len(left) != 0 {

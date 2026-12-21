@@ -82,6 +82,12 @@ func TestSidecarCandidates(t *testing.T) {
 	if n, _ := st.SidecarsWritten(); n != 2 {
 		t.Fatalf("written %d", n)
 	}
+	// every name kept, the file's: recorded (not tried again), but Archivis
+	// wrote nothing there
+	st.RecordSidecar(rs[2].Photo.ID, "/sc/2.jpg.xmp", "d2", nil)
+	if n, _ := st.SidecarsWritten(); n != 2 {
+		t.Fatalf("counted one Archivis wrote nothing into: %d", n)
+	}
 	st.RecordSidecar(rs[3].Photo.ID, "", "", nil)
 	if w, err := st.SidecarOf(rs[3].Photo.ID); w != nil || err != nil {
 		t.Fatalf("forgotten: %+v %v", w, err)
