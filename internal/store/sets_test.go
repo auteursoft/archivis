@@ -193,3 +193,61 @@ func TestSetsPassToTwin(t *testing.T) {
 		t.Fatal("the set lost the photo instead of passing it to its twin")
 	}
 }
+
+// Set names are one in any case as Unicode has it (as account names are):
+// SQLite's NOCASE folds ASCII only.
+func TestSetNamesUnicode(t *testing.T) {
+	st, _ := flagFixture(t, 1)
+	alice := mustUser(t, st, "alice", RoleEditor)
+	if _, err := st.CreateSet(alice, "Ärzte"); err != nil {
+		t.Fatal(err)
+	}
+	for _, same := range []string{"ärzte", "ÄRZTE"} {
+		if _, err := st.CreateSet(alice, same); !errors.Is(err, ErrSetExists) {
+			t.Errorf("%s: %v", same, err)
+		}
+	}
+	if _, err := st.CreateSet(alice, "Straße"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSet(alice, "STRASSE"); !errors.Is(err, ErrSetExists) {
+		t.Errorf("STRASSE: %v", err)
+	}
+	if x, err := st.SetByName(alice, "ärzte"); err != nil || x == nil || x.Name != "Ärzte" {
+		t.Fatalf("by name: %+v %v", x, err)
+	}
+	other, _ := st.CreateSet(alice, "Other")
+	if err := st.RenameSet(other, "äRZTE"); err == nil {
+		t.Fatal("renamed onto another set's name")
+	}
+	bob := mustUser(t, st, "bob", RoleEditor)
+	if _, err := st.CreateSet(bob, "ärzte"); err != nil {
+		t.Fatalf("another account's set of that name: %v", err)
+	}
+}
+
+// Sets made before names had their key get it when the catalogue opens.
+func TestSetKeysFilledIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP INDEX sets_owner_key`, `ALTER TABLE sets DROP COLUMN name_key`,
+		`INSERT INTO sets (owner_id, name, created_at, updated_at) VALUES (1, 'Ärzte', 1, 1), (2, 'ärzte', 1, 1)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if x, _ := st.SetByName(1, "ÄRZTE"); x == nil || x.Name != "Ärzte" {
+		t.Fatalf("by name: %+v", x)
+	}
+	if _, err := st.CreateSet(1, "ärzte"); !errors.Is(err, ErrSetExists) {
+		t.Fatalf("not unique: %v", err)
+	}
+}

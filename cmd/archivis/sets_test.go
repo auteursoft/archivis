@@ -54,6 +54,14 @@ func TestSetsCommand(t *testing.T) {
 		if err := run("add", "book picks", "1"); err == nil || !strings.Contains(err.Error(), "several sets") {
 			t.Fatalf("an ambiguous name: %v", err)
 		}
+		// accounts and sets are named in any case, as Unicode has it
+		st.CreateUser("straße", store.RoleEditor, "x")
+		if err := setsCmd(st, []string{"create", "Ärzte"}, "STRASSE", &out); err != nil {
+			t.Fatalf("an account in another case: %v", err)
+		}
+		if err := run("add", "ÄRZTE", "1"); err != nil {
+			t.Fatalf("a set in another case: %v", err)
+		}
 	})
 	// list and export take --set
 	dest := filepath.Join(t.TempDir(), "picks")

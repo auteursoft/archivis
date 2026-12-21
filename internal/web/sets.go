@@ -115,7 +115,7 @@ func (s *Server) handleSet(w http.ResponseWriter, r *http.Request) {
 		f.Source = "" // picked by hand: memes and screenshots too, unless the filter says otherwise
 	}
 	text := strings.TrimSpace(r.URL.Query().Get("q"))
-	p := &page{Title: x.Name, Nav: "sets", Filter: f, Query: text}
+	p := &page{Title: x.Name, Nav: "sets", Filter: f, Query: text, SearchIn: path, SearchWhat: "set"}
 	s.filterForm(r, p, path)
 	p.Params["reset"] = path
 	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: !v.Accounts || x.Owner == v.User,

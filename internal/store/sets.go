@@ -76,7 +76,7 @@ func (s *Store) CreateSet(owner int64, name string) (int64, error) {
 		return 0, err
 	}
 	now := time.Now().Unix()
-	r, err := s.DB.Exec(`INSERT INTO sets (owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`, owner, name, now, now)
+	r, err := s.DB.Exec(`INSERT INTO sets (owner_id, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, owner, name, NameKey(name), now, now)
 	if isUnique(err) {
 		return 0, ErrSetExists
 	}
@@ -128,7 +128,7 @@ func (s *Store) SetByName(owner int64, name string) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	xs, err := s.querySets(`WHERE s.owner_id = ? AND s.name = ? COLLATE NOCASE`, owner, name)
+	xs, err := s.querySets(`WHERE s.owner_id = ? AND s.name_key = ?`, owner, NameKey(name))
 	if err != nil || len(xs) == 0 {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (s *Store) RenameSet(id int64, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`UPDATE sets SET name = ?, updated_at = ? WHERE id = ?`, name, time.Now().Unix(), id)
+	_, err = s.DB.Exec(`UPDATE sets SET name = ?, name_key = ?, updated_at = ? WHERE id = ?`, name, NameKey(name), time.Now().Unix(), id)
 	if isUnique(err) {
 		return errors.New("its owner already has a set of that name")
 	}
@@ -273,4 +273,40 @@ func (s *Store) InSet(id int64, ids []int64) (map[int64]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// fillSetKeys gives sets made before names had their key (NameKey) one,
+// before the index that keeps them unique is made; it drops the index on
+// names in ASCII case that it replaces.
+func fillSetKeys(db *sql.DB) error {
+	if _, err := db.Exec(`DROP INDEX IF EXISTS sets_owner_name`); err != nil {
+		return err
+	}
+	rows, err := db.Query(`SELECT id, name FROM sets WHERE name_key = ''`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil // a new catalogue: the schema makes it
+		}
+		return err
+	}
+	keys := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return err
+		}
+		keys[id] = NameKey(name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, k := range keys {
+		if _, err := db.Exec(`UPDATE sets SET name_key = ? WHERE id = ?`, k, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -144,15 +144,16 @@ func setOwner(st *store.Store, user string) (int64, error) {
 		}
 		return 0, nil
 	}
-	for _, u := range users {
-		if strings.EqualFold(u.Name, user) {
+	for _, u := range users { // in any case, as accounts are named (NameKey)
+		if store.NameKey(u.Name) == store.NameKey(user) {
 			return u.ID, nil
 		}
 	}
 	return 0, fmt.Errorf("no account %q (see archivis users)", user)
 }
 
-// findSet is the set named by its number or its name (any case).
+// findSet is the set named by its number or its name (in any case, as
+// Unicode has it: NameKey).
 func findSet(st *store.Store, ref string) (*store.Set, error) {
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 		if x, err := st.Set(id); err != nil || x != nil {
@@ -165,7 +166,7 @@ func findSet(st *store.Store, ref string) (*store.Set, error) {
 	}
 	var hits []store.Set
 	for _, x := range sets {
-		if strings.EqualFold(x.Name, strings.Join(strings.Fields(ref), " ")) {
+		if store.NameKey(x.Name) == store.NameKey(strings.Join(strings.Fields(ref), " ")) {
 			hits = append(hits, x)
 		}
 	}

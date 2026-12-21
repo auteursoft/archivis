@@ -409,17 +409,20 @@ var funcs = template.FuncMap{
 }
 
 type page struct {
-	Title  string
-	Nav    string
-	Stats  store.Stats
-	Filter store.Filter
-	Query  string
-	Error  string
-	Data   any
-	People []store.Person
-	Tags   []store.Tag
-	Params map[string]string
-	Years  []int // years with photos, for the filter form's year pickers
+	// SearchIn: the header searches within this page's photos (a set's),
+	// SearchWhat says what they are; "": the whole catalogue (or an album)
+	SearchIn, SearchWhat string
+	Title                string
+	Nav                  string
+	Stats                store.Stats
+	Filter               store.Filter
+	Query                string
+	Error                string
+	Data                 any
+	People               []store.Person
+	Tags                 []store.Tag
+	Params               map[string]string
+	Years                []int // years with photos, for the filter form's year pickers
 
 	User    *store.User // signed in; nil without accounts
 	CanEdit bool        // may change labels, rate and download originals

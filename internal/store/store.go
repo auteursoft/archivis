@@ -324,15 +324,18 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 -- Sets (sets.go): photos people put together by hand, from any folder.
 -- Each belongs to the account that made it (owner_id 0: everyone, without
 -- accounts), private to it until shared.
+-- name_key: the name in any case as Unicode has it (NameKey); one owner's
+-- set names are unique so, where SQLite's NOCASE folds ASCII only
 CREATE TABLE IF NOT EXISTS sets (
 	id         INTEGER PRIMARY KEY,
 	owner_id   INTEGER NOT NULL,
 	name       TEXT NOT NULL,
 	shared     INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
+	updated_at INTEGER NOT NULL,
+	name_key   TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS sets_owner_name ON sets(owner_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS sets_owner_key ON sets(owner_id, name_key);
 CREATE TABLE IF NOT EXISTS set_photos (
 	set_id   INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
 	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -397,6 +400,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
 	if err := addMissingColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating catalogue: %w", err)
+	}
+	if err := fillSetKeys(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}

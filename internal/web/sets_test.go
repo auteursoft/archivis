@@ -201,3 +201,26 @@ func TestSetShowsMemes(t *testing.T) {
 		t.Fatal("the filter does not hide it")
 	}
 }
+
+// On a set's page the header searches within the set; choosing photos to
+// take out goes page by page, as the set's pages do.
+func TestSetPageSearchAndEditPages(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	ids := starPhotos(t, cat, 125)
+	b := &browser{t: t, h: s.Handler()}
+	id, err := cat.Store.CreateSet(0, "Many")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Store.AddToSet(id, 0, ids); err != nil {
+		t.Fatal(err)
+	}
+	set := fmt.Sprintf("/set/%d", id)
+	mustContain(t, "set page", b.do("GET", set, nil).Body.String(), `<form class="search" action="`+set+`"`, "Search this set")
+	if strings.Contains(b.do("GET", "/", nil).Body.String(), "Search this set") {
+		t.Fatal("the Photos page searches a set")
+	}
+	edit := b.do("GET", set+"?edit=1", nil).Body.String()
+	mustContain(t, "edit view", edit, `href="`+set+`?edit=1&amp;page=1"`, "Next →")
+	mustContain(t, "edit view, page 2", b.do("GET", set+"?edit=1&page=1", nil).Body.String(), `href="`+set+`?edit=1&amp;page=0"`, "← Previous", `name="id"`)
+}
