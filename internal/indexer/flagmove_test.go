@@ -1443,6 +1443,11 @@ func TestApplyFlagsLostMoveStaysAFailure(t *testing.T) {
 				if err := os.Chtimes(f.src("a.jpg"), at, at); err != nil {
 					t.Fatal(err)
 				}
+				// a dry run changes nothing, the note included
+				f.apply(FlagApplyOptions{DryRun: true})
+				if len(f.movesStarted()) != 1 {
+					t.Fatalf("a dry run settled the note")
+				}
 				a := f.apply(FlagApplyOptions{})
 				if len(a.Failed) != 0 {
 					t.Fatalf("with the file back: %+v", a)
@@ -1460,6 +1465,31 @@ func TestApplyFlagsLostMoveStaysAFailure(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// What is at a lost move's catalogued path must be the file for its note to
+// go: a folder or a link there is not, and the note stays (so that nothing
+// takes the photo for deleted).
+func TestApplyFlagsLostMoveNotSettledByAFolderOrLink(t *testing.T) {
+	for _, kind := range []string{"folder", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "stays.jpg": "c"})
+			f.flag("a.jpg", store.FlagSlow)
+			dst := f.stoppedMove("a.jpg", store.FlagSlow)
+			os.Remove(dst)
+			if kind == "folder" {
+				if err := os.Mkdir(f.src("a.jpg"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink(f.src("stays.jpg"), f.src("a.jpg")); err != nil {
+				t.Skipf("no symlinks here: %v", err)
+			}
+			a := f.apply(FlagApplyOptions{})
+			if len(a.Slow) != 0 || len(f.movesStarted()) != 1 {
+				t.Fatalf("%+v; noted %v", a, f.movesStarted())
+			}
+		})
 	}
 }
 

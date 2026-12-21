@@ -391,12 +391,13 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			m, was := started[p.ID]
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
 			// whatever happens next, the note of a move goes once the
-			// file is (still, or again) where the catalogue has it, and
-			// what a stopped run left at dest (a second name of the
-			// file, or a copy) is no longer there: that waits for the
-			// next run, which knows it by the note
+			// file is (still, or again) where the catalogue has it (a
+			// file, not a folder or a link), and what a stopped run left
+			// at dest (a second name of the file, or a copy) is no longer
+			// there: that waits for the next run, which knows it by the
+			// note
 			settle := func() {
-				if exists(p.Path) && !(ours && exists(dest)) {
+				if fi, err := os.Lstat(p.Path); err == nil && fi.Mode().IsRegular() && !(ours && exists(dest)) {
 					st.EndMove(p.ID)
 				}
 			}
@@ -411,7 +412,9 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				}
 				// not moved now (its file put back with a new date, say,
 				// which the next index reads again), but back in place
-				settle()
+				if !o.DryRun {
+					settle()
+				}
 				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
 				continue
 			}
