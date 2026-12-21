@@ -1,0 +1,243 @@
+"""Tests of the page assembly (python -m unittest discover -s docs/_ext)."""
+
+import os
+import tempfile
+import textwrap
+import unittest
+
+from includes import (IncludeError, Site, Source, commands, commands_page, toctrees)
+
+REPO = "https://github.com/example/repo"
+
+
+def md(s: str) -> str:
+    return textwrap.dedent(s).lstrip("\n")
+
+
+GUIDE = md("""
+    # Guide
+
+    Intro, see [Setup](#setup) and [the end](#the-end).
+
+    ## Setup
+
+    Text with a [link to the
+    end](#the-end) and `[code](#the-end)` and [a tool](tools/x.sh).
+
+    ```sh
+    # not a heading
+    see [this](#the-end)
+    ```
+
+    ### Details
+
+    - a list
+
+      ~~~
+      ## also not a heading
+      ~~~
+
+    ## Same name
+
+    ## Same name
+
+    ## The end
+
+    Back to [Setup](#setup), [other](OTHER.md), [web](https://example.com/x#y).
+    """)
+
+OTHER = md("""
+    # Other
+
+    Read [GUIDE.md](GUIDE.md#setup) and [GUIDE.md](GUIDE.md).
+    """)
+
+
+class Repo:
+    """A temporary repository with guides, and a Site over it."""
+
+    def __init__(self, test, files):
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        self.root = os.path.join(tmp.name, "repo")
+        os.mkdir(self.root)
+        with open(os.path.join(tmp.name, "OUTSIDE.md"), "w", encoding="utf-8") as f:
+            f.write("# Outside\n")
+        for name, text in files.items():
+            with open(os.path.join(self.root, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.site = Site(self.root, REPO, "main")
+
+    def build(self, pages):
+        for uri, text in pages.items():
+            self.site.assemble(uri, md(text))
+        self.site.index()
+        self.site.check_coverage()
+        return self.site
+
+
+def page(spec: str, fallback: str = "fallback text") -> str:
+    return f"<!-- include: {spec} -->\n{fallback}\n<!-- end include -->\n"
+
+
+FULL = {
+    "a/guide.md": page("GUIDE.md#guide intro") + page("GUIDE.md#setup"),
+    "b/rest.md": page("GUIDE.md#same-name") + page("GUIDE.md#same-name-1") + page("GUIDE.md#the-end"),
+    "other.md": page("OTHER.md"),
+}
+
+
+class SourceTest(unittest.TestCase):
+    def test_headings_skip_code_and_take_github_anchors(self):
+        s = Source("GUIDE.md", GUIDE)
+        self.assertEqual([(h.level, h.slug) for h in s.headings],
+                         [(1, "guide"), (2, "setup"), (3, "details"), (2, "same-name"),
+                          (2, "same-name-1"), (2, "the-end")])
+
+    def test_span(self):
+        s = Source("GUIDE.md", GUIDE)
+        start, end, inside = s.span("setup", False)
+        self.assertEqual([h.slug for h in inside], ["setup", "details"])  # to the next ##, with its ###
+        self.assertEqual(s.lines[end], "## Same name")
+        _, _, inside = s.span("guide", True)
+        self.assertEqual([h.slug for h in inside], ["guide"])  # intro: up to the first heading below
+        _, end, inside = s.span(None, False)
+        self.assertEqual((end, len(inside)), (len(s.lines), 6))  # the whole file
+        with self.assertRaisesRegex(IncludeError, "no heading with the anchor #nope"):
+            s.span("nope", False)
+        with self.assertRaisesRegex(IncludeError, "needs an anchor"):
+            s.span(None, True)
+
+
+class AssembleTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self, {"GUIDE.md": GUIDE, "OTHER.md": OTHER})
+
+    def test_headings_shift_to_the_page(self):
+        site = self.repo.build(FULL)
+        out = site.render("a/guide.md")
+        self.assertIn("# Guide\n", out)
+        self.assertIn("\n## Setup\n", out)  # a second include, with no heading of the page's own, is H2
+        self.assertIn("\n### Details\n", out)
+        self.assertNotIn("fallback text", out)
+        rest = site.render("b/rest.md")
+        self.assertTrue(rest.startswith("# Same name\n"), rest)  # a section's heading becomes the title
+        self.assertIn("\n## Same name\n", rest)
+        self.assertIn("\n## The end\n", rest)
+        self.assertEqual(site.pages["b/rest.md"].title, "Same name")
+
+    def test_under_the_pages_own_heading(self):
+        site = self.repo.build({
+            "x.md": "# Mine\n\n## Part\n\n" + page("GUIDE.md#setup"),
+            "y.md": page("GUIDE.md#guide intro") + page("GUIDE.md#same-name") + page("GUIDE.md#same-name-1")
+                    + page("GUIDE.md#the-end") + page("OTHER.md"),
+        })
+        out = site.render("x.md")
+        self.assertTrue(out.startswith("# Mine\n"))
+        self.assertIn("\n### Setup\n", out)  # one level below the page's own last heading
+        self.assertIn("\n#### Details\n", out)
+
+    def test_code_is_left_alone(self):
+        out = self.repo.build(FULL).render("a/guide.md")
+        self.assertIn("\n# not a heading\n", out)
+        self.assertIn("see [this](#the-end)\n", out)  # links in fenced code are not rewritten
+        self.assertIn("## also not a heading", out)
+        self.assertIn("`[code](#the-end)`", out)  # nor in inline code
+
+    def test_links(self):
+        site = self.repo.build(FULL)
+        guide = site.render("a/guide.md")
+        self.assertIn("see [Setup](#setup) and [the end](../b/rest.md#the-end)", guide)
+        self.assertIn("[link to the\nend](../b/rest.md#the-end)", guide)  # link text over two lines
+        self.assertIn(f"[a tool]({REPO}/blob/main/tools/x.sh)", guide)  # other files: on GitHub
+        rest = site.render("b/rest.md")
+        self.assertIn("Back to [Setup](../a/guide.md#setup)", rest)
+        self.assertIn("[other](../other.md)", rest)  # a whole page, without an anchor
+        self.assertIn("[web](https://example.com/x#y)", rest)
+        other = site.render("other.md")
+        # a link named after the file reads as the page it now is
+        self.assertIn("Read [Setup](a/guide.md#setup) and [Guide](a/guide.md).", other)
+
+    def test_duplicate_headings_land_on_their_pages(self):
+        site = self.repo.build(FULL)
+        self.assertEqual(site.where[("GUIDE.md", "same-name")], ("b/rest.md", "same-name"))
+        self.assertEqual(site.where[("GUIDE.md", "same-name-1")], ("b/rest.md", "same-name-1"))
+
+    def test_a_section_on_no_page_stops_the_build(self):
+        pages = dict(FULL, **{"b/rest.md": page("GUIDE.md#same-name") + page("GUIDE.md#the-end")})
+        with self.assertRaisesRegex(IncludeError, r"on no page[\s\S]*GUIDE.md#same-name-1 \(## Same name\)"):
+            self.repo.build(pages)
+
+    def test_a_section_on_two_pages_stops_the_build(self):
+        pages = dict(FULL, **{"c.md": page("GUIDE.md#details")})
+        with self.assertRaisesRegex(IncludeError, "GUIDE.md#details is on two pages"):
+            self.repo.build(pages)
+
+    def test_bad_directives(self):
+        with self.assertRaisesRegex(IncludeError, "has no <!-- end include -->"):
+            self.repo.site.assemble("p.md", "<!-- include: GUIDE.md -->\ntext\n")
+        with self.assertRaisesRegex(IncludeError, "no file MISSING.md"):
+            self.repo.site.assemble("p.md", page("MISSING.md"))
+        with self.assertRaisesRegex(IncludeError, "no file ../OUTSIDE.md"):  # it exists, but not in the repository
+            self.repo.site.assemble("p.md", page("../OUTSIDE.md"))
+
+    def test_a_directive_in_code_is_text(self):
+        text = "# Page\n\n```markdown\n" + page("GUIDE.md#setup") + "```\n"
+        p = self.repo.site.assemble("p.md", text)
+        self.assertEqual(p.sources, set())
+        self.assertEqual("\n".join(l.text for l in p.lines), text)
+
+    def test_a_link_to_a_missing_heading_stops_the_build(self):
+        repo = Repo(self, {"G.md": "# G\n\nSee [x](#nowhere).\n"})
+        site = repo.build({"g.md": page("G.md")})
+        with self.assertRaisesRegex(IncludeError, "has no heading #nowhere"):
+            site.render("g.md")
+
+    def test_edit_links(self):
+        site = self.repo.build(dict(FULL, **{"other.md": "# Mine\n\n" + page("OTHER.md")}))
+        self.assertEqual(site.edit_url("a/guide.md"), f"{REPO}/edit/main/GUIDE.md")
+        self.assertIsNone(site.edit_url("other.md"))  # it has words of its own: edit the page
+        self.assertIsNone(site.edit_url("none.md"))
+
+
+USAGE = md("""
+    Archivis — test
+
+    Usage: archivis <command> [flags]
+
+    Commands:
+      index        catalogue photos
+      version      which build this is
+
+    Global flags (all commands):
+      --data DIR   data directory
+      --threads    threads per model
+    """)
+
+
+class CommandsTest(unittest.TestCase):
+    def test_commands(self):
+        self.assertEqual(commands(USAGE), [("index", "catalogue photos"), ("version", "which build this is")])
+        with self.assertRaises(IncludeError):
+            commands("no commands here")
+
+    def test_page(self):
+        helps = {"index": "archivis index — Catalogue.\n\nFlags:\n  -workers int\n    \tparallel photos (default 12)\n"
+                          "  -min-bytes int\n    \tskip small files (default 4096)\n",
+                 "version": "archivis 2fea0f4, committed 2026-12-13\n"}  # version prints itself, not help
+        out = commands_page(USAGE, helps)
+        self.assertIn("## archivis index\n\nCatalogue photos.\n\n```text\narchivis index — Catalogue.", out)
+        self.assertIn("parallel photos (default: set from the number of CPU cores)", out)
+        self.assertIn("skip small files (default 4096)", out)  # other defaults stay
+        self.assertIn("## archivis version\n\nWhich build this is.\n", out)  # no flags: no block
+        self.assertNotIn("## archivis version\n\nWhich build this is.\n\n```", out)
+
+
+class NavTest(unittest.TestCase):
+    def test_toctrees(self):
+        out = toctrees([("Start", ["a", "B <b>"])])
+        self.assertEqual(out, "\n```{toctree}\n:hidden:\n:caption: Start\n\na\nB <b>\n```\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
