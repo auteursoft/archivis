@@ -133,11 +133,14 @@ func (f Filter) where() (string, []any) {
 	}
 	// uncorrelated: the condition is also used inside a subquery over
 	// another alias of photos (stacking), where "photos." would be wrong
+	// copies by whole-content fingerprints only (32 digits): an old
+	// size-and-edges one (24) can be shared by other pictures
+	const copied = "SELECT fingerprint FROM photos WHERE length(fingerprint) = 32 GROUP BY fingerprint HAVING COUNT(*) > 1"
 	switch f.Copies {
 	case "one":
-		add("fingerprint NOT IN (SELECT fingerprint FROM photos GROUP BY fingerprint HAVING COUNT(*) > 1)")
+		add("fingerprint NOT IN (" + copied + ")")
 	case "many":
-		add("fingerprint IN (SELECT fingerprint FROM photos GROUP BY fingerprint HAVING COUNT(*) > 1)")
+		add("fingerprint IN (" + copied + ")")
 	}
 	switch f.Source {
 	case "photos":

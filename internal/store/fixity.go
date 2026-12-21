@@ -85,8 +85,23 @@ type FixityFailure struct {
 // FixityFailures lists the photos whose last check found their content
 // changed (with size and date as catalogued).
 func (s *Store) FixityFailures(limit int) ([]FixityFailure, error) {
+	return s.FixityFailuresUnder("", limit)
+}
+
+// FixityFailuresUnder is FixityFailures of the photos below dir ("" for
+// all): chosen below it before the limit, not among the latest of all.
+func (s *Store) FixityFailuresUnder(dir string, limit int) ([]FixityFailure, error) {
+	where, args := "", []any{}
+	if dir != "" {
+		var parts []string
+		for _, r := range dirRanges(dir) {
+			parts = append(parts, "(p.path >= ? AND p.path < ?)")
+			args = append(args, r[0], r[1])
+		}
+		where = " AND (" + strings.Join(parts, " OR ") + ")"
+	}
 	rows, err := s.DB.Query(`SELECT p.id, p.path, x.checked_at FROM fixity x JOIN photos p ON p.id = x.photo_id
-		WHERE x.ok = 0 AND x.fingerprint = p.fingerprint ORDER BY x.checked_at DESC, p.id LIMIT ?`, limit)
+		WHERE x.ok = 0 AND x.fingerprint = p.fingerprint`+where+` ORDER BY x.checked_at DESC, p.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +124,7 @@ type FixityStatus struct {
 	Checked  int   // checked with their current content
 	Since    int64 // the oldest of those checks (0: none)
 	Failed   int   // whose content no longer matches
-	OneCopy  int   // with no other copy of their content catalogued
+	OneCopy  int   // with no other copy of their content catalogued (as CopiesOf)
 	Checked7 int   // checked in the last 7 days
 }
 
@@ -129,15 +144,17 @@ func (s *Store) FixityStatusOf(dir string) (FixityStatus, error) {
 		COALESCE(SUM(x.fingerprint = p.fingerprint), 0),
 		COALESCE(MIN(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at END), 0),
 		COALESCE(SUM(x.fingerprint = p.fingerprint AND x.ok = 0), 0),
-		COALESCE(SUM(NOT EXISTS (SELECT 1 FROM photos q WHERE q.fingerprint = p.fingerprint AND q.id != p.id)), 0),
+		COALESCE(SUM(length(p.fingerprint) != 32 OR NOT EXISTS (SELECT 1 FROM photos q WHERE q.fingerprint = p.fingerprint AND q.id != p.id)), 0),
 		COALESCE(SUM(x.fingerprint = p.fingerprint AND x.checked_at >= ?1), 0)
 		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id `+where, args...).
 		Scan(&st.Photos, &st.Checked, &st.Since, &st.Failed, &st.OneCopy, &st.Checked7)
 	return st, err
 }
 
-// CopiesOf lists the other photos with the same content as the photo id.
+// CopiesOf lists the other photos with the same content as the photo id:
+// by a whole-content fingerprint (an old size-and-edges one, 24 digits,
+// can be shared by other pictures, so shows no copy).
 func (s *Store) CopiesOf(id int64) ([]string, error) {
 	return s.strings(`SELECT q.path FROM photos p JOIN photos q ON q.fingerprint = p.fingerprint AND q.id != p.id
-		WHERE p.id = ? ORDER BY q.path`, id)
+		WHERE p.id = ? AND length(p.fingerprint) = 32 ORDER BY q.path`, id)
 }

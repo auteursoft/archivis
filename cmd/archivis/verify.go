@@ -103,21 +103,22 @@ func verifyStatus(st *store.Store, under string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "; %d in the last 7 days\n", s.Checked7)
 	fmt.Fprintf(w, "%d photos have no other copy catalogued (archivis list --copies one); a backup may still hold them\n", s.OneCopy)
-	fs, err := st.FixityFailures(1000)
+	if s.Failed == 0 {
+		fmt.Fprintln(w, "no photo's content was found changed")
+		return nil
+	}
+	if s.Failed == 1 {
+		fmt.Fprintln(w, "1 photo's content was found changed since it was catalogued:")
+	} else {
+		fmt.Fprintf(w, "%d photos' content was found changed since they were catalogued", s.Failed)
+		if s.Failed > 1000 {
+			fmt.Fprint(w, " (the latest 1000 listed)")
+		}
+		fmt.Fprintln(w, ":")
+	}
+	fs, err := st.FixityFailuresUnder(under, 1000)
 	if err != nil {
 		return err
-	}
-	if under != "" {
-		var in []store.FixityFailure
-		for _, f := range fs {
-			if store.InDir(f.Path, under) {
-				in = append(in, f)
-			}
-		}
-		fs = in
-	}
-	if len(fs) == 0 {
-		fmt.Fprintln(w, "no photo's content was found changed")
 	}
 	for _, f := range fs {
 		fmt.Fprintf(w, "CORRUPT  %s  (found %s): restore it from a backup\n", f.Path, time.Unix(f.CheckedAt, 0).Format("2006-01-02"))

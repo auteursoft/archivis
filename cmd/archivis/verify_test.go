@@ -49,7 +49,7 @@ func TestVerifyCommand(t *testing.T) {
 		t.Fatalf("a corrupted photo: %v\n%s", err, out)
 	}
 	out, err = verifyOut(t, func() error { return runVerify(g, []string{"status"}) })
-	if err != nil || !strings.Contains(out, "2 photos; 2 checked") || !strings.Contains(out, "CORRUPT  "+p) || !strings.Contains(out, "2 photos have no other copy") {
+	if err != nil || !strings.Contains(out, "2 photos; 2 checked") || !strings.Contains(out, "CORRUPT  "+p) || !strings.Contains(out, "2 photos have no other copy") || !strings.Contains(out, "1 photo's content was found changed") {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
 	if out, _ := verifyOut(t, func() error { return runVerify(g, []string{"status", "--collection", filepath.Join(root, "sub")}) }); strings.Contains(out, "CORRUPT") {
