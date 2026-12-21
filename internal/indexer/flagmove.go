@@ -305,6 +305,7 @@ var (
 	linkFile   = os.Link
 	renameFile = os.Rename
 	removeFile = os.Remove // the original, once its copy is in place
+	removeLeft = os.Remove // what a stopped move left at its destination
 )
 
 // ApplyFlags moves the files of the photos decided for slow storage and
@@ -342,6 +343,14 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 	if !o.DryRun {
 		if err := undoStoppedMoves(st, ms, roots, &a, logf); err != nil {
 			return a, err
+		}
+		// the notes undoing settled are gone; those it could not, stay
+		if ms, err = st.MovesStarted(); err != nil {
+			return a, err
+		}
+		clear(started)
+		for _, m := range ms {
+			started[m.Photo] = m
 		}
 	}
 	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
@@ -390,6 +399,22 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// there to show the file has gone from it
 			m, was := started[p.ID]
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
+			if was && !ours && m.From == p.Path && m.To != dest && exists(p.Path) && exists(m.To) {
+				// a stopped move of it to somewhere else (as the other
+				// kind of move, or before its location changed) left
+				// something there that is still there. Its note stays,
+				// so that a later run can still tell that file for this
+				// photo's, and no new move starts until it is settled
+				switch {
+				case m.Kind != flag && !o.DryRun:
+					// said already, by undoStoppedMoves
+				case m.Kind != flag:
+					a.Skipped = append(a.Skipped, SkippedMove{p.Path, fmt.Sprintf("an earlier run was stopped while moving it to %s, which a run first deals with", m.To)})
+				default:
+					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("an earlier run was stopped while moving it to %s, which is no longer where it goes, and what that run left there is still there: look at it, and remove it yourself", m.To)})
+				}
+				continue
+			}
 			// whatever happens next, the note of a move goes once the
 			// file is (still, or again) where the catalogue has it (a
 			// file, not a folder or a link), and what a stopped run left
@@ -619,7 +644,7 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 			switch {
 			case !exists(m.To):
 			case sameFile(m.From, m.To), stoppedCopy(m.From, m.To, p.Size, p.MTime, p.Fingerprint):
-				if err := os.Remove(m.To); err != nil {
+				if err := removeLeft(m.To); err != nil {
 					a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be removed: %v", m.To, err)})
 					continue
 				}

@@ -1726,3 +1726,86 @@ func TestApplyFlagsAfterAStoppedCopy(t *testing.T) {
 		})
 	}
 }
+
+// A move cut short leaves a note of where the file was going. While what it
+// left there is still there, the note stays, even when the photo is now to
+// go somewhere else: forgotten, or replaced by the note of a new move, that
+// file would no longer be known for this photo's.
+func TestApplyFlagsKeepsTheNoteOfAStoppedMoveElsewhere(t *testing.T) {
+	// a.jpg was being moved to slow storage, and a second name of it made
+	// there, when the run was stopped
+	setup := func(t *testing.T) (*flagMoveFixture, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+		f.flag("a.jpg", store.FlagSlow)
+		src, left := f.src("a.jpg"), filepath.Join(f.cold, "Archive1", "a.jpg")
+		os.MkdirAll(filepath.Dir(left), 0o755)
+		if err := os.Link(src, left); err != nil {
+			t.Skipf("no hard links here: %v", err)
+		}
+		if err := f.st.StartMove(f.ids["a.jpg"], store.FlagSlow, src, left); err != nil {
+			t.Fatal(err)
+		}
+		return f, left
+	}
+	t.Run("now flagged for deletion, and what was left can't be removed", func(t *testing.T) {
+		f, left := setup(t)
+		f.flag("a.jpg", store.FlagDelete)
+		old := removeLeft
+		t.Cleanup(func() { removeLeft = old })
+		removeLeft = func(p string) error { return &os.PathError{Op: "remove", Path: p, Err: syscall.EACCES} }
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "can't be removed") || len(a.Deleted) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || !exists(f.src("a.jpg")) || !exists(left) {
+			t.Fatalf("noted: %+v; the file there: %v", ms, exists(f.src("a.jpg")))
+		}
+		// once it can be removed, the next run settles it and then deletes
+		removeLeft = old
+		a = f.apply(FlagApplyOptions{})
+		if len(a.Failed) != 0 || len(a.Deleted) != 1 || exists(left) || len(f.movesStarted()) != 0 {
+			t.Fatalf("next run: %+v; noted: %v", a, f.movesStarted())
+		}
+	})
+	t.Run("still for slow storage, which has moved", func(t *testing.T) {
+		f, left := setup(t)
+		moved := filepath.Join(filepath.Dir(f.cold), "cold2")
+		os.MkdirAll(moved, 0o755)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, moved, true); err != nil {
+			t.Fatal(err)
+		}
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "which is no longer where it goes") || len(a.Slow) != 0 {
+			t.Fatalf("%+v", a)
+		}
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || f.path(f.ids["a.jpg"]) != f.src("a.jpg") {
+			t.Fatalf("noted: %+v; catalogued at %s", ms, f.path(f.ids["a.jpg"]))
+		}
+		if d := f.apply(FlagApplyOptions{DryRun: true}); len(d.Failed) != 1 || len(d.Slow) != 0 {
+			t.Fatalf("dry run: %+v", d)
+		}
+	})
+	t.Run("what was left is not this file's", func(t *testing.T) {
+		// undoing leaves it alone, says so, and forgets the move: the
+		// photo goes where it now should, in the same run
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+		f.flag("a.jpg", store.FlagSlow)
+		left := filepath.Join(f.cold, "Archive1", "a.jpg")
+		os.MkdirAll(filepath.Dir(left), 0o755)
+		os.WriteFile(left, []byte("zzz"), 0o644)
+		f.st.StartMove(f.ids["a.jpg"], store.FlagSlow, f.src("a.jpg"), left)
+		f.flag("a.jpg", store.FlagDelete)
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "remove it yourself") || len(a.Deleted) != 1 || !exists(left) {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("a dry run says so", func(t *testing.T) {
+		f, _ := setup(t)
+		f.flag("a.jpg", store.FlagDelete)
+		a := f.apply(FlagApplyOptions{DryRun: true})
+		if len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "which a run first deals with") || len(a.Deleted) != 0 {
+			t.Fatalf("%+v", a)
+		}
+	})
+}
