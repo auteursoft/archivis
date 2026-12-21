@@ -291,6 +291,9 @@ func TestBare(t *testing.T) {
 	if !Bare([]byte(NewSidecar)) {
 		t.Fatal("a new sidecar")
 	}
+	if !Bare([]byte(strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, "<!--  -->\n<rdf:Description rdf:about=\"\"/>", 1))) {
+		t.Fatal("an empty comment is nothing said")
+	}
 	withNames, _, _ := Merge(nil, turned(ada))
 	emptied, _, _ := Merge(withNames, Names{})
 	if Bare(withNames) || !Bare(emptied) {
@@ -304,6 +307,15 @@ func TestBare(t *testing.T) {
 		"not XML":         "<oops",
 		"no RDF":          `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Archivis"/>`,
 		"another element": strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `<rdf:Seq/>`, 1),
+		// what a person or another tool added, though no XMP property
+		"a comment":                  strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `<!-- shot for the Tribune --><rdf:Description rdf:about=""/>`, 1),
+		"a comment outside":          NewSidecar + "<!-- kept -->\n",
+		"an instruction":             strings.Replace(NewSidecar, "<x:xmpmeta", "<?tool note?>\n<x:xmpmeta", 1),
+		"an attribute on xmpmeta":    strings.Replace(NewSidecar, `x:xmptk="Archivis"`, `x:xmptk="Archivis" x:note="kept"`, 1),
+		"an attribute on RDF":        strings.Replace(NewSidecar, `<rdf:RDF `, `<rdf:RDF xmlns:z="urn:z" z:note="kept" `, 1),
+		"text in RDF":                strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, `kept<rdf:Description rdf:about=""/>`, 1),
+		"an element in the meta":     strings.Replace(NewSidecar, " </rdf:RDF>\n", " </rdf:RDF>\n <z:note xmlns:z=\"urn:z\"/>\n", 1),
+		"an element beside the meta": strings.Replace(NewSidecar, "<?xpacket end", "<z:note xmlns:z=\"urn:z\">kept</z:note>\n<?xpacket end", 1),
 	} {
 		if Bare([]byte(b)) {
 			t.Errorf("%s: bare", name)

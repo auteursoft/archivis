@@ -409,3 +409,41 @@ func TestWriteSidecarsKeepsThePairsDescription(t *testing.T) {
 		t.Fatal("the next index would read it again")
 	}
 }
+
+// A sidecar written before, and since deleted or left behind (the photo
+// moved), is not taken for up to date because the names are as they were:
+// they are written again beside the photo, and what is recorded follows.
+func TestWriteSidecarsWhenTheSidecarHasGone(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	r.label("a.jpg", "Ada", 0)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 {
+		t.Fatalf("again: %+v", res)
+	}
+	os.Remove(r.path("a.jpg.xmp"))
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || res.Unchanged != 0 || !strings.Contains(read(t, r.path("a.jpg.xmp")), "Ada") {
+		t.Fatalf("deleted: %+v", res)
+	}
+	// the photo moved to another folder, its sidecar left where it was
+	moved := r.path("sub/a.jpg")
+	os.MkdirAll(filepath.Dir(moved), 0o755)
+	os.Rename(r.path("a.jpg"), moved)
+	if _, err := r.st.DB.Exec(`UPDATE photos SET path = ? WHERE id = ?`, moved, r.ids["a.jpg"]); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || res.Unchanged != 0 || !strings.Contains(read(t, moved+".xmp"), "Ada") {
+		t.Fatalf("moved: %+v", res)
+	}
+	if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || w.Sidecar != moved+".xmp" {
+		t.Fatalf("recorded %+v", w)
+	}
+	// renamed in its folder, its sidecar keeping the old name
+	renamed := r.path("sub/b.jpg")
+	os.Rename(moved, renamed)
+	r.st.DB.Exec(`UPDATE photos SET path = ? WHERE id = ?`, renamed, r.ids["a.jpg"])
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, renamed+".xmp"), "Ada") {
+		t.Fatalf("renamed: %+v", res)
+	}
+}

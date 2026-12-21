@@ -470,31 +470,85 @@ func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
 }
 
 // Bare reports whether a sidecar Archivis made says nothing (its names all
-// taken out again), so that it can go.
+// taken out again), so that it can go: nothing in it but what Archivis
+// writes (the xpacket wrapper, the meta and RDF elements, empty
+// Descriptions, namespace declarations) and whitespace. A comment, another
+// instruction, an attribute, text or an element is something a person or
+// another tool added, and keeps it.
 func Bare(sidecar []byte) bool {
 	doc, err := parseDoc(sidecar)
 	if err != nil {
 		return false
 	}
-	meta := doc.find(func(e *xel) bool { return e.is("adobe:ns:meta/", "xmpmeta") })
-	if meta == nil {
+	var meta *xel
+	for _, k := range doc.kids {
+		switch k := k.(type) {
+		case *xel:
+			if meta != nil || !k.is("adobe:ns:meta/", "xmpmeta") {
+				return false
+			}
+			meta = k
+		case xproc:
+			if k.target != "xpacket" && k.target != "xml" {
+				return false
+			}
+		default:
+			if !blankItem(k) {
+				return false
+			}
+		}
+	}
+	if meta == nil || !onlyAttrs(meta, "adobe:ns:meta/", "xmptk") {
 		return false
 	}
 	if tk, _ := meta.attr("adobe:ns:meta/", "xmptk"); tk != "Archivis" {
 		return false
 	}
-	rdf := meta.child(nsRDF, "RDF")
-	if rdf == nil {
+	var rdf *xel
+	if !onlyKids(meta, func(e *xel) bool {
+		ok := rdf == nil && e.is(nsRDF, "RDF")
+		rdf = e
+		return ok
+	}) || rdf == nil || !onlyAttrs(rdf, "", "") {
 		return false
 	}
-	for _, d := range rdf.elems() {
-		if !d.is(nsRDF, "Description") || len(d.elems()) > 0 || d.text() != "" {
-			return false
-		}
-		for _, a := range d.attrs {
-			if a.space != nsXmlns && !(a.space == nsRDF && a.local == "about") {
+	return onlyKids(rdf, func(d *xel) bool {
+		return d.is(nsRDF, "Description") && onlyAttrs(d, nsRDF, "about") && onlyKids(d, func(*xel) bool { return false })
+	})
+}
+
+// blankItem reports whether k is whitespace, or an empty comment.
+func blankItem(k xitem) bool {
+	switch k := k.(type) {
+	case xtext:
+		return strings.TrimSpace(string(k)) == ""
+	case xcomment:
+		return strings.TrimSpace(string(k)) == ""
+	}
+	return false
+}
+
+// onlyKids reports whether e holds nothing but blank items and elements ok
+// accepts.
+func onlyKids(e *xel, ok func(*xel) bool) bool {
+	for _, k := range e.kids {
+		if c, el := k.(*xel); el {
+			if !ok(c) {
 				return false
 			}
+		} else if !blankItem(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// onlyAttrs reports whether e's attributes are namespace declarations and,
+// if local is given, that one attribute.
+func onlyAttrs(e *xel, space, local string) bool {
+	for _, a := range e.attrs {
+		if a.space != nsXmlns && !(local != "" && a.space == space && a.local == local) {
+			return false
 		}
 	}
 	return true

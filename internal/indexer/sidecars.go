@@ -229,12 +229,15 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		return nil
 	}
 	names, digest := sidecarNames(c, ori, known)
-	if digest == c.Digest {
+	// up to date: the names as written, in a sidecar still there beside
+	// the photo (not deleted since, nor left behind as the photo moved)
+	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path)
+	if digest == c.Digest && (c.Digest == "" || recorded) {
 		res.Unchanged++
 		return nil
 	}
 	side := c.Sidecar
-	if side == "" || !regular(side) {
+	if !recorded {
 		side = sidecarFor(c.Path, f)
 	}
 	var before []byte
@@ -369,6 +372,17 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte) error {
 		return err
 	}
 	return replaceFile(name, path)
+}
+
+// besidePhoto reports whether side is in the photo's folder under one of
+// the names a sidecar of it has (NAME.EXT.xmp, NAME.xmp, in either case).
+func besidePhoto(side, path string) bool {
+	if filepath.Dir(side) != filepath.Dir(path) {
+		return false
+	}
+	base, n := filepath.Base(path), filepath.Base(side)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return strings.EqualFold(n, base+".xmp") || strings.EqualFold(n, stem+".xmp")
 }
 
 func regular(p string) bool {
