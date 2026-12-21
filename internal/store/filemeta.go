@@ -67,20 +67,27 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 	if at == 0 {
 		at = time.Now().Unix()
 	}
-	search := NameKey(strings.Join([]string{m.Title, m.Headline, m.Caption, strings.Join(m.Keywords, "\n"), m.Place}, "\n"))
+	// keywords that differ only in case as Unicode has it (Straße,
+	// STRASSE), or in how an accent is written, are one: as first spelt
+	var kws []string
+	seen := map[string]bool{}
+	for _, k := range m.Keywords {
+		if k = strings.TrimSpace(k); k != "" && !seen[NameKey(k)] {
+			seen[NameKey(k)] = true
+			kws = append(kws, k)
+		}
+	}
+	search := NameKey(strings.Join([]string{m.Title, m.Headline, m.Caption, strings.Join(kws, "\n"), m.Place}, "\n"))
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO photo_meta (photo_id, title, caption, headline, keywords, rating, label, creator, place,
 		people, sources, sidecar, sidecar_size, sidecar_mtime, read_at, search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, m.Title, m.Caption, m.Headline, strings.Join(m.Keywords, "\n"), rating, m.Label, m.Creator, m.Place,
+		id, m.Title, m.Caption, m.Headline, strings.Join(kws, "\n"), rating, m.Label, m.Creator, m.Place,
 		people, strings.Join(m.Sources, "\n"), m.Sidecar, m.SidecarSize, m.SidecarMTime, at, search); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM photo_keywords WHERE photo_id = ?`, id); err != nil {
 		return err
 	}
-	for _, k := range m.Keywords {
-		if k = strings.TrimSpace(k); k == "" {
-			continue
-		}
+	for _, k := range kws {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO photo_keywords (photo_id, keyword, key) VALUES (?, ?, ?)`, id, k, NameKey(k)); err != nil {
 			return err
 		}
@@ -142,14 +149,15 @@ func (s *Store) FileMetaOf(id int64) (*FileMeta, error) {
 
 // MetaToRead is a photo whose file metadata is to be read.
 type MetaToRead struct {
-	ID   int64
-	Path string
+	ID          int64
+	Path        string
+	Size, MTime int64 // as catalogued: the file read must still be this one
 }
 
 // MetaUnread lists up to limit photos whose file metadata was never read
 // (catalogued before it was), with ids after after, in id order.
 func (s *Store) MetaUnread(after int64, limit int) ([]MetaToRead, error) {
-	rows, err := s.DB.Query(`SELECT p.id, p.path FROM photos p WHERE p.id > ?
+	rows, err := s.DB.Query(`SELECT p.id, p.path, p.size, p.mtime FROM photos p WHERE p.id > ?
 		AND NOT EXISTS (SELECT 1 FROM photo_meta m WHERE m.photo_id = p.id) ORDER BY p.id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
@@ -158,7 +166,7 @@ func (s *Store) MetaUnread(after int64, limit int) ([]MetaToRead, error) {
 	var out []MetaToRead
 	for rows.Next() {
 		var m MetaToRead
-		if err := rows.Scan(&m.ID, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.Path, &m.Size, &m.MTime); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

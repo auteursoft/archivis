@@ -353,14 +353,33 @@ func Sidecars(path string) []string {
 	return []string{path + ".xmp", path + ".XMP", stem + ".xmp", stem + ".XMP"}
 }
 
+// MaxSidecar is the largest sidecar read (a real one is a few kilobytes):
+// a larger one is an error, not taken for no sidecar.
+const MaxSidecar = 16 << 20
+
 // Sidecar is the sidecar a photo has now ("" for none), with its file info.
 func Sidecar(path string) (string, os.FileInfo) {
 	for _, s := range Sidecars(path) {
-		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() && fi.Size() < 16<<20 {
+		if fi, err := os.Stat(s); err == nil && fi.Mode().IsRegular() {
 			return s, fi
 		}
 	}
 	return "", nil
+}
+
+// readSidecar reads a sidecar, refusing one larger than MaxSidecar (even if
+// it grew since it was found).
+func readSidecar(side string) ([]byte, error) {
+	f, err := os.Open(side)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxSidecar+1))
+	if err == nil && len(b) > MaxSidecar {
+		err = fmt.Errorf("it is too large (more than %d MB) to be a sidecar Archivis reads", MaxSidecar>>20)
+	}
+	return b, err
 }
 
 // Read reads a photo's metadata: its embedded XMP, its IPTC-IIM (JPEG) to
@@ -400,7 +419,7 @@ func Read(path string) (Meta, string, error) {
 	// damaged) is an error, so that what was read before is kept
 	side, _ := Sidecar(path)
 	if side != "" {
-		b, err := os.ReadFile(side)
+		b, err := readSidecar(side)
 		if err != nil {
 			return m, side, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(side), err)
 		}

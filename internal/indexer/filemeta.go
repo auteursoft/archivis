@@ -75,8 +75,10 @@ func BackfillMeta(ctx context.Context, st *store.Store, deadline time.Time) (int
 			}
 			after = b.ID
 			m, err := ReadFileMeta(b.Path)
-			if err != nil {
-				continue // not there, or unreadable: another run
+			// only while the file is (still, once read) the one catalogued:
+			// one changed since is the index's to read again
+			if err != nil || !stillCatalogued(b) {
+				continue // not there, unreadable, or changed: another run
 			}
 			if err := st.SetFileMeta(b.ID, m); err != nil {
 				return n, err
@@ -84,4 +86,11 @@ func BackfillMeta(ctx context.Context, st *store.Store, deadline time.Time) (int
 			n++
 		}
 	}
+}
+
+// stillCatalogued reports whether the file at a photo's path is still the one
+// catalogued: a regular file of its size and date.
+func stillCatalogued(b store.MetaToRead) bool {
+	fi, err := os.Stat(b.Path)
+	return err == nil && fi.Mode().IsRegular() && fi.Size() == b.Size && fi.ModTime().Unix() == b.MTime
 }

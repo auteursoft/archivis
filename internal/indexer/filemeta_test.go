@@ -305,3 +305,36 @@ func TestMetaStale(t *testing.T) {
 		}
 	}
 }
+
+// Backfill reads a photo's metadata only while its file is the one
+// catalogued (same size and date): one changed since waits for the index,
+// which reads it again with the rest of the photo.
+func TestBackfillMetaOnlyTheCataloguedFile(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, a, coffee, day)
+	r.run()
+	if _, err := r.st.DB.Exec(`DELETE FROM photo_meta; DELETE FROM photo_keywords`); err != nil {
+		t.Fatal(err)
+	}
+	astro := withXMP(t, "../imageio/testdata/astronaut.jpg", packet("Moon walk", "space"))
+	for what, put := range map[string]func(){
+		"another picture, another date": func() { write(t, a, astro, day.Add(time.Hour)) },
+		"another picture, its date":     func() { write(t, a, astro, day) },
+		"its bytes, another date":       func() { write(t, a, coffee, day.Add(time.Hour)) },
+	} {
+		put()
+		if n, err := BackfillMeta(context.Background(), r.st, time.Time{}); n != 0 || err != nil {
+			t.Fatalf("%s: read %d, %v", what, n, err)
+		}
+		if m := r.meta(a); m != nil {
+			t.Fatalf("%s: recorded for it: %+v", what, m)
+		}
+	}
+	write(t, a, coffee, day) // as catalogued again
+	if n, _ := BackfillMeta(context.Background(), r.st, time.Time{}); n != 1 || r.meta(a) == nil {
+		t.Fatal("the catalogued file was not read")
+	}
+}
