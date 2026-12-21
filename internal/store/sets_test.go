@@ -366,3 +366,73 @@ func TestSetKeysKeptBeforeFilled(t *testing.T) {
 		t.Fatal("the set without its key was not renamed")
 	}
 }
+
+// A deleted set's id is never given to a set made later: a page still open
+// on the deleted one (its forms carry the id) can't change the new one.
+func TestSetIDsNotReused(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.CreateSet(1, "First")
+	last, _ := st.CreateSet(1, "Last")
+	if err := st.DeleteSet(last); err != nil {
+		t.Fatal(err)
+	}
+	if next, _ := st.CreateSet(1, "Next"); next == last {
+		t.Fatalf("the deleted set's id %d was given to the next", last)
+	}
+}
+
+// A sets table made before ids were never reused is rebuilt once, keeping
+// every set and its photos.
+func TestSetIDsNotReusedInAnOldCatalogue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/p/a.jpg", Size: 1, MTime: 1, Fingerprint: "f", Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE set_photos`, `DROP TABLE sets`,
+		`CREATE TABLE sets (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, name_key TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE set_photos (set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+			added_by INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, PRIMARY KEY (set_id, photo_id)) WITHOUT ROWID`,
+		`INSERT INTO sets (id, owner_id, name, created_at, updated_at, name_key) VALUES (1, 1, 'Kept', 1, 1, 'kept'), (2, 1, 'Gone', 1, 1, 'gone')`,
+		`DELETE FROM sets WHERE id = 2`,
+	} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	if _, err := st.DB.Exec(`INSERT INTO set_photos (set_id, photo_id, added_at) VALUES (1, ?, 1)`, r.Photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if x, _ := st.SetByName(1, "kept"); x == nil || x.Count != 1 {
+		t.Fatalf("the set or its photos were lost: %+v", x)
+	}
+	// set 2 was the highest before: a new set may take it (that was before
+	// the rebuild), but one deleted from now on is never given out again
+	a, _ := st.CreateSet(1, "A")
+	st.DeleteSet(a)
+	if b, _ := st.CreateSet(1, "B"); b == a {
+		t.Fatalf("id %d given out again after the rebuild", a)
+	}
+	if err := st.DeleteSet(1); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM set_photos`).Scan(&left)
+	if left != 0 {
+		t.Fatal("a deleted set's photos stayed (no cascade after the rebuild)")
+	}
+}

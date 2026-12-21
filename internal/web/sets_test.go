@@ -242,3 +242,23 @@ func TestSetPageSourceChoice(t *testing.T) {
 	}
 	mustContain(t, "camera only", b.do("GET", set+"?source=camera", nil).Body.String(), `<option value="camera" selected>`)
 }
+
+// A page still open on a set that was deleted can't change a set made
+// since: its forms name the deleted set's id, which no set has again.
+func TestSetStaleFormAfterDelete(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	b := &browser{t: t, h: s.Handler()}
+	id, err := cat.Store.CreateSet(0, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := fmt.Sprintf("/set/%d", id)
+	if rec := b.do("POST", stale+"/delete", nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	next, _ := cat.Store.CreateSet(0, "B")
+	b.do("POST", stale+"/share", url.Values{"shared": {"1"}})
+	if x, _ := cat.Store.Set(next); x == nil || x.Shared {
+		t.Fatalf("a form for the deleted set shared the new one: %+v", x)
+	}
+}

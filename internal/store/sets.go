@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -359,4 +360,62 @@ func moveSetPlaces(tx *sql.Tx, from, to int64) error {
 	_, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
 		SELECT set_id, ?, added_by, added_at FROM set_photos WHERE photo_id = ?`, to, from)
 	return err
+}
+
+// setsAutoincrement rebuilds, once, a sets table made before set ids were
+// never given out again (AUTOINCREMENT), keeping every set and its photos.
+// Foreign keys are off on its connection while it does (set_photos refers
+// to the table), and checked before it commits.
+func setsAutoincrement(db *sql.DB) error {
+	var def string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sets'`).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) || strings.Contains(strings.ToUpper(def), "AUTOINCREMENT") {
+		return nil // none yet (the schema makes it), or done
+	}
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE sets_new (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			owner_id   INTEGER NOT NULL,
+			name       TEXT NOT NULL,
+			shared     INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			name_key   TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO sets_new (id, owner_id, name, shared, created_at, updated_at, name_key)
+			SELECT id, owner_id, name, shared, created_at, updated_at, name_key FROM sets`,
+		`DROP TABLE sets`,
+		`ALTER TABLE sets_new RENAME TO sets`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check(set_photos)`)
+	if err != nil {
+		return err
+	}
+	bad := rows.Next()
+	rows.Close()
+	if bad {
+		return errors.New("rebuilding sets: a set's photos lost their set")
+	}
+	return tx.Commit()
 }

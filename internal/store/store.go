@@ -326,8 +326,10 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 -- accounts), private to it until shared.
 -- name_key: the name in any case as Unicode has it (NameKey); one owner's
 -- set names are unique so, where SQLite's NOCASE folds ASCII only
+-- AUTOINCREMENT: a deleted set's id is never given out again, so a page
+-- still open on it can't change a set made since
 CREATE TABLE IF NOT EXISTS sets (
-	id         INTEGER PRIMARY KEY,
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
 	owner_id   INTEGER NOT NULL,
 	name       TEXT NOT NULL,
 	shared     INTEGER NOT NULL DEFAULT 0,
@@ -404,6 +406,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
 	if err := fillSetKeys(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating catalogue: %w", err)
+	}
+	if err := setsAutoincrement(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
