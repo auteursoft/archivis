@@ -1809,3 +1809,56 @@ func TestApplyFlagsKeepsTheNoteOfAStoppedMoveElsewhere(t *testing.T) {
 		}
 	})
 }
+
+// A stopped move's note goes only once what it left where it was going is
+// known gone: a lookup there that fails otherwise than "not there" (no
+// access, an I/O error) keeps it, so the file left can still be told for
+// this photo's when it can be seen again.
+func TestApplyFlagsKeepsTheNoteWhileItsDestinationCantBeSeen(t *testing.T) {
+	// what the stopped run left: a copy at left, the original still in
+	// place; the folder it is in is then made unreadable as a folder (a
+	// file in its place), so a lookup of left fails, but not as "not there"
+	setup := func(t *testing.T, flag int) (*flagMoveFixture, string, func()) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "b"})
+		f.flag("a.jpg", flag)
+		left := filepath.Join(f.st.FlagDir(flag), "Archive1", "a.jpg")
+		os.MkdirAll(filepath.Dir(left), 0o755)
+		b, _ := os.ReadFile(f.src("a.jpg"))
+		os.WriteFile(left, b, 0o644)
+		if err := f.st.StartMove(f.ids["a.jpg"], flag, f.src("a.jpg"), left); err != nil {
+			t.Fatal(err)
+		}
+		hide := func() {
+			// a lookup of left fails as one without access, or an I/O
+			// error, does (not as "not there")
+			old := lstatFile
+			t.Cleanup(func() { lstatFile = old })
+			lstatFile = func(p string) (os.FileInfo, error) {
+				if p == left {
+					return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.EIO}
+				}
+				return old(p)
+			}
+		}
+		return f, left, hide
+	}
+	t.Run("still flagged, its file changed since", func(t *testing.T) {
+		f, left, hide := setup(t, store.FlagSlow)
+		later := time.Now().Add(time.Hour)
+		os.Chtimes(f.src("a.jpg"), later, later) // not moved now: the next index reads it again
+		hide()
+		f.apply(FlagApplyOptions{})
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left {
+			t.Fatalf("the note went while %s could not be seen: %+v", left, ms)
+		}
+	})
+	t.Run("flagged the other way since", func(t *testing.T) {
+		f, left, hide := setup(t, store.FlagSlow)
+		f.flag("a.jpg", store.FlagDelete)
+		hide()
+		a := f.apply(FlagApplyOptions{})
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || len(a.Deleted) != 0 {
+			t.Fatalf("the note went while %s could not be seen: %+v; %+v", left, ms, a)
+		}
+	})
+}

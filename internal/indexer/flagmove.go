@@ -399,7 +399,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// there to show the file has gone from it
 			m, was := started[p.ID]
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
-			if was && !ours && m.From == p.Path && m.To != dest && exists(p.Path) && exists(m.To) {
+			if was && !ours && m.From == p.Path && m.To != dest && exists(p.Path) && !absent(m.To) {
 				// a stopped move of it to somewhere else (as the other
 				// kind of move, or before its location changed) left
 				// something there that is still there. Its note stays,
@@ -418,11 +418,11 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// whatever happens next, the note of a move goes once the
 			// file is (still, or again) where the catalogue has it (a
 			// file, not a folder or a link), and what a stopped run left
-			// at dest (a second name of the file, or a copy) is no longer
-			// there: that waits for the next run, which knows it by the
-			// note
+			// where the note says (a second name of the file, or a copy)
+			// is known gone: while it is there, or can't be seen, that
+			// waits for the next run, which knows it by the note
 			settle := func() {
-				if fi, err := os.Lstat(p.Path); err == nil && fi.Mode().IsRegular() && !(ours && exists(dest)) {
+				if fi, err := os.Lstat(p.Path); err == nil && fi.Mode().IsRegular() && (!was || absent(m.To)) {
 					st.EndMove(p.ID)
 				}
 			}
@@ -642,7 +642,13 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 			// its destination goes: the second name it gave the file,
 			// or its copy of it, the original being still as catalogued
 			switch {
+			case absent(m.To):
 			case !exists(m.To):
+				// can't be seen now (no access, an I/O error): the note
+				// stays until it can
+				_, err := lstatFile(m.To)
+				a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be checked now (%v): it is looked at again next time", m.To, err)})
+				continue
 			case sameFile(m.From, m.To), stoppedCopy(m.From, m.To, p.Size, p.MTime, p.Fingerprint):
 				if err := removeLeft(m.To); err != nil {
 					a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be removed: %v", m.To, err)})
@@ -696,7 +702,15 @@ func lostMove(m store.MoveStarted, roots []string) string {
 	return fmt.Sprintf(", and its file is neither in its folder nor, as it was catalogued, at %s: put it back, or if it is gone run archivis prune on its folder", m.To)
 }
 
-func exists(path string) bool { _, err := os.Lstat(path); return err == nil }
+func exists(path string) bool { _, err := lstatFile(path); return err == nil }
+
+// absent reports whether nothing is at path, known so: a lookup that fails
+// otherwise (no access, an I/O error) tells nothing.
+func absent(path string) bool { _, err := lstatFile(path); return os.IsNotExist(err) }
+
+// lstatFile is os.Lstat (a variable so tests can make a lookup fail as one
+// without access, or an I/O error, does).
+var lstatFile = os.Lstat
 
 // sameFile reports whether a and b are two names of one file.
 func sameFile(a, b string) bool {
