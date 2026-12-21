@@ -411,7 +411,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				case m.Kind != flag:
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, fmt.Sprintf("an earlier run was stopped while moving it to %s, which a run first deals with", m.To)})
 				default:
-					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("an earlier run was stopped while moving it to %s, which is no longer where it goes, and what that run left there is still there: look at it, and remove it yourself", m.To)})
+					a.Failed = append(a.Failed, SkippedMove{p.Path, fmt.Sprintf("an earlier run was stopped while moving it to %s, which is no longer where it goes, and what that run left there is still there, or can't be checked now (a drive not mounted?): look at it, and remove it yourself", m.To)})
 				}
 				continue
 			}
@@ -647,7 +647,11 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 				// can't be seen now (no access, an I/O error): the note
 				// stays until it can
 				_, err := lstatFile(m.To)
-				a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be checked now (%v): it is looked at again next time", m.To, err)})
+				why := err.Error()
+				if os.IsNotExist(err) {
+					why = "nothing is there, but nor is the marker file of the location it is in: a drive not mounted?"
+				}
+				a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be checked now (%s): it is looked at again next time", m.To, why)})
 				continue
 			case sameFile(m.From, m.To), stoppedCopy(m.From, m.To, p.Size, p.MTime, p.Fingerprint):
 				if err := removeLeft(m.To); err != nil {
@@ -704,9 +708,27 @@ func lostMove(m store.MoveStarted, roots []string) string {
 
 func exists(path string) bool { _, err := lstatFile(path); return err == nil }
 
-// absent reports whether nothing is at path, known so: a lookup that fails
-// otherwise (no access, an I/O error) tells nothing.
-func absent(path string) bool { _, err := lstatFile(path); return os.IsNotExist(err) }
+// absent reports whether nothing is at path, a place in a location files
+// are moved to, known so: a lookup that fails otherwise (no access, an I/O
+// error) tells nothing, and nor does "not there" unless the location is:
+// with its drive not mounted, the folder it is mounted on is there, empty.
+// A location holds its marker file whenever anything is moved to it, so
+// the marker found in a folder above path shows the drive is there.
+func absent(path string) bool {
+	if _, err := lstatFile(path); !os.IsNotExist(err) {
+		return false
+	}
+	for d := filepath.Dir(path); ; {
+		if _, err := markerToken(d); err == nil {
+			return true
+		}
+		up := filepath.Dir(d)
+		if up == d {
+			return false
+		}
+		d = up
+	}
+}
 
 // lstatFile is os.Lstat (a variable so tests can make a lookup fail as one
 // without access, or an I/O error, does).

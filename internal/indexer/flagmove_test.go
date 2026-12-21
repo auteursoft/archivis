@@ -1861,4 +1861,36 @@ func TestApplyFlagsKeepsTheNoteWhileItsDestinationCantBeSeen(t *testing.T) {
 			t.Fatalf("the note went while %s could not be seen: %+v; %+v", left, ms, a)
 		}
 	})
+	// its drive not mounted: the folder it is mounted on is there, and
+	// empty, so nothing is found at left, but that says nothing of what is
+	// on the drive
+	unmount := func(t *testing.T, dir string) {
+		if err := os.Rename(dir, dir+".drive"); err != nil {
+			t.Fatal(err)
+		}
+		os.Mkdir(dir, 0o755)
+	}
+	t.Run("drive not mounted, flagged the other way since", func(t *testing.T) {
+		f, left, _ := setup(t, store.FlagSlow)
+		f.flag("a.jpg", store.FlagDelete)
+		unmount(t, f.st.FlagDir(store.FlagSlow))
+		a := f.apply(FlagApplyOptions{})
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || len(a.Deleted) != 0 {
+			t.Fatalf("the note went while %s's drive was not mounted: %+v; %+v", left, ms, a)
+		}
+	})
+	t.Run("drive not mounted, its location changed since", func(t *testing.T) {
+		f, left, _ := setup(t, store.FlagSlow)
+		old := f.st.FlagDir(store.FlagSlow)
+		now := filepath.Join(filepath.Dir(old), "cold2")
+		os.Mkdir(now, 0o755)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, now, true); err != nil {
+			t.Fatal(err)
+		}
+		unmount(t, old)
+		a := f.apply(FlagApplyOptions{})
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || len(a.Slow) != 0 {
+			t.Fatalf("the note went while %s's drive was not mounted: %+v; %+v", left, ms, a)
+		}
+	})
 }
