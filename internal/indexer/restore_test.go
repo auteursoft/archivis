@@ -278,3 +278,128 @@ func TestForgetGoneDeleted(t *testing.T) {
 		t.Fatalf("in the location used before: %+v", d)
 	}
 }
+
+// A photo deleted from slow storage goes back to its collection, where it
+// came from (slow storage is never indexed, so it could not be catalogued
+// again there): the layout below the location says where.
+func TestRestoreFromSlowStorage(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "b.jpg": "bb"})
+	f.flag("2024/a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	f.st.AddFeedback(store.Feedback{PhotoID: f.ids["2024/a.jpg"], Rater: "ann", Rating: sql.NullFloat64{Float64: 7, Valid: true}})
+	f.flag("2024/a.jpg", store.FlagDelete)
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	ds, _, _ := f.st.DeletedPhotos(10, 0)
+	if len(ds) != 1 || ds[0].Path != f.src("2024/a.jpg") {
+		t.Fatalf("goes back to %+v", ds)
+	}
+	f.st.RequestRestore(ds[0].ID, "root")
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Restored) != 1 || len(a.Restores.Failed) != 0 {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if b, _ := os.ReadFile(f.src("2024/a.jpg")); string(b) != "aaaa" {
+		t.Fatalf("not back in its collection: %q", b)
+	}
+	// where slow storage's layout can't be told back (no collection by
+	// that name now), it says so, as before
+	if got := homeOf(filepath.Join(f.cold, "Elsewhere", "x.jpg"), f.cold, []string{f.root}); got != "" {
+		t.Fatalf("a folder no collection is named: %q", got)
+	}
+}
+
+// A photo found back at its place counts as moved back only once the
+// deleted copy is known gone: not when the delete location can't be read
+// there, nor while it is not ready.
+func TestRestorePutBackNeedsTheDeletedCopyGone(t *testing.T) {
+	setup := func(t *testing.T) (*flagMoveFixture, int64, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+		id, gone := f.deleteAndAsk("a.jpg")
+		// a copy put back by hand, as it was
+		b, _ := os.ReadFile(gone)
+		fi, _ := os.Stat(gone)
+		os.WriteFile(f.src("a.jpg"), b, 0o644)
+		os.Chtimes(f.src("a.jpg"), fi.ModTime(), fi.ModTime())
+		return f, id, gone
+	}
+	t.Run("can't be read there", func(t *testing.T) {
+		f, id, gone := setup(t)
+		dir := filepath.Dir(gone)
+		os.RemoveAll(dir)
+		os.WriteFile(dir, []byte("a file where its folder was"), 0o644) // a lookup there fails, but not as "not there"
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 0 {
+			t.Fatalf("taken for moved back: %+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() == "moved back" {
+			t.Fatal("recorded as moved back")
+		}
+	})
+	t.Run("in a delete location used before", func(t *testing.T) {
+		f, id, gone := setup(t)
+		os.Remove(gone)
+		trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+		os.MkdirAll(trash2, 0o755)
+		if _, err := SetFlagDir(f.st, store.FlagDelete, trash2, true); err != nil {
+			t.Fatal(err)
+		}
+		if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 0 || len(a.Restores.Waiting) != 1 {
+			t.Fatalf("taken for moved back: %+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() == "moved back" {
+			t.Fatal("recorded as moved back")
+		}
+	})
+	t.Run("the deleted copy is still there", func(t *testing.T) {
+		f, id, _ := setup(t)
+		if a := f.apply(FlagApplyOptions{}); len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "still at") {
+			t.Fatalf("%+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() == "moved back" {
+			t.Fatal("recorded as moved back")
+		}
+	})
+	t.Run("the location is not ready", func(t *testing.T) {
+		f, id, gone := setup(t)
+		os.Remove(gone)
+		os.Remove(filepath.Join(f.trash, StorageMarker))
+		if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 0 {
+			t.Fatalf("taken for moved back: %+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() == "moved back" {
+			t.Fatal("recorded as moved back")
+		}
+	})
+}
+
+// homeOf undoes FlagDest's layout, and only where FlagDest would lay the
+// path out as that very one now.
+func TestHomeOf(t *testing.T) {
+	sep := string(filepath.Separator)
+	a, b := filepath.Join(sep, "A", "Archive1"), filepath.Join(sep, "B", "Archive1")
+	other := filepath.Join(sep, "C", "Shoots")
+	cold := filepath.Join(sep, "cold")
+	for _, c := range []struct {
+		path  string
+		roots []string
+		want  string
+	}{
+		{filepath.Join(cold, "Shoots", "2024", "x.jpg"), []string{other}, filepath.Join(other, "2024", "x.jpg")},
+		{filepath.Join(cold, "Archive1", "x.jpg"), []string{a}, filepath.Join(a, "x.jpg")},
+		// two collections of one name: laid out by their whole paths
+		{FlagDest(cold, filepath.Join(b, "x.jpg"), []string{a, b}), []string{a, b}, filepath.Join(b, "x.jpg")},
+		// laid out by name before a second collection of that name came:
+		// which one can't be told
+		{filepath.Join(cold, "Archive1", "x.jpg"), []string{a, b}, ""},
+		{filepath.Join(cold, "Elsewhere", "x.jpg"), []string{a}, ""},
+		{filepath.Join(sep, "Archive1", "x.jpg"), []string{a}, ""}, // not in slow storage
+	} {
+		if got := homeOf(c.path, cold, c.roots); got != c.want {
+			t.Errorf("homeOf(%s) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}

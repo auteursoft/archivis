@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/auteursoft/archivis/internal/store"
 )
@@ -61,8 +62,19 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		}
 		want := &expect{Size: d.Size, MTime: d.MTime, Fingerprint: d.Fingerprint}
 		if fi, err := os.Lstat(d.Path); err == nil {
-			// back already (by hand), or something else is there
-			if _, gone := os.Lstat(d.DeletedPath); gone != nil && fi.Mode().IsRegular() && fi.Size() == d.Size && matchesFingerprint(d.Path, d.Size, d.Fingerprint) {
+			// back already (by hand), or something else is there. Back
+			// only once the deleted copy is known gone: the delete
+			// location ready, and the file not there (a lookup that fails
+			// otherwise, or a drive not there, tells nothing)
+			if fi.Mode().IsRegular() && fi.Size() == d.Size && matchesFingerprint(d.Path, d.Size, d.Fingerprint) {
+				if why, wait := deletedCopyGone(st, d.DeletedPath); why != "" {
+					if wait {
+						res.Waiting = append(res.Waiting, SkippedMove{d.Path, "it is back at its place, but " + why})
+					} else {
+						res.Failed = append(res.Failed, SkippedMove{d.Path, "it is back at its place, but " + why})
+					}
+					continue
+				}
 				if !dryRun {
 					if err := st.MovedBack(d.ID, d.RestoreRequestedBy); err != nil {
 						return res, err
@@ -125,6 +137,58 @@ func notThere(dir string) string {
 	}
 	if len(ents) == 0 {
 		return "is empty (drive not mounted?)"
+	}
+	return ""
+}
+
+// deletedCopyGone says why a deleted photo's copy in the delete location is
+// not known to be gone ("" if it is): with wait, because that can't be
+// told now (the location not ready, or a lookup failing otherwise than
+// "not there"); else because it is still there.
+func deletedCopyGone(st *store.Store, deleted string) (why string, wait bool) {
+	loc := st.FlagLocation(store.FlagDelete)
+	if loc.Dir == "" || !store.InDir(deleted, loc.Dir) {
+		return fmt.Sprintf("its deleted copy at %s is in a delete location used before, which can't be checked", deleted), true
+	}
+	if err := FlagDirProblem(st, loc); err != nil {
+		return fmt.Sprintf("whether its deleted copy at %s is gone can't be told: %v", deleted, err), true
+	}
+	switch _, err := os.Lstat(deleted); {
+	case err == nil:
+		return fmt.Sprintf("its deleted copy is still at %s: remove that one (or the one put back) yourself", deleted), false
+	case os.IsNotExist(err):
+		return "", false
+	default:
+		return fmt.Sprintf("its deleted copy at %s can't be checked: %v", deleted, err), true
+	}
+}
+
+// homeOf is the collection path a photo in slow storage was moved from, as
+// FlagDest laid it out below the location (the collection's name, then
+// its path below it; or its whole path): where it goes back to when it is
+// restored, since slow storage is never indexed. Only a path that FlagDest
+// would lay out as this very one now, inside a collection, is given; "" if
+// path is not in slow storage, or that can't be told.
+func homeOf(path, slow string, roots []string) string {
+	if slow == "" || path == slow || !store.InDir(path, slow) {
+		return ""
+	}
+	rel := strings.TrimLeft(path[len(store.TrimDir(slow)):], `/\`)
+	first, rest, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	var tries []string
+	for _, r := range roots {
+		if strings.EqualFold(filepath.Base(r), first) && rest != "" {
+			tries = append(tries, filepath.Join(r, filepath.FromSlash(rest)))
+		}
+		// its whole path kept (no collection held it by a name of its own)
+		tries = append(tries, filepath.Join(filepath.VolumeName(r)+string(filepath.Separator), rel))
+	}
+	for _, home := range tries {
+		for _, r := range roots {
+			if store.InDir(home, r) && home != r && FlagDest(slow, home, roots) == path {
+				return home
+			}
+		}
 	}
 	return ""
 }

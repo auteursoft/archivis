@@ -493,7 +493,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				}
 			}
 			if !o.DryRun {
-				err := recordMove(st, flag, p, dest, at, &a)
+				err := recordMove(st, flag, p, dest, at, roots, &a)
 				switch {
 				case errors.Is(err, errNotOurs):
 					// what is at dest is not what was moved: nothing to
@@ -842,7 +842,7 @@ var errNotOurs = errors.New("what is there now is not the file that was moved (a
 // left it as at: first it checks that dest still is that very file (the
 // same file, size and time), so the catalogue is never pointed at
 // something else that has taken its place since.
-func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at os.FileInfo, a *FlagApply) error {
+func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at os.FileInfo, roots []string, a *FlagApply) error {
 	fi, err := os.Lstat(dest)
 	if err != nil || at == nil || !fi.Mode().IsRegular() || !os.SameFile(at, fi) || fi.Size() != p.Size || !fi.ModTime().Equal(at.ModTime()) {
 		return errNotOurs
@@ -850,7 +850,9 @@ func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at
 	if flag == store.FlagSlow {
 		return st.MovedToSlow(p.ID, p.Path, dest, fi.ModTime().Unix(), p.By)
 	}
-	res, err := st.MovedToDelete(p.ID, p.Path, dest, p.By)
+	// one in slow storage goes back, if restored, to the collection it
+	// came from (slow storage is never indexed)
+	res, err := st.MovedToDeleteFrom(p.ID, p.Path, homeOf(p.Path, st.FlagDir(store.FlagSlow), roots), dest, p.By)
 	a.LabelsMoved += res.LabelsMoved
 	a.RatingsMoved += res.RatingsMoved
 	a.StarsMoved += res.StarsMoved

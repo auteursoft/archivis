@@ -941,7 +941,7 @@ func TestRecordMoveChecksTheFile(t *testing.T) {
 			}
 			spoil(dst)
 			var a FlagApply
-			if err := recordMove(f.st, store.FlagSlow, p, dst, want.at, &a); !errors.Is(err, errNotOurs) {
+			if err := recordMove(f.st, store.FlagSlow, p, dst, want.at, nil, &a); !errors.Is(err, errNotOurs) {
 				t.Fatalf("recorded a move to a file that is not the one moved: %v", err)
 			}
 			if f.path(f.ids["a.jpg"]) != p.Path {

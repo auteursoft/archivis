@@ -534,8 +534,15 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 // (what a person gave it passes to an identical photo still there, if
 // any; res counts that), and the move is logged. Only if the photo is still
 // at from and still decided for deletion (else ErrNotDecided, as for
-// MovedToSlow).
+// MovedToSlow). A restore moves it back to from.
 func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, error) {
+	return s.MovedToDeleteFrom(id, from, "", to, decided)
+}
+
+// MovedToDeleteFrom is MovedToDelete for a photo whose restore goes back to
+// back (its collection, for one in slow storage), not to from ("" for
+// from).
+func (s *Store) MovedToDeleteFrom(id int64, from, back, to, decided string) (PruneResult, error) {
 	var res PruneResult
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -556,7 +563,7 @@ func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, 
 	}
 	// what people gave it, kept for a restore: before an identical
 	// photo is handed its ratings
-	if err := keepDeleted(tx, id, to, decided); err != nil {
+	if err := keepDeleted(tx, id, back, to, decided); err != nil {
 		return res, err
 	}
 	if err := moveToTwin(tx, from, map[string]bool{from: true}, &res); err != nil {

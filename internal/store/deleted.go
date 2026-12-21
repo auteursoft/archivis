@@ -79,11 +79,14 @@ func (d DeletedPhoto) State() string {
 
 // keepDeleted records the photo id, about to be deleted for good from the
 // catalogue having been moved to to, with what people gave it.
-func keepDeleted(tx *sql.Tx, id int64, to, decided string) error {
+func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 	var fp, path string
 	var size, mtime int64
 	if err := tx.QueryRow(`SELECT fingerprint, size, mtime, path FROM photos WHERE id = ?`, id).Scan(&fp, &size, &mtime, &path); err != nil {
 		return err
+	}
+	if back != "" {
+		path = back // where a restore puts it, and the index finds it again
 	}
 	var g Given
 	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name FROM faces f JOIN people p ON p.id = f.person_id

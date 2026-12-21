@@ -1152,7 +1152,12 @@ archivis flags apply               # move it
   - Once it is catalogued again, its named faces (found again by their
     place in the photo), ratings and stars come back.
   - A file you copy back yourself, anywhere, gets them too: it is known by
-    its content.
+    its content. One you move back to its place counts as restored once
+    its copy is gone from the delete location; if a copy is still there,
+    remove one of the two.
+  - A photo deleted from slow storage goes back to the collection it came
+    from (slow storage is never indexed, so it could not be catalogued
+    there).
   - What was given is kept while the file is in the delete location, and
     for 90 days after it has gone from there (once you empty the folder);
     then `flags apply`, or the nightly index with `--apply-flags`, forgets
