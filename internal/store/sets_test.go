@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -249,5 +250,119 @@ func TestSetKeysFilledIn(t *testing.T) {
 	}
 	if _, err := st.CreateSet(1, "ärzte"); !errors.Is(err, ErrSetExists) {
 		t.Fatalf("not unique: %v", err)
+	}
+}
+
+// Sets made before names had keys could differ only in a non-ASCII case
+// (SQLite's NOCASE knows A-Z only): both are kept, the later one renamed, and
+// the catalogue still opens.
+func TestSetKeysThatCollide(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP INDEX sets_owner_key`, `ALTER TABLE sets DROP COLUMN name_key`,
+		`INSERT INTO sets (owner_id, name, created_at, updated_at) VALUES (1, 'Ärzte', 1, 1), (1, 'ärzte', 2, 2),
+			(1, 'ÄRZTE (2)', 3, 3), (2, 'ärzte', 4, 4)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatalf("a catalogue with colliding set names does not open: %v", err)
+	}
+	defer st.Close()
+	var names []string
+	rows, _ := st.DB.Query(`SELECT name FROM sets ORDER BY id`)
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		names = append(names, n)
+	}
+	rows.Close()
+	if want := []string{"Ärzte", "ärzte (3)", "ÄRZTE (2)", "ärzte"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("names %q, want %q", names, want)
+	}
+}
+
+// What a person put in a set stays there when the nightly clean-up removes an
+// app's cached copy or a Photos library's derivative: its place goes to the
+// photo it copies, and a copy with no twin that is in a set is kept.
+func TestCleanupsKeepSetPlaces(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mk := func(path string, hash uint64, at int64) *Result {
+		return &Result{Photo: Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: hash, TakenAt: at,
+			CameraModel: "Z 8", Version: SchemaVersion}}
+	}
+	lib := "/Users/sean/Pictures/Photos Library.photoslibrary"
+	const u1 = "AAAA1111-0000-4000-8000-000000000001"
+	orig := mk("/Shoots/Weddings.cocatalog/Originals/2024/IMG_1.NEF", 0xF0F0, 1_700_000_000)
+	thumb := mk("/Shoots/Weddings.cocatalog/Cache/Thumbnails/IMG_1.jpg", 0xF0F0^0b111, 1_700_000_000)
+	proxy := mk("/Sessions/Smith/Capture/CaptureOne/Cache/Proxies/IMG_9.jpg", 0x1234, 0) // no twin
+	libOrig := mk(lib+"/originals/A/"+u1+".heic", 0x9999, 0)
+	libCopy := mk(lib+"/resources/derivatives/A/"+u1+"_1_105_c.jpeg", 0x9999, 0)
+	if err := st.Save([]*Result{orig, thumb, proxy, libOrig, libCopy}); err != nil {
+		t.Fatal(err)
+	}
+	set, err := st.CreateSet(1, "Picks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddToSet(set, 1, []int64{thumb.Photo.ID, proxy.Photo.ID, libCopy.Photo.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CleanPhotosLibraries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CleanAppCaches(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	in, err := st.InSet(set, []int64{orig.Photo.ID, thumb.Photo.ID, proxy.Photo.ID, libOrig.Photo.ID, libCopy.Photo.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		r    *Result
+		want bool
+	}{{"the cache copy's twin", orig, true}, {"the removed cache copy", thumb, false},
+		{"the cache copy with no twin", proxy, true}, {"the library original", libOrig, true},
+		{"the removed library copy", libCopy, false}} {
+		if in[c.r.Photo.ID] != c.want {
+			t.Errorf("%s: in the set %v, want %v", c.name, in[c.r.Photo.ID], c.want)
+		}
+	}
+}
+
+// A set that already has its key keeps its name; one still without, whose
+// key it would take, is the one renamed.
+func TestSetKeysKeptBeforeFilled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP INDEX sets_owner_key`,
+		`INSERT INTO sets (owner_id, name, name_key, created_at, updated_at) VALUES (1, 'ärzte', '', 1, 1), (1, 'Ärzte', 'ärzte', 2, 2)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if x, _ := st.SetByName(1, "ÄRZTE"); x == nil || x.Name != "Ärzte" {
+		t.Fatalf("the set with its key: %+v", x)
+	}
+	if x, _ := st.SetByName(1, "ärzte (2)"); x == nil {
+		t.Fatal("the set without its key was not renamed")
 	}
 }

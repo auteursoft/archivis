@@ -606,11 +606,7 @@ func moveToTwin(tx *sql.Tx, path string, gone map[string]bool, res *PruneResult)
 	m, _ = r.RowsAffected()
 	res.StarsMoved += int(m)
 	// and its place in the sets it was in
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
-		SELECT set_id, ?, added_by, added_at FROM set_photos WHERE photo_id = ?`, twin, id); err != nil {
-		return err
-	}
-	return nil
+	return moveSetPlaces(tx, id, twin)
 }
 
 // pathsUnder lists catalogued paths starting with prefix. SQLite's substr

@@ -276,37 +276,87 @@ func (s *Store) InSet(id int64, ids []int64) (map[int64]bool, error) {
 }
 
 // fillSetKeys gives sets made before names had their key (NameKey) one,
-// before the index that keeps them unique is made; it drops the index on
-// names in ASCII case that it replaces.
+// before the index that keeps them unique is made, renaming any whose key
+// another of its owner's sets already has; it drops the index on names in
+// ASCII case that it replaces.
 func fillSetKeys(db *sql.DB) error {
 	if _, err := db.Exec(`DROP INDEX IF EXISTS sets_owner_name`); err != nil {
 		return err
 	}
-	rows, err := db.Query(`SELECT id, name FROM sets WHERE name_key = ''`)
+	rows, err := db.Query(`SELECT id, owner_id, name, name_key FROM sets ORDER BY id`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			return nil // a new catalogue: the schema makes it
 		}
 		return err
 	}
-	keys := map[int64]string{}
+	type set struct {
+		id, owner int64
+		name, key string
+	}
+	var all []set
 	for rows.Next() {
-		var id int64
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var x set
+		if err := rows.Scan(&x.id, &x.owner, &x.name, &x.key); err != nil {
 			rows.Close()
 			return err
 		}
-		keys[id] = NameKey(name)
+		all = append(all, x)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, k := range keys {
-		if _, err := db.Exec(`UPDATE sets SET name_key = ? WHERE id = ?`, k, id); err != nil {
-			return err
+	// Names that were distinct in ASCII case (SQLite's NOCASE) can share a
+	// key ("Ärzte", "ärzte"), and the unique index on keys would then stop
+	// the catalogue opening. Each set keeps its own name if it can, the
+	// oldest first; the others are renamed "NAME (2)", "NAME (3)", ...
+	taken := map[int64]map[string]bool{}
+	take := func(owner int64, key string) bool {
+		if taken[owner] == nil {
+			taken[owner] = map[string]bool{}
+		}
+		if taken[owner][key] {
+			return false
+		}
+		taken[owner][key] = true
+		return true
+	}
+	var todo, clash []set
+	for _, x := range all {
+		if x.key != "" {
+			take(x.owner, x.key)
+		} else {
+			todo = append(todo, x)
+		}
+	}
+	for _, x := range todo {
+		if x.key = NameKey(x.name); take(x.owner, x.key) {
+			if _, err := db.Exec(`UPDATE sets SET name_key = ? WHERE id = ?`, x.key, x.id); err != nil {
+				return err
+			}
+		} else {
+			clash = append(clash, x)
+		}
+	}
+	for _, x := range clash {
+		for n := 2; ; n++ {
+			name := fmt.Sprintf("%s (%d)", x.name, n)
+			if key := NameKey(name); take(x.owner, key) {
+				if _, err := db.Exec(`UPDATE sets SET name = ?, name_key = ? WHERE id = ?`, name, key, x.id); err != nil {
+					return err
+				}
+				break
+			}
 		}
 	}
 	return nil
+}
+
+// moveSetPlaces puts photo to in every set photo from is in, as the clean-ups
+// do before removing a copy for the photo it copies.
+func moveSetPlaces(tx *sql.Tx, from, to int64) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
+		SELECT set_id, ?, added_by, added_at FROM set_photos WHERE photo_id = ?`, to, from)
+	return err
 }

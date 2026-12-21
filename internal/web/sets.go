@@ -117,6 +117,9 @@ func (s *Server) handleSet(w http.ResponseWriter, r *http.Request) {
 	text := strings.TrimSpace(r.URL.Query().Get("q"))
 	p := &page{Title: x.Name, Nav: "sets", Filter: f, Query: text, SearchIn: path, SearchWhat: "set"}
 	s.filterForm(r, p, path)
+	if !r.URL.Query().Has("source") {
+		p.Params["source"] = "all" // the form shows what the page shows
+	}
 	p.Params["reset"] = path
 	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: !v.Accounts || x.Owner == v.User,
 		Edit: r.URL.Query().Get("edit") == "1", Notice: r.URL.Query().Get("done")}

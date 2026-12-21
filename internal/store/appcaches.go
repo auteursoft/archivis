@@ -76,9 +76,9 @@ const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
 // in the library), and iPhoto, Aperture and Capture One caches. Each copy's
 // twin is looked for (the same perceptual hash, or a photo taken within a
 // second by the same camera that looks alike) outside any cache; manual
-// face names and aesthetic judgements move to it, and the copy goes. A
-// copy without a twin goes too, unless it holds hand-named faces or
-// ratings, or it is in a Photos library (it may be a photo's only copy, its
+// face names, aesthetic judgements and places in sets move to it, and the
+// copy goes. A copy without a twin goes too, unless it holds hand-named
+// faces, ratings or a place in a set, or it is in a Photos library (it may be a photo's only copy, its
 // original kept in iCloud): those stay, and are reported. Once nothing is
 // left, later runs do nothing.
 func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
@@ -134,7 +134,8 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 				if twin == 0 {
 					var personal int
 					if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM faces WHERE photo_id = ? AND person_source = 'manual')
-						+ (SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ?)`, c.id, c.id).Scan(&personal); err != nil {
+						+ (SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ?)
+						+ (SELECT COUNT(*) FROM set_photos WHERE photo_id = ?)`, c.id, c.id, c.id).Scan(&personal); err != nil {
 						return err
 					}
 					if lib, _ := libraryParts(c.path); personal > 0 || lib != "" {
@@ -153,6 +154,9 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 					}
 					m, _ := r.RowsAffected()
 					res.FeedbackMoved += int(m)
+					if err := moveSetPlaces(tx, c.id, twin); err != nil {
+						return err
+					}
 					// a hand-given name that found no face on the twin (none
 					// overlapping, or faces not detected there) would be lost
 					// with the copy: keep it

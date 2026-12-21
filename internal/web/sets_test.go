@@ -224,3 +224,21 @@ func TestSetPageSearchAndEditPages(t *testing.T) {
 	mustContain(t, "edit view", edit, `href="`+set+`?edit=1&amp;page=1"`, "Next →")
 	mustContain(t, "edit view, page 2", b.do("GET", set+"?edit=1&page=1", nil).Body.String(), `href="`+set+`?edit=1&amp;page=0"`, "← Previous", `name="id"`)
 }
+
+// A set shows memes and screenshots unless the filter says otherwise, and its
+// filter form says so: submitted unchanged, it shows the same photos.
+func TestSetPageSourceChoice(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	b := &browser{t: t, h: s.Handler()}
+	id, err := cat.Store.CreateSet(0, "Mixed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := fmt.Sprintf("/set/%d", id)
+	everything := `<option value="all" selected>everything</option>`
+	mustContain(t, "set page", b.do("GET", set, nil).Body.String(), everything)
+	if strings.Contains(b.do("GET", set+"?source=", nil).Body.String(), everything) {
+		t.Fatal(`"no memes or screenshots", asked for, shows as "everything"`)
+	}
+	mustContain(t, "camera only", b.do("GET", set+"?source=camera", nil).Body.String(), `<option value="camera" selected>`)
+}
