@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -398,6 +399,9 @@ func TestBackfillMetaOnlyTheCataloguedFile(t *testing.T) {
 // changed next time, and is read again, rather than its old content passing
 // for current.
 func TestReadFileMetaNotesTheSidecarRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows doesn't let a file open for reading be replaced: this can't happen there")
+	}
 	dir := t.TempDir()
 	photo := filepath.Join(dir, "a.jpg")
 	b, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
