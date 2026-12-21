@@ -163,6 +163,16 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 	page := local.do("GET", "/admin/storage", nil).Body.String()
 	mustContain(t, "locations", page, cold2, "Used before", cold, "Forget")
 	ls, _ := cat.Store.StorageLocations(store.FlagSlow)
+	// not while an index or flag-move run holds the lock
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = local.do("POST", "/admin/storage/location/forget", url.Values{"id": {fmt.Sprint(ls[1].ID)}})
+	unlock()
+	if after, _ := cat.Store.StorageLocations(store.FlagSlow); rec.Code != http.StatusBadRequest || len(after) != 2 {
+		t.Fatalf("forgot during an index run: %d, %d locations left", rec.Code, len(after))
+	}
 	if rec := local.do("POST", "/admin/storage/location/forget", url.Values{"id": {fmt.Sprint(ls[1].ID)}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("forget: %d", rec.Code)
 	}
@@ -175,7 +185,7 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 		t.Fatalf("inside a collection: %d", rec.Code)
 	}
 	// not while an index runs
-	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	unlock, err = indexer.LockIndex(cat.Layout.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}

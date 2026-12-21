@@ -238,3 +238,32 @@ func TestBelowEitherSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A collection can't be moved to a folder inside itself, or around it, as the
+// folders are on disk: a link may name either one (its photos would be
+// catalogued over files of its own). The same folder by another name may.
+func TestRelocationNotIntoItself(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "sub/b.jpg": "bbbb"})
+	base := filepath.Dir(f.root)
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(f.root, alias); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if _, err := f.st.RemoveRoot(f.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.RecordRoots([]string{alias}); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{filepath.Join(f.root, "sub"), filepath.Join(alias, "sub"), base} {
+		if _, err := PlanRelocation(f.st, alias, to, ""); err == nil || !strings.Contains(err.Error(), "one inside the other") {
+			t.Errorf("%s to %s: %v", alias, to, err)
+		}
+		if _, err := RelocateCollection(f.st, alias, to, "", true); err == nil {
+			t.Errorf("%s to %s, forced: relocated", alias, to)
+		}
+	}
+	if _, err := PlanRelocation(f.st, alias, f.root, ""); err != nil {
+		t.Errorf("to the folder the link leads to: %v", err)
+	}
+}

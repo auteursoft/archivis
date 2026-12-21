@@ -383,6 +383,14 @@ func (s *Server) forgetLocation(w http.ResponseWriter, r *http.Request) {
 		s.storageFail(w, r, nil, err)
 		return
 	}
+	// not under an index or flag-move run, which reads the locations
+	// once and keeps to what it read, as the command line's forget waits
+	unlock, err := s.lockIndex()
+	if err != nil {
+		s.storageFail(w, r, nil, err)
+		return
+	}
+	defer unlock()
 	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
 	l, err := s.cat.Store.StorageLocation(id)
 	if err == nil && l == nil {

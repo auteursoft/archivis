@@ -168,6 +168,13 @@ func PlanRelocation(st *store.Store, old, new, dataDir string) (RelocatePlan, er
 	if o == n {
 		return p, fmt.Errorf("%s is where the collection is already", o)
 	}
+	// one inside the other, as named or as the folders are on disk (a link
+	// may name either): its photos would be catalogued over files of its
+	// own. The same folder by another name is not refused.
+	ro, rn := resolved(o), resolved(n)
+	if nested(o, n) || (ro != rn && nested(ro, rn)) {
+		return p, fmt.Errorf("%s and %s are one inside the other: a collection can't be moved into itself", o, n)
+	}
 	if err := apartFromCollection(st, n, dataDir, o, true); err != nil {
 		return p, err
 	}
@@ -191,6 +198,11 @@ func PlanRelocation(st *store.Store, old, new, dataDir string) (RelocatePlan, er
 		}
 	}
 	return p, nil
+}
+
+// nested reports whether one folder is inside the other (not the same).
+func nested(a, b string) bool {
+	return a != b && (store.InDir(a, b) || store.InDir(b, a))
 }
 
 // below is the part of path below dir, whichever spelling of dir's
