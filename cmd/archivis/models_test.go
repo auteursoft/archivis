@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/auteursoft/archivis/internal/catalog"
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/ml"
 	"github.com/auteursoft/archivis/internal/store"
 	"github.com/auteursoft/archivis/internal/vindex"
@@ -150,5 +152,28 @@ func TestPeopleSuspects(t *testing.T) {
 	}
 	if err := runPeople(g, []string{"keep", fmt.Sprint(odd)}); err == nil || !strings.Contains(err.Error(), "not named") {
 		t.Fatalf("kept an unnamed face: %v", err)
+	}
+}
+
+// people match rewrites the automatic labels, so it waits for an index run
+// (which saves faces anew, keeping only names given by hand); listing and
+// suspects don't.
+func TestPeopleMatchWaitsForIndex(t *testing.T) {
+	g, _, _ := flagsCatalogue(t)
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runPeople(g, []string{"match"}); !errors.Is(err, indexer.ErrIndexRunning) {
+		t.Errorf("match during an index: %v", err)
+	}
+	for _, args := range [][]string{{"list"}, {"suspects"}} {
+		if _, err := stdout(t, func() error { return runPeople(g, args) }); err != nil {
+			t.Errorf("%v during an index: %v", args, err)
+		}
+	}
+	unlock()
+	if _, err := stdout(t, func() error { return runPeople(g, []string{"match"}) }); err != nil {
+		t.Errorf("match after the index: %v", err)
 	}
 }

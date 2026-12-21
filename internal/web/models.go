@@ -202,7 +202,9 @@ func modelNote(m store.AestheticModel) string {
 // startModelJob runs fn in the background as the model job kind, unless
 // one is running. withLock takes the index lock for it first (a job that
 // changes the blend must not run under an index run, which scores new
-// photos with the blend it started with).
+// photos with the blend it started with, nor one that rewrites automatic
+// labels, as an index run saves faces anew). Evaluating changes nothing,
+// and runs meanwhile, as aesthetic train --dry-run does.
 func (s *Server) startModelJob(kind string, withLock bool, fn func() ([]string, error)) error {
 	s.mmu.Lock()
 	if s.modelJob != nil && s.modelJob.Running {
@@ -420,7 +422,9 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		done = "saved"
 	case "match":
 		o := catalog.MatchFromSettings(st.GetSettings())
-		err = s.startModelJob("Matching unnamed faces", false, func() ([]string, error) {
+		// under the index lock: an index run saves faces anew, keeping
+		// only names given by hand, and matches at its end itself
+		err = s.startModelJob("Matching unnamed faces", true, func() ([]string, error) {
 			n, err := s.cat.AutoMatch(o)
 			s.labelsChanged()
 			if err != nil {

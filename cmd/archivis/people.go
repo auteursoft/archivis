@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/catalog"
+	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/vindex"
 )
 
@@ -31,6 +33,18 @@ func runPeople(g *globals, args []string) error {
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
 		pos = []string{"list"}
+	}
+	if pos[0] == "match" {
+		// it rewrites the automatic labels, and an index run saves faces
+		// anew (keeping names given by hand) and matches at its end
+		unlock, err := indexer.LockIndex(g.data)
+		if errors.Is(err, indexer.ErrIndexRunning) {
+			return fmt.Errorf("%w: run `people match` when it has finished (the index matches at its end)", err)
+		}
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	cat, err := catalog.Open(g.data, nil)
 	if err != nil {

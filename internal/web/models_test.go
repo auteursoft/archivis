@@ -94,6 +94,18 @@ func TestModelsFaces(t *testing.T) {
 	}
 	admin := &browser{t: t, h: s.Handler()}
 	admin.login("root", testPassword)
+	// matching waits for an index run, which saves faces anew and keeps
+	// only their names given by hand
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.do("POST", "/admin/models/match", nil)
+	j := waitJob(t, s)
+	unlock()
+	if auto, _ := cat.Store.AutoLabelled(); !strings.Contains(j.Err, "already running") || len(auto) != 0 {
+		t.Fatalf("matched during an index run: %+v; auto-labelled %v", j, auto)
+	}
 	if rec := admin.do("POST", "/admin/models/match", nil); rec.Code != http.StatusSeeOther {
 		t.Fatalf("match: %d", rec.Code)
 	}

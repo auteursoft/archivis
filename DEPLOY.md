@@ -1278,8 +1278,10 @@ which do not, and does the above from the browser.
   `categories.txt`, then `archivis retag`.
 
 Training, changing the blend and matching run in the background, one at a
-time, and the page shows how they went. Training and the blend wait for a
-running index, as on the command line.
+time, and the page shows how they went. Training, the blend and matching
+wait for a running index, as on the command line (an index run matches
+at its end anyway); Evaluate and Check the feedback change nothing, and
+run meanwhile.
 
 **Feedback that pulls the models the wrong way.** A misnamed face, or one
 person's slip or very different taste, teaches the models a mistake. The
