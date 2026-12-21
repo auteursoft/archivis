@@ -200,7 +200,7 @@ func TestCheckRatersCountsWhatIsLeft(t *testing.T) {
 	n := len(fb)
 	for i := 0; i < 6; i++ {
 		f := fb[90+i] // bob's
-		y := 10.0 // far from bob's (ConflictPoints or more apart), but the last
+		y := 10.0     // far from bob's (ConflictPoints or more apart), but the last
 		if f.Rating.Float64 >= 5 {
 			y = 0
 		}
