@@ -25,7 +25,10 @@ type FileMeta struct {
 	// nanoseconds)
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64
-	ReadAt                    int64
+	// every sidecar read (the shared one and the photo's own), with their
+	// sizes and dates, as xmp.Signature gives them
+	Sidecars string
+	ReadAt   int64
 }
 
 // FileRegion is a named face in the file's metadata, normalised 0..1 from
@@ -69,9 +72,9 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 	}
 	search := NameKey(strings.Join([]string{m.Title, m.Headline, m.Caption, strings.Join(m.Keywords, "\n"), m.Place}, "\n"))
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO photo_meta (photo_id, title, caption, headline, keywords, rating, label, creator, place,
-		people, sources, sidecar, sidecar_size, sidecar_mtime, read_at, search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		people, sources, sidecar, sidecar_size, sidecar_mtime, read_at, search, sidecars) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, m.Title, m.Caption, m.Headline, strings.Join(m.Keywords, "\n"), rating, m.Label, m.Creator, m.Place,
-		people, strings.Join(m.Sources, "\n"), m.Sidecar, m.SidecarSize, m.SidecarMTime, at, search); err != nil {
+		people, strings.Join(m.Sources, "\n"), m.Sidecar, m.SidecarSize, m.SidecarMTime, at, search, m.Sidecars); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM photo_keywords WHERE photo_id = ?`, id); err != nil {
@@ -113,9 +116,9 @@ func (s *Store) FileMetaOf(id int64) (*FileMeta, error) {
 	var keywords, people, sources string
 	var rating sql.NullInt64
 	err := s.DB.QueryRow(`SELECT title, caption, headline, keywords, rating, label, creator, place, people, sources,
-		sidecar, sidecar_size, sidecar_mtime, read_at FROM photo_meta WHERE photo_id = ?`, id).
+		sidecar, sidecar_size, sidecar_mtime, read_at, sidecars FROM photo_meta WHERE photo_id = ?`, id).
 		Scan(&m.Title, &m.Caption, &m.Headline, &keywords, &rating, &m.Label, &m.Creator, &m.Place, &people, &sources,
-			&m.Sidecar, &m.SidecarSize, &m.SidecarMTime, &m.ReadAt)
+			&m.Sidecar, &m.SidecarSize, &m.SidecarMTime, &m.ReadAt, &m.Sidecars)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

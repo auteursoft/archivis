@@ -1076,9 +1076,11 @@ them on the photo's page under **From the file**:
   them).
 - **From where:** XMP embedded in the file (JPEG, TIFF and raw files such
   as CR2, NEF, ARW and DNG, HEIC, PNG); IPTC in JPEGs, for what the XMP
-  lacks; and an XMP sidecar, `NAME.EXT.xmp` (darktable, digiKam) or else
-  `NAME.xmp` (Lightroom, Capture One, Photo Mechanic). Where they differ,
-  the sidecar wins. The page says which of them it read.
+  lacks; and XMP sidecars: `NAME.xmp` (Lightroom, Capture One, Photo
+  Mechanic keep it for a raw file, and the JPEG shot with it shares it),
+  then the photo's own `NAME.EXT.xmp` (darktable, digiKam) over it. Where
+  they differ, a sidecar wins over what is in the file, and the photo's
+  own over the shared one. The page says which of them it read.
 - **When:** each index reads them for new, changed, copied and moved photos,
   and again for an unchanged photo whose sidecar appeared, changed or went.
   Photos catalogued before this release are read once you run:

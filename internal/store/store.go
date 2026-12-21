@@ -344,7 +344,10 @@ CREATE TABLE IF NOT EXISTS photo_meta (
 	read_at       INTEGER NOT NULL,
 	-- title, headline, caption, keywords and place in any case (NameKey),
 	-- for the Words filter: SQLite's own case folding is ASCII only
-	search        TEXT NOT NULL DEFAULT ''
+	search        TEXT NOT NULL DEFAULT '',
+	-- every sidecar read (the shared NAME.xmp, the photo's own), with
+	-- their sizes and dates (xmp.Signature): one changing is read again
+	sidecars      TEXT NOT NULL DEFAULT ''
 );
 -- keyword as the file spells it; key in any case (NameKey)
 CREATE TABLE IF NOT EXISTS photo_keywords (
@@ -759,15 +762,17 @@ type Known struct {
 	MetaRead                  bool
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64
+	// every sidecar read, as xmp.Signature gives them ("" for none)
+	Sidecars string
 }
 
 // Lookup returns the catalogue state of a path, if any.
 func (s *Store) Lookup(path string) (*Known, error) {
 	var k Known
 	err := s.DB.QueryRow(`SELECT p.id, p.size, p.mtime, p.version, m.photo_id IS NOT NULL,
-		COALESCE(m.sidecar, ''), COALESCE(m.sidecar_size, 0), COALESCE(m.sidecar_mtime, 0)
+		COALESCE(m.sidecar, ''), COALESCE(m.sidecar_size, 0), COALESCE(m.sidecar_mtime, 0), COALESCE(m.sidecars, '')
 		FROM photos p LEFT JOIN photo_meta m ON m.photo_id = p.id WHERE p.path = ?`, path).
-		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.MetaRead, &k.Sidecar, &k.SidecarSize, &k.SidecarMTime)
+		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.MetaRead, &k.Sidecar, &k.SidecarSize, &k.SidecarMTime, &k.Sidecars)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

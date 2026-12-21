@@ -382,3 +382,30 @@ func TestSidecarNames(t *testing.T) {
 		t.Fatal("no faces, a digest")
 	}
 }
+
+// Naming someone in the JPEG of a raw and JPEG pair writes the JPEG's own
+// sidecar, and what the raw file's (shared) sidecar says still shows for
+// the JPEG.
+func TestWriteSidecarsKeepsThePairsDescription(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"IMG_0001.JPG": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	os.WriteFile(r.path("IMG_0001.CR2"), []byte("raw"), 0o644)
+	shared := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Moon walk</rdf:li></rdf:Alt></dc:title>
+<dc:subject><rdf:Bag><rdf:li>space</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>`
+	os.WriteFile(r.path("IMG_0001.xmp"), []byte(shared), 0o644)
+	r.label("IMG_0001.JPG", "Buzz", 0)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || res.Written[0] != r.path("IMG_0001.JPG.xmp") {
+		t.Fatalf("%+v", res)
+	}
+	if read(t, r.path("IMG_0001.xmp")) != shared {
+		t.Fatal("the raw file's sidecar changed")
+	}
+	m, _ := r.st.FileMetaOf(r.ids["IMG_0001.JPG"])
+	if m == nil || m.Title != "Moon walk" || len(m.Keywords) != 1 || m.Keywords[0] != "space" {
+		t.Fatalf("what the shared sidecar says is gone: %+v", m)
+	}
+	k, _ := r.st.Lookup(r.path("IMG_0001.JPG"))
+	if metaStale(r.path("IMG_0001.JPG"), k) {
+		t.Fatal("the next index would read it again")
+	}
+}

@@ -2,6 +2,7 @@ package xmp
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -321,5 +322,55 @@ func TestReadSkipsArchivisOnlySidecar(t *testing.T) {
 	m, s, err := Read(photo)
 	if err != nil || s != photo+".xmp" || !reflect.DeepEqual(m.Sources, []string{"embedded XMP"}) || len(m.People) != 0 {
 		t.Fatalf("%+v %q %v", m, s, err)
+	}
+}
+
+// A JPEG shot beside a raw file shares the raw file's sidecar (NAME.xmp,
+// as Lightroom keeps it). Once Archivis writes the JPEG's own names into
+// its own sidecar (NAME.JPG.xmp), the shared one is still read under it;
+// where the photo's own sidecar says something, it wins.
+func TestReadRawJPEGPair(t *testing.T) {
+	dir := t.TempDir()
+	jpg := filepath.Join(dir, "IMG_0001.JPG")
+	os.WriteFile(filepath.Join(dir, "IMG_0001.CR2"), []byte("raw"), 0o644)
+	os.WriteFile(jpg, jpegWith("", nil), 0o644)
+	shared := filepath.Join(dir, "IMG_0001.xmp")
+	os.WriteFile(shared, []byte(lightroom), 0o644)
+	m, _, err := Read(jpg)
+	if err != nil || m.Title != "Place de la République" {
+		t.Fatalf("before: %+v %v", m, err)
+	}
+	own, _, _ := Merge(nil, turned(ada))
+	os.WriteFile(jpg+".xmp", own, 0o644)
+	m, _, err = Read(jpg)
+	if err != nil || m.Title != "Place de la République" || !reflect.DeepEqual(m.Keywords, []string{"protest", "Paris"}) ||
+		!reflect.DeepEqual(m.Sources, []string{"IMG_0001.xmp"}) {
+		t.Fatalf("with Archivis's names in its own sidecar: %+v %v", m, err)
+	}
+	// its own sidecar from another tool: its fields over the shared ones
+	os.WriteFile(jpg+".xmp", []byte(darktable), 0o644)
+	m, _, _ = Read(jpg)
+	if m.Title != "Place de la République" || *m.Rating != -1 || !reflect.DeepEqual(m.Keywords, []string{"night"}) ||
+		!reflect.DeepEqual(m.Sources, []string{"IMG_0001.xmp", "IMG_0001.JPG.xmp"}) {
+		t.Fatalf("both: %+v", m)
+	}
+	fs := SidecarFiles(jpg)
+	if len(fs) != 2 || fs[0].Path != shared || fs[1].Path != jpg+".xmp" {
+		t.Fatalf("sidecar files: %+v", fs)
+	}
+	sig := Signature(fs)
+	os.WriteFile(shared, []byte(strings.Replace(lightroom, "République", "Republique", 1)), 0o644)
+	if Signature(SidecarFiles(jpg)) == sig {
+		t.Fatal("the shared sidecar changed and the signature did not")
+	}
+	// a photo with no extension has one name for both: read once
+	bare := filepath.Join(dir, "scan")
+	os.WriteFile(bare, jpegWith("", nil), 0o644)
+	os.WriteFile(bare+".xmp", []byte(darktable), 0o644)
+	if fs := SidecarFiles(bare); len(fs) != 1 {
+		t.Fatalf("no extension: %+v", fs)
+	}
+	if fs := SidecarFiles(filepath.Join(dir, "none.jpg")); len(fs) != 0 || Signature(fs) != "" {
+		t.Fatalf("none: %+v", fs)
 	}
 }

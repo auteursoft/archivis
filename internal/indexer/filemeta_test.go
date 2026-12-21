@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/xmp"
 )
 
 // withXMP puts an XMP packet (APP1) at the front of a JPEG.
@@ -172,10 +173,17 @@ func TestIndexReadsFileMeta(t *testing.T) {
 	if ix := r.run(); ix.Stats.Meta.Load() != 0 || r.meta(b).Title != "Koffie" {
 		t.Fatalf("a bad sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
 	}
-	// a NAME.EXT.xmp takes over from NAME.xmp
+	// put right, it is read again
+	write(t, side, []byte(packet("Koffie", "cup")), day.Add(4*time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Koffie" {
+		t.Fatalf("the sidecar put right: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// the photo's own NAME.EXT.xmp is read over the shared NAME.xmp: its
+	// title wins; the shared one's keywords stay, its own having none
 	write(t, b+".xmp", []byte(packet("Espresso")), day.Add(2*time.Hour))
-	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Espresso" || r.meta(b).Sidecar != b+".xmp" {
-		t.Fatalf("another sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Espresso" || r.meta(b).Sidecar != b+".xmp" ||
+		!reflect.DeepEqual(r.meta(b).Keywords, []string{"cup"}) {
+		t.Fatalf("its own sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
 	}
 	// the sidecars go: what they said goes with them
 	os.Remove(side)
@@ -284,24 +292,68 @@ func TestMetaStale(t *testing.T) {
 	if metaStale(p, &store.Known{MetaRead: true}) {
 		t.Fatal("read, no sidecar then or now")
 	}
-	if !metaStale(p, &store.Known{MetaRead: true, Sidecar: filepath.Join(dir, "x.xmp")}) {
+	if !metaStale(p, &store.Known{MetaRead: true, Sidecars: "x.xmp\t5\t1\n"}) {
 		t.Fatal("its sidecar went")
 	}
-	side := filepath.Join(dir, "x.xmp")
-	write(t, side, []byte("12345"), at)
-	k := store.Known{MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano()}
-	if metaStale(p, &k) {
-		t.Fatal("same sidecar")
+	if !metaStale(p, &store.Known{MetaRead: true, Sidecar: filepath.Join(dir, "x.xmp")}) {
+		t.Fatal("its sidecar went (read before all were recorded)")
+	}
+	write(t, filepath.Join(dir, "x.xmp"), []byte("12345"), at)
+	sig := xmp.Signature(xmp.SidecarFiles(p))
+	if metaStale(p, &store.Known{MetaRead: true, Sidecars: sig}) {
+		t.Fatal("the same sidecar")
 	}
 	for name, k := range map[string]store.Known{
-		"never read":    {Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano()},
-		"another size":  {MetaRead: true, Sidecar: side, SidecarSize: 6, SidecarMTime: at.UnixNano()},
-		"another date":  {MetaRead: true, Sidecar: side, SidecarSize: 5, SidecarMTime: at.UnixNano() - 1},
-		"another file":  {MetaRead: true, Sidecar: p + ".xmp", SidecarSize: 5, SidecarMTime: at.UnixNano()},
-		"none recorded": {MetaRead: true},
+		"never read":               {Sidecars: sig},
+		"read before all recorded": {MetaRead: true, Sidecar: filepath.Join(dir, "x.xmp")},
+		"another size or date":     {MetaRead: true, Sidecars: strings.Replace(sig, "\t5\t", "\t6\t", 1)},
 	} {
 		if !metaStale(p, &k) {
 			t.Errorf("%s: not read again", name)
 		}
+	}
+	// its own sidecar appears beside the shared one; then the shared one
+	// changes, within the second
+	write(t, p+".xmp", []byte("own"), at)
+	if !metaStale(p, &store.Known{MetaRead: true, Sidecars: sig}) {
+		t.Fatal("its own sidecar appeared")
+	}
+	both := xmp.Signature(xmp.SidecarFiles(p))
+	write(t, filepath.Join(dir, "x.xmp"), []byte("54321"), at.Add(300*time.Millisecond))
+	if !metaStale(p, &store.Known{MetaRead: true, Sidecars: both}) {
+		t.Fatal("the shared sidecar changed under its own")
+	}
+}
+
+// A JPEG beside its raw file reads the shared NAME.xmp under its own
+// NAME.JPG.xmp, and is read again when either changes.
+func TestIndexReadsPairSidecars(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	jpg := filepath.Join(r.root, "IMG_0001.JPG")
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, jpg, coffee, day)
+	shared := filepath.Join(r.root, "IMG_0001.xmp")
+	write(t, shared, []byte(packet("Cafe de Flore", "Paris")), day)
+	r.run()
+	if m := r.meta(jpg); m.Title != "Cafe de Flore" {
+		t.Fatalf("the shared sidecar: %+v", m)
+	}
+	// its own sidecar appears holding Archivis's names only
+	own, _, err := xmp.Merge(nil, xmp.Names{Faces: []xmp.Face{{Name: "Ada", Stored: xmp.Box{X: .1, Y: .1, W: .2, H: .2}}}, Stored: [2]int{400, 300}, Shown: [2]int{400, 300}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, jpg+".xmp", own, day.Add(time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(jpg).Title != "Cafe de Flore" {
+		t.Fatalf("with its own sidecar: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(jpg))
+	}
+	// the shared one is edited (in Lightroom, say): read again
+	write(t, shared, []byte(packet("Café de Flore, Paris", "Paris")), day.Add(2*time.Hour))
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(jpg).Title != "Café de Flore, Paris" {
+		t.Fatalf("the shared sidecar edited: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(jpg))
+	}
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 {
+		t.Fatalf("read again unchanged: %d", ix.Stats.Meta.Load())
 	}
 }

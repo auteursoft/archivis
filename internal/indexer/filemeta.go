@@ -2,7 +2,6 @@ package indexer
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 
 // ReadFileMeta reads a photo file's metadata.
 func ReadFileMeta(path string) (*store.FileMeta, error) {
-	m, side, err := xmp.Read(path)
+	m, sides, err := xmp.ReadFiles(path)
 	if err != nil {
 		return nil, err
 	}
@@ -25,10 +24,12 @@ func ReadFileMeta(path string) (*store.FileMeta, error) {
 	for _, r := range m.People {
 		fm.People = append(fm.People, store.FileRegion{Name: r.Name, X: r.X, Y: r.Y, W: r.W, H: r.H})
 	}
-	if side != "" {
-		if fi, err := os.Stat(side); err == nil {
-			fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, fi.Size(), fi.ModTime().UnixNano()
-		}
+	// all it read, to tell when any changes; the photo's own (else the
+	// shared one) as its sidecar
+	fm.Sidecars = xmp.Signature(sides)
+	if n := len(sides); n > 0 {
+		s := sides[n-1]
+		fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = s.Path, s.Info.Size(), s.Info.ModTime().UnixNano()
 	}
 	return fm, nil
 }
@@ -45,17 +46,17 @@ func (ix *Indexer) readMeta(path string) *store.FileMeta {
 }
 
 // metaStale reports whether an unchanged photo's metadata is to be read
-// again: its sidecar appeared, changed, went, or is another file. A photo
-// with no sidecar whose metadata was never read is BackfillMeta's: looking
-// into every unchanged file would read terabytes on the first run.
+// again: one of its sidecars (the shared NAME.xmp, its own NAME.EXT.xmp)
+// appeared, changed or went. A photo with no sidecar whose metadata was
+// never read is BackfillMeta's: looking into every unchanged file would
+// read terabytes on the first run. One read before its sidecars were all
+// recorded (Sidecars "") is read again once.
 func metaStale(path string, k *store.Known) bool {
-	side, fi := xmp.Sidecar(path)
-	if side == "" {
-		return k.MetaRead && k.Sidecar != ""
+	now := xmp.Signature(xmp.SidecarFiles(path))
+	if now == "" {
+		return k.MetaRead && (k.Sidecars != "" || k.Sidecar != "")
 	}
-	// to the nanosecond: a sidecar can be saved twice, the same size,
-	// within a second
-	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().UnixNano() != k.SidecarMTime
+	return !k.MetaRead || now != k.Sidecars
 }
 
 // BackfillMeta reads the metadata of photos catalogued before it was read,
