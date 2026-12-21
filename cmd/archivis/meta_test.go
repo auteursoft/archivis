@@ -79,7 +79,11 @@ func TestMetaCommand(t *testing.T) {
 	}
 	var rs []*store.Result
 	for _, p := range []string{a, b, c, filepath.Join(dir, "gone.jpg")} {
-		rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: 1, MTime: 1, Fingerprint: p, Version: store.SchemaVersion}})
+		size, mtime := int64(1), int64(1)
+		if fi, err := os.Stat(p); err == nil { // as the index catalogues them
+			size, mtime = fi.Size(), fi.ModTime().Unix()
+		}
+		rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: size, MTime: mtime, Fingerprint: p, Version: store.SchemaVersion}})
 	}
 	if err := st.Save(rs); err != nil {
 		t.Fatal(err)
