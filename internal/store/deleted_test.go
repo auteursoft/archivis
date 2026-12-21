@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,56 @@ func TestDeletedReturningNotByLegacyFingerprint(t *testing.T) {
 	ds, _, _ := st.DeletedPhotos(10, 0)
 	if len(ds) != 1 || ds[0].RestoredAt != 0 {
 		t.Fatalf("another picture with the old fingerprint took the deleted one's place: %+v", ds)
+	}
+}
+
+// Another file put at a deleted photo's old path, with its size and date,
+// is not taken for it when both have a whole-content fingerprint and they
+// differ; with an old size-and-edges fingerprint, size and date are all
+// there is to go by.
+func TestDeletedReturningNotByAFileOfTheSameSize(t *testing.T) {
+	st, p, id := deletedFixture(t)
+	other := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion}}
+	if err := st.Save([]*Result{other}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(id); d == nil || d.RestoredAt != 0 {
+		t.Fatalf("another file of the same size and date took the deleted photo's place: %+v", d)
+	}
+	if n, _ := st.StarCount(7); n != 0 {
+		t.Fatalf("its star went to another picture: %d", n)
+	}
+	// the same, but the deleted photo's fingerprint is an old one
+	st.DB.Exec(`UPDATE deleted_photos SET fingerprint = '0123456789abcdef01234567' WHERE id = ?`, id)
+	st.DB.Exec(`DELETE FROM photos WHERE id = ?`, other.Photo.ID)
+	again := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Version: SchemaVersion}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(id); d == nil || d.RestoredAt == 0 {
+		t.Fatalf("an old fingerprint: not matched by path, size and date: %+v", d)
+	}
+}
+
+// Taking back a restore says when there is nothing to take back.
+func TestCancelRestoreSaysWhy(t *testing.T) {
+	st, _, id := deletedFixture(t)
+	if err := st.CancelRestore(999); err == nil || !strings.Contains(err.Error(), "no deleted photo 999") {
+		t.Fatalf("an unknown one: %v", err)
+	}
+	if err := st.CancelRestore(id); !errors.Is(err, ErrNoRestoreAsked) {
+		t.Fatalf("none asked for: %v", err)
+	}
+	st.RequestRestore(id, "root")
+	if err := st.CancelRestore(id); err != nil {
+		t.Fatalf("asked for: %v", err)
+	}
+	if d, _ := st.DeletedPhoto(id); d.RestoreRequestedAt != 0 {
+		t.Fatal("not taken back")
+	}
+	st.RequestRestore(id, "root")
+	st.DB.Exec(`UPDATE deleted_photos SET moved_back_at = 1 WHERE id = ?`, id)
+	if err := st.CancelRestore(id); !errors.Is(err, ErrNotRestorable) {
+		t.Fatalf("moved back already: %v", err)
 	}
 }

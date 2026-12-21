@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/auteursoft/archivis/internal/store"
 )
@@ -177,5 +178,103 @@ func TestRestoreRefusesOtherContent(t *testing.T) {
 	}
 	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
 		t.Fatalf("state %s", d.State())
+	}
+}
+
+// A restore is work for the delete location: flags apply --only cold leaves
+// it waiting, --only delete does it.
+func TestRestoreOnlyWithTheDeleteLocation(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	f.deleteAndAsk("a.jpg")
+	if a := f.apply(FlagApplyOptions{Only: store.FlagSlow}); len(a.Restores.Restored) != 0 || exists(f.src("a.jpg")) {
+		t.Fatalf("--only cold restored: %+v", a.Restores)
+	}
+	if a := f.apply(FlagApplyOptions{Only: store.FlagDelete}); len(a.Restores.Restored) != 1 || !exists(f.src("a.jpg")) {
+		t.Fatalf("--only delete: %+v", a.Restores)
+	}
+}
+
+// What people gave a deleted photo is kept while its file is in the delete
+// location, and for store.KeepDeleted after it was found gone from there
+// (the folder emptied); then it is forgotten, by flags apply. Not while the
+// location is not ready, nor while a restore is under way.
+func TestForgetGoneDeleted(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb", "c.jpg": "ccc", "d.jpg": "d"})
+	ids := map[string]int64{}
+	for _, rel := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		f.flag(rel, store.FlagDelete)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 3 {
+		t.Fatalf("%+v", a)
+	}
+	ds, _, _ := f.st.DeletedPhotos(10, 0)
+	for _, d := range ds {
+		ids[filepath.Base(d.Path)] = d.ID
+	}
+	gone := func(rel string) {
+		d, _ := f.st.DeletedPhoto(ids[rel])
+		os.Remove(d.DeletedPath)
+	}
+	gone("a.jpg")                             // emptied
+	gone("c.jpg")                             // emptied, but asked back
+	f.st.RequestRestore(ids["c.jpg"], "root") // (b.jpg's file stays)
+	now := time.Now()
+	marker := filepath.Join(f.trash, StorageMarker)
+	keep, _ := os.ReadFile(marker)
+	os.Remove(marker) // not ready: nothing is told, or forgotten
+	if n, err := ForgetGoneDeleted(f.st, now.Add(2*store.KeepDeleted)); err != nil || n != 0 {
+		t.Fatalf("location not ready: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(ids["a.jpg"]); d.GoneAt != 0 {
+		t.Fatal("found gone while the location was not ready")
+	}
+	os.WriteFile(marker, keep, 0o644)
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("just found gone: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(ids["a.jpg"]); d.GoneAt != now.Unix() {
+		t.Fatalf("gone at %d", d.GoneAt)
+	}
+	if n, _ := ForgetGoneDeleted(f.st, now.Add(store.KeepDeleted-time.Hour)); n != 0 {
+		t.Fatal("forgotten too soon")
+	}
+	if n, _ := ForgetGoneDeleted(f.st, now.Add(store.KeepDeleted+time.Hour)); n != 1 {
+		t.Fatalf("forgot %d", n)
+	}
+	for rel, want := range map[string]bool{"a.jpg": false, "b.jpg": true, "c.jpg": true} {
+		if d, _ := f.st.DeletedPhoto(ids[rel]); (d != nil) != want {
+			t.Errorf("%s kept: %v", rel, d != nil)
+		}
+	}
+	// a file back in the delete location is not gone; flags apply forgets
+	// (not with --only cold, nor in a dry run)
+	f.st.CancelRestore(ids["c.jpg"])
+	f.st.SetDeletedGone(ids["b.jpg"], now.Add(-2*store.KeepDeleted).Unix())
+	f.st.SetDeletedGone(ids["c.jpg"], now.Add(-2*store.KeepDeleted).Unix())
+	for _, o := range []FlagApplyOptions{{Only: store.FlagSlow}, {DryRun: true}} {
+		if a := f.apply(o); a.Forgotten != 0 {
+			t.Fatalf("%+v forgot: %+v", o, a)
+		}
+	}
+	if a := f.apply(FlagApplyOptions{}); a.Forgotten != 1 {
+		t.Fatalf("apply: %+v", a)
+	}
+	if d, _ := f.st.DeletedPhoto(ids["b.jpg"]); d == nil || d.GoneAt != 0 {
+		t.Fatalf("b.jpg, whose file is there: %+v", d)
+	}
+	if d, _ := f.st.DeletedPhoto(ids["c.jpg"]); d != nil {
+		t.Fatal("c.jpg, gone long ago and no longer asked back, kept")
+	}
+	// a file in a delete location used before is not told gone: that
+	// drive may be what is missing
+	trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+	os.MkdirAll(trash2, 0o755)
+	if _, err := SetFlagDir(f.st, store.FlagDelete, trash2, true); err != nil {
+		t.Fatal(err)
+	}
+	gone("b.jpg")
+	ForgetGoneDeleted(f.st, now)
+	if d, _ := f.st.DeletedPhoto(ids["b.jpg"]); d == nil || d.GoneAt != 0 {
+		t.Fatalf("in the location used before: %+v", d)
 	}
 }

@@ -1153,6 +1153,10 @@ archivis flags apply               # move it
     place in the photo), ratings and stars come back.
   - A file you copy back yourself, anywhere, gets them too: it is known by
     its content.
+  - What was given is kept while the file is in the delete location, and
+    for 90 days after it has gone from there (once you empty the folder);
+    then `flags apply`, or the nightly index with `--apply-flags`, forgets
+    it. A restore asked for is never forgotten; take it back to let it go.
   - The file goes back only inside a collection that is there (not an
     unplugged drive's empty mount point), and never onto another file. A
     restore that can't be done yet stays asked for, and the log says why.

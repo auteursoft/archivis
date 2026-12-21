@@ -232,6 +232,9 @@ func applyFlags(ctx context.Context, st *store.Store, o indexer.FlagApplyOptions
 	list("flags: left", a.Skipped)
 	list("error: flags: could not move", a.Failed)
 	reportRestores(w, a.Restores)
+	if a.Forgotten > 0 {
+		fmt.Fprintf(w, "flags: forgot what was kept for %d deleted photos whose files left the delete location more than %d days ago\n", a.Forgotten, int(store.KeepDeleted.Hours()/24))
+	}
 	if err != nil {
 		fmt.Fprintf(w, "error: flags: %v (the rest waits for the next run)\n", err)
 	}

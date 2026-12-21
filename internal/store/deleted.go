@@ -59,6 +59,9 @@ type DeletedPhoto struct {
 	RestoreRequestedBy string
 	MovedBackAt        int64
 	RestoredAt         int64
+	// when its file was first found gone from the delete location (the
+	// folder emptied), 0 while it is there: kept KeepDeleted from then
+	GoneAt int64
 }
 
 // State says where a deleted photo stands, in a word.
@@ -139,13 +142,13 @@ func keepDeleted(tx *sql.Tx, id int64, to, decided string) error {
 }
 
 const deletedCols = `id, fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided,
-	restore_requested_at, restore_requested_by, moved_back_at, restored_at`
+	restore_requested_at, restore_requested_by, moved_back_at, restored_at, gone_at`
 
 func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 	var d DeletedPhoto
 	var given string
 	if err := sc.Scan(&d.ID, &d.Fingerprint, &d.Size, &d.MTime, &d.Path, &d.DeletedPath, &given, &d.DeletedAt, &d.Decided,
-		&d.RestoreRequestedAt, &d.RestoreRequestedBy, &d.MovedBackAt, &d.RestoredAt); err != nil {
+		&d.RestoreRequestedAt, &d.RestoreRequestedBy, &d.MovedBackAt, &d.RestoredAt, &d.GoneAt); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(given), &d.Given); err != nil {
@@ -158,11 +161,15 @@ func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 // at its old path with its size and date (moved back as a restore does),
 // or anywhere with its content (copied back by hand), which only a
 // whole-content fingerprint shows (an old size-and-edges one, 24 digits,
-// can be shared by other pictures). The latest deleted first.
+// can be shared by other pictures). At its old path, when both have a
+// whole-content fingerprint, they must match too: another file of the same
+// size and date put there is not it. The latest deleted first.
 func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
-		WHERE restored_at = 0 AND ((path = ? AND size = ? AND mtime = ?) OR (fingerprint = ? AND length(?) = 32))
-		ORDER BY deleted_at DESC, id DESC LIMIT 1`, p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint))
+		WHERE restored_at = 0 AND (
+			(path = ? AND size = ? AND mtime = ? AND (fingerprint = ? OR length(fingerprint) != 32 OR length(?) != 32))
+			OR (fingerprint = ? AND length(?) = 32))
+		ORDER BY deleted_at DESC, id DESC LIMIT 1`, p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -296,10 +303,31 @@ func (s *Store) RequestRestore(id int64, by string) error {
 	return nil
 }
 
-// CancelRestore takes back a restore asked for and not yet done.
+// ErrNoRestoreAsked: there is no restore of it to take back.
+var ErrNoRestoreAsked = errors.New("no restore of it was asked for")
+
+// CancelRestore takes back a restore asked for and not yet done, and says
+// why when there is none: no such deleted photo, none asked for
+// (ErrNoRestoreAsked), or its file moved back already (ErrNotRestorable).
 func (s *Store) CancelRestore(id int64) error {
-	_, err := s.DB.Exec(`UPDATE deleted_photos SET restore_requested_at = 0, restore_requested_by = '' WHERE id = ? AND moved_back_at = 0`, id)
-	return err
+	r, err := s.DB.Exec(`UPDATE deleted_photos SET restore_requested_at = 0, restore_requested_by = ''
+		WHERE id = ? AND restore_requested_at > 0 AND moved_back_at = 0 AND restored_at = 0`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		d, err := s.DeletedPhoto(id)
+		switch {
+		case err != nil:
+			return err
+		case d == nil:
+			return fmt.Errorf("no deleted photo %d", id)
+		case d.MovedBackAt != 0 || d.RestoredAt != 0:
+			return ErrNotRestorable
+		}
+		return ErrNoRestoreAsked
+	}
+	return nil
 }
 
 // PendingRestores lists the restores asked for whose files are not moved
@@ -341,4 +369,48 @@ func (s *Store) MovedBack(id int64, by string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// KeepDeleted is how long what people gave a deleted photo is kept once its
+// file has gone from the delete location (the folder emptied): a copy put
+// back by hand in that time still gets it back.
+const KeepDeleted = 90 * 24 * time.Hour
+
+// AllDeleted lists every deleted photo kept, the first deleted first.
+func (s *Store) AllDeleted() ([]DeletedPhoto, error) {
+	rows, err := s.DB.Query(`SELECT ` + deletedCols + ` FROM deleted_photos ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeletedPhoto
+	for rows.Next() {
+		d, err := scanDeleted(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	return out, rows.Err()
+}
+
+// SetDeletedGone records when the deleted photo id's file was found gone
+// from the delete location (0: it is there).
+func (s *Store) SetDeletedGone(id, at int64) error {
+	_, err := s.DB.Exec(`UPDATE deleted_photos SET gone_at = ? WHERE id = ?`, at, id)
+	return err
+}
+
+// ForgetDeletedGoneBefore forgets the deleted photos whose file was found
+// gone before the time given, and returns how many. One with a restore
+// under way (asked back, or moved back and not catalogued again yet) is
+// kept.
+func (s *Store) ForgetDeletedGoneBefore(before int64) (int, error) {
+	r, err := s.DB.Exec(`DELETE FROM deleted_photos WHERE gone_at > 0 AND gone_at < ?
+		AND (restored_at > 0 OR (restore_requested_at = 0 AND moved_back_at = 0))`, before)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := r.RowsAffected()
+	return int(n), nil
 }

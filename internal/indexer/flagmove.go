@@ -287,12 +287,16 @@ type FlagApply struct {
 	// photos moved back from the delete location (restores asked for),
 	// and restores not done yet: reported, but they hold nothing up
 	Restores RestoreResult
+	// deleted photos whose file left the delete location (the folder
+	// emptied) longer than store.KeepDeleted ago: what people gave them
+	// is no longer kept
+	Forgotten int
 }
 
 // Nothing reports whether there was nothing to do or say.
 func (a FlagApply) Nothing() bool {
 	r := a.Restores
-	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting) == 0
+	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting)+a.Forgotten == 0
 }
 
 // FlagApplyOptions say what ApplyFlags does.
@@ -348,9 +352,12 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			return a, err
 		}
 	}
-	// restores first: a photo asked back is not moved anywhere else
-	if a.Restores, err = ApplyRestores(st, o.DryRun, logf); err != nil {
-		return a, err
+	// restores first: a photo asked back is not moved anywhere else. They
+	// are the delete location's work: --only cold leaves them waiting
+	if o.Only == 0 || o.Only == store.FlagDelete {
+		if a.Restores, err = ApplyRestores(st, o.DryRun, logf); err != nil {
+			return a, err
+		}
 	}
 	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
 		if o.Only != 0 && o.Only != flag {
@@ -532,7 +539,48 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			}
 		}
 	}
+	if !o.DryRun && (o.Only == 0 || o.Only == store.FlagDelete) {
+		if a.Forgotten, err = ForgetGoneDeleted(st, time.Now()); err != nil {
+			return a, err
+		}
+	}
 	return a, nil
+}
+
+// ForgetGoneDeleted notes when each deleted photo's file is found gone from
+// the delete location (the folder emptied), and forgets what people gave
+// those gone longer than store.KeepDeleted: until then a copy put back by
+// hand still gets it back. Only while the location is ready (a drive not
+// mounted is not an emptied folder), and only for files in it now (a past
+// location's can't be told); a restore under way is never forgotten. It
+// returns how many were forgotten.
+func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
+	loc := st.FlagLocation(store.FlagDelete)
+	if loc.Dir == "" || FlagDirProblem(st, loc) != nil {
+		return 0, nil
+	}
+	ds, err := st.AllDeleted()
+	if err != nil {
+		return 0, err
+	}
+	for _, d := range ds {
+		if !store.InDir(d.DeletedPath, loc.Dir) {
+			continue
+		}
+		_, err := os.Lstat(d.DeletedPath)
+		switch {
+		case err == nil && d.GoneAt != 0:
+			err = st.SetDeletedGone(d.ID, 0) // back again
+		case os.IsNotExist(err) && d.GoneAt == 0:
+			err = st.SetDeletedGone(d.ID, now.Unix())
+		default:
+			err = nil // as it was, or can't be told
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return st.ForgetDeletedGoneBefore(now.Add(-store.KeepDeleted).Unix())
 }
 
 // sourceFolderThere reports whether the folder a photo's file was in can

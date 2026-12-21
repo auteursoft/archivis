@@ -340,7 +340,8 @@ CREATE TABLE IF NOT EXISTS deleted_photos (
 	restore_requested_at INTEGER NOT NULL DEFAULT 0,
 	restore_requested_by TEXT NOT NULL DEFAULT '',
 	moved_back_at        INTEGER NOT NULL DEFAULT 0,
-	restored_at          INTEGER NOT NULL DEFAULT 0
+	restored_at          INTEGER NOT NULL DEFAULT 0,
+	gone_at              INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS deleted_photos_fp   ON deleted_photos(fingerprint) WHERE restored_at = 0;
 CREATE INDEX IF NOT EXISTS deleted_photos_path ON deleted_photos(path) WHERE restored_at = 0;
