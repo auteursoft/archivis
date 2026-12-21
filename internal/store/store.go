@@ -341,14 +341,19 @@ CREATE TABLE IF NOT EXISTS photo_meta (
 	sidecar       TEXT NOT NULL DEFAULT '',
 	sidecar_size  INTEGER NOT NULL DEFAULT 0,
 	sidecar_mtime INTEGER NOT NULL DEFAULT 0,
-	read_at       INTEGER NOT NULL
+	read_at       INTEGER NOT NULL,
+	-- title, headline, caption, keywords and place in any case (NameKey),
+	-- for the Words filter: SQLite's own case folding is ASCII only
+	search        TEXT NOT NULL DEFAULT ''
 );
+-- keyword as the file spells it; key in any case (NameKey)
 CREATE TABLE IF NOT EXISTS photo_keywords (
 	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
-	keyword  TEXT NOT NULL COLLATE NOCASE,
-	PRIMARY KEY (photo_id, keyword)
+	keyword  TEXT NOT NULL,
+	key      TEXT NOT NULL,
+	PRIMARY KEY (photo_id, key)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS photo_keywords_kw ON photo_keywords(keyword);
+CREATE INDEX IF NOT EXISTS photo_keywords_key ON photo_keywords(key);
 
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
@@ -739,7 +744,7 @@ type Known struct {
 	MTime   int64
 	Version int
 	// what the file's metadata was read with: whether it was read, and
-	// the sidecar ("" for none) with its size and date
+	// the sidecar ("" for none) with its size and date (Unix nanoseconds)
 	MetaRead                  bool
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64

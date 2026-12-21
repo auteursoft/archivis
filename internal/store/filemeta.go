@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -20,7 +21,8 @@ type FileMeta struct {
 	Place                    string
 	People                   []FileRegion // named faces
 	Sources                  []string     // "embedded XMP", "IPTC", the sidecar's name
-	// the sidecar read ("" for none), with its size and date
+	// the sidecar read ("" for none), with its size and date (Unix
+	// nanoseconds)
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64
 	ReadAt                    int64
@@ -43,7 +45,15 @@ func (m *FileMeta) Empty() bool {
 func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 	people := ""
 	if len(m.People) > 0 {
-		b, err := json.Marshal(m.People)
+		// an area that is not finite is no area (JSON can't hold it, and
+		// the photo must still be recorded)
+		ps := append([]FileRegion(nil), m.People...)
+		for i, r := range ps {
+			if v := r.X + r.Y + r.W + r.H; math.IsNaN(v) || math.IsInf(v, 0) || math.IsInf(r.X, 0) || math.IsInf(r.Y, 0) {
+				ps[i] = FileRegion{Name: r.Name}
+			}
+		}
+		b, err := json.Marshal(ps)
 		if err != nil {
 			return err
 		}
@@ -57,10 +67,11 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 	if at == 0 {
 		at = time.Now().Unix()
 	}
+	search := NameKey(strings.Join([]string{m.Title, m.Headline, m.Caption, strings.Join(m.Keywords, "\n"), m.Place}, "\n"))
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO photo_meta (photo_id, title, caption, headline, keywords, rating, label, creator, place,
-		people, sources, sidecar, sidecar_size, sidecar_mtime, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		people, sources, sidecar, sidecar_size, sidecar_mtime, read_at, search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, m.Title, m.Caption, m.Headline, strings.Join(m.Keywords, "\n"), rating, m.Label, m.Creator, m.Place,
-		people, strings.Join(m.Sources, "\n"), m.Sidecar, m.SidecarSize, m.SidecarMTime, at); err != nil {
+		people, strings.Join(m.Sources, "\n"), m.Sidecar, m.SidecarSize, m.SidecarMTime, at, search); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM photo_keywords WHERE photo_id = ?`, id); err != nil {
@@ -70,7 +81,7 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 		if k = strings.TrimSpace(k); k == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO photo_keywords (photo_id, keyword) VALUES (?, ?)`, id, k); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO photo_keywords (photo_id, keyword, key) VALUES (?, ?, ?)`, id, k, NameKey(k)); err != nil {
 			return err
 		}
 	}
@@ -161,10 +172,11 @@ type KeywordCount struct {
 	Photos  int
 }
 
-// KeywordCounts lists the keywords files carry, the most used first (at
-// most limit).
+// KeywordCounts lists the keywords files carry (one in any case, as most
+// often spelt), the most used first (at most limit).
 func (s *Store) KeywordCounts(limit int) ([]KeywordCount, error) {
-	rows, err := s.DB.Query(`SELECT keyword, COUNT(*) AS n FROM photo_keywords GROUP BY keyword COLLATE NOCASE ORDER BY n DESC, keyword LIMIT ?`, limit)
+	rows, err := s.DB.Query(`SELECT (SELECT keyword FROM photo_keywords s WHERE s.key = k.key GROUP BY keyword ORDER BY COUNT(*) DESC, keyword LIMIT 1),
+		COUNT(*) AS n FROM photo_keywords k GROUP BY key ORDER BY n DESC, key LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

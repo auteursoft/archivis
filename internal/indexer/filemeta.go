@@ -27,7 +27,7 @@ func ReadFileMeta(path string) (*store.FileMeta, error) {
 	}
 	if side != "" {
 		if fi, err := os.Stat(side); err == nil {
-			fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, fi.Size(), fi.ModTime().Unix()
+			fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, fi.Size(), fi.ModTime().UnixNano()
 		}
 	}
 	return fm, nil
@@ -53,7 +53,9 @@ func metaStale(path string, k *store.Known) bool {
 	if side == "" {
 		return k.MetaRead && k.Sidecar != ""
 	}
-	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().Unix() != k.SidecarMTime
+	// to the nanosecond: a sidecar can be saved twice, the same size,
+	// within a second
+	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().UnixNano() != k.SidecarMTime
 }
 
 // BackfillMeta reads the metadata of photos catalogued before it was read,
