@@ -26,8 +26,8 @@ type RestoreResult struct {
 
 // ApplyRestores moves back the files of the restores asked for. A file goes
 // back only to where it was catalogued, inside a collection that is there
-// now (not the empty mount point of a drive that is not), and never onto
-// anything; a file found back there already (moved by hand) counts as
+// now (not the empty mount point of a drive that is not, the collection's
+// or one below it), and never onto anything; a file found back there already (moved by hand) counts as
 // moved back. Its sidecars in the delete location go back beside it, as
 // they went (moveSidecars: none onto one that is there). Restores that
 // can't be done stay asked for. Callers hold the index lock.
@@ -68,6 +68,17 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		if err := folderUnder(root, filepath.Dir(d.Path), false); err != nil {
 			res.Failed = append(res.Failed, SkippedMove{d.Path, err.Error()})
 			continue
+		}
+		// nor into an empty folder below the collection, or folders made
+		// below one: a collection can hold several drives, and one not
+		// mounted leaves its mount point there, an empty folder. The
+		// photo's own folder, or the nearest above it that exists, must
+		// hold something
+		if near := nearestFolder(root, filepath.Dir(d.Path)); near != root {
+			if why := notThere(near); why != "" {
+				res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("the folder %s %s; if its drive is there and the folder is just empty, remove the folder: the restore makes it again", near, why)})
+				continue
+			}
 		}
 		want := &expect{Size: d.Size, MTime: d.MTime, Fingerprint: d.Fingerprint}
 		if fi, err := os.Lstat(d.Path); err == nil {
@@ -151,8 +162,20 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 	return res, nil
 }
 
-// notThere says why a collection's folder can't be restored into (gone, or
-// an empty mount point: a drive not mounted), or "".
+// nearestFolder is dir, below the collection root, or the nearest folder
+// above it that exists (root if none below it does).
+func nearestFolder(root, dir string) string {
+	for dir != root && store.InDir(dir, root) {
+		if _, err := os.Lstat(dir); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+	return root
+}
+
+// notThere says why a collection's folder, or one below it, can't be
+// restored into (gone, or an empty mount point: a drive not mounted), or "".
 func notThere(dir string) string {
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {

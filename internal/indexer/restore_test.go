@@ -301,6 +301,9 @@ func TestRestoreFromSlowStorage(t *testing.T) {
 		t.Fatalf("goes back to %+v", ds)
 	}
 	f.st.RequestRestore(ds[0].ID, "root")
+	// its folder holds something else: left empty, it would wait, as an
+	// unplugged drive's mount point does
+	os.WriteFile(f.src("2024/notes.txt"), []byte("n"), 0o644)
 	a := f.apply(FlagApplyOptions{})
 	if len(a.Restores.Restored) != 1 || len(a.Restores.Failed) != 0 {
 		t.Fatalf("%+v", a.Restores)
@@ -478,7 +481,7 @@ func TestRestoreOldFingerprintNeedsTheDate(t *testing.T) {
 // back with it: when the server moves it back, and when it is found put
 // back by hand. A dry run moves none.
 func TestRestoreBringsSidecarsBack(t *testing.T) {
-	files := map[string]string{"2024/a.jpg": "aaaa", "2024/a.xmp": "x1", "2024/a.jpg.xmp": "x2", "2024/a.AAE": "x3", "b.jpg": "bb"}
+	files := map[string]string{"2024/a.jpg": "aaaa", "2024/a.xmp": "x1", "2024/a.jpg.xmp": "x2", "2024/a.AAE": "x3", "2024/c.jpg": "cc", "b.jpg": "bb"}
 	sidecars := []string{"2024/a.xmp", "2024/a.jpg.xmp", "2024/a.AAE"}
 	check := func(t *testing.T, f *flagMoveFixture, gone string, back bool) {
 		t.Helper()
@@ -540,7 +543,7 @@ func TestRestoreBringsSidecarsBack(t *testing.T) {
 func TestRestoreFromSlowStorageByWhereItCameFrom(t *testing.T) {
 	// a.jpg in slow storage, and another collection also called Archive1
 	setup := func(t *testing.T) (*flagMoveFixture, string) {
-		f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "b.jpg": "bb"})
+		f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
 		f.flag("2024/a.jpg", store.FlagSlow)
 		if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
 			t.Fatalf("%+v", a)
@@ -737,5 +740,65 @@ func TestRestoreByContentWhateverTheDate(t *testing.T) {
 				t.Fatalf("state %s", d.State())
 			}
 		})
+	}
+}
+
+// A collection can hold several drives' mount points. With one of them
+// unplugged, its mount point is an empty folder below a collection that is
+// there: nothing is restored into it, or into folders made below it. The
+// restore waits, and is done once the drive is back.
+func TestRestoreNotIntoAnEmptyFolderBelowTheCollection(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"DriveA/2024/a.jpg": "aaaa", "DriveA/2024/c.jpg": "cc", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("DriveA/2024/a.jpg")
+	src := f.src("DriveA/2024/a.jpg")
+	drive, away := f.src("DriveA"), f.root+".DriveA"
+	if err := os.Rename(drive, away); err != nil { // unplugged
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(drive, 0o755); err != nil { // its mount point stays
+		t.Fatal(err)
+	}
+	for _, o := range []FlagApplyOptions{{DryRun: true}, {}} {
+		a := f.apply(o)
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, drive+" is empty") {
+			t.Fatalf("%+v: %+v", o, a.Restores)
+		}
+		if ents, _ := os.ReadDir(drive); len(ents) != 0 || !exists(gone) {
+			t.Fatalf("%+v: restored into an empty mount point: %v", o, ents)
+		}
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+		t.Fatalf("state %s", d.State())
+	}
+	// plugged in again
+	if err := os.Remove(drive); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, drive); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(src) {
+		t.Fatalf("%+v", a.Restores)
+	}
+}
+
+// The photo's own folder, there and empty, is such a folder too (the
+// restore says to remove it if it is just empty); a folder that is gone is
+// made again below one that holds something.
+func TestRestoreIntoItsFolderOnlyIfSomethingIsThere(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/trip/a.jpg": "aaaa", "b.jpg": "bb"})
+	_, gone := f.deleteAndAsk("2024/trip/a.jpg")
+	src := f.src("2024/trip/a.jpg")
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, filepath.Dir(src)+" is empty") || !strings.Contains(a.Restores.Waiting[0].Why, "remove the folder") || exists(src) || !exists(gone) {
+		t.Fatalf("%+v", a.Restores)
+	}
+	os.Remove(filepath.Dir(src)) // 2024 is now the empty one
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, filepath.Dir(filepath.Dir(src))+" is empty") {
+		t.Fatalf("%+v", a.Restores)
+	}
+	os.Remove(filepath.Dir(filepath.Dir(src))) // the collection holds b.jpg
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(src) {
+		t.Fatalf("%+v", a.Restores)
 	}
 }
