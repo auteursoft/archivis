@@ -133,28 +133,43 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 			if readErr != nil {
 				res.ReadErrors = append(res.ReadErrors, VerifyProblem{v.Path, readErr.Error()})
 				logf("CAN'T BE READ: %s: %v\n", v.Path, readErr)
-				if err := st.RecordUnreadable(v.ID, v.Fingerprint, readErr.Error()); err != nil {
+				if _, err := st.RecordUnreadableAs(v, readErr.Error()); err != nil {
 					return res, err
 				}
 				continue
 			}
 			if !ok {
-				if err := st.TriedFixity(v.ID); err != nil {
+				if _, err := st.TriedFixityAs(v); err != nil {
 					return res, err
 				}
 				continue
 			}
+			// an index may run meanwhile: a file as catalogued is recorded
+			// so only while its photo is still catalogued as it was listed
+			// (else it counts as changed: the next run checks it as it is
+			// catalogued then)
+			passed := func() error {
+				still, err := st.RecordChecked(v, want, "")
+				if err == nil && !still {
+					res.Changed++
+				}
+				if err != nil || !still {
+					return err
+				}
+				if len(want) == 24 {
+					// size and edges only: recorded with that
+					// fingerprint, which says how little was compared
+					res.Edges++
+				} else {
+					res.Checked++
+					res.OK++
+				}
+				return nil
+			}
 			var err error
 			switch {
-			case got == want && len(want) == 24:
-				// size and edges only: recorded with that fingerprint,
-				// which says how little was compared
-				res.Edges++
-				err = st.RecordFixity(v.ID, want, "")
 			case got == want:
-				res.Checked++
-				res.OK++
-				err = st.RecordFixity(v.ID, want, "")
+				err = passed()
 			case v.Rot:
 				// the failure stands as recorded: the catalogue holding
 				// the fingerprint of what the file holds is no check
@@ -168,7 +183,9 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				res.Checked++
 				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "its content is not what was catalogued, though its size and date are: restore it from a backup"})
 				logf("CORRUPT: %s\n", v.Path)
-				err = st.RecordFixity(v.ID, want, got)
+				// said and remembered whatever the index did meanwhile: the
+				// file held other content with its size and date unchanged
+				_, err = st.RecordChecked(v, want, got)
 			}
 			if err != nil {
 				return res, err

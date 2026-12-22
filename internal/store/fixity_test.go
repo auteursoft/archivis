@@ -485,3 +485,87 @@ func TestOpenDoesNotWaitForAWriter(t *testing.T) {
 		t.Fatal("opening the catalogue waits for the process writing to it")
 	}
 }
+
+// Verify can run while an index does. What it found is recorded for a photo
+// only while the catalogue still holds it as it was when listed for the
+// check (its path, size, date and content): one indexed again meanwhile is
+// neither checked nor tried by a look at what it was before. What was found
+// in a file in place of its content is remembered all the same: the photo
+// catalogued with that meanwhile is the corrupted one.
+func TestFixityRecordedOnlyForThePhotoAsListed(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	save := func(path string, size, mtime int64, fp string) int64 {
+		r := &Result{Photo: Photo{Path: path, Size: size, MTime: mtime, Fingerprint: fp, Version: SchemaVersion}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r.Photo.ID
+	}
+	listed := func(id int64) ToVerify {
+		q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range q {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatalf("photo %d is not in the queue: %+v", id, q)
+		return ToVerify{}
+	}
+	id := save("/a/1.jpg", 1, 1, full('1'))
+	other := save("/a/2.jpg", 1, 1, full('2'))
+	v := listed(id)
+	// as listed: recorded
+	if still, err := st.RecordChecked(v, v.Fingerprint, ""); err != nil || !still {
+		t.Fatalf("%v %v", still, err)
+	}
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatal("a check of the photo as listed was not recorded")
+	}
+	// indexed again with new content since it was listed
+	st.DB.Exec(`DELETE FROM fixity`)
+	save("/a/1.jpg", 2, 2, full('3'))
+	if still, err := st.RecordChecked(v, v.Fingerprint, ""); err != nil || still {
+		t.Fatalf("recorded for a photo indexed again meanwhile: %v %v", still, err)
+	}
+	if still, err := st.RecordUnreadableAs(v, "input/output error"); err != nil || still {
+		t.Fatalf("a read error recorded for a photo indexed again meanwhile: %v %v", still, err)
+	}
+	if still, err := st.TriedFixityAs(v); err != nil || still {
+		t.Fatalf("a try recorded for a photo indexed again meanwhile: %v %v", still, err)
+	}
+	var n int
+	st.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM fixity) + (SELECT COUNT(*) FROM fixity_tries)`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d rows written for a photo indexed again meanwhile", n)
+	}
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 2 || q[0].ID != id || q[0].Key != 0 {
+		t.Fatalf("its new content is not first in the queue, never checked: %+v", q)
+	}
+	// moved meanwhile (its path): not recorded either
+	w := listed(other)
+	if err := st.MovePath(other, "/b/2.jpg", 1); err != nil {
+		t.Fatal(err)
+	}
+	if still, err := st.RecordChecked(w, w.Fingerprint, ""); err != nil || still {
+		t.Fatalf("recorded for a photo moved meanwhile: %v %v", still, err)
+	}
+	// content found in place of what was listed, the photo indexed again
+	// with exactly that meanwhile (index --force of the corrupted file):
+	// no check of the row as listed, but the photo is a failure
+	x := save("/a/x.jpg", 1, 1, full('7'))
+	vx := listed(x)
+	save("/a/x.jpg", 1, 1, full('8'))
+	if still, err := st.RecordChecked(vx, full('7'), full('8')); err != nil || still {
+		t.Fatalf("%v %v", still, err)
+	}
+	if at, ok, _ := st.FixityOf(x); at == 0 || ok {
+		t.Fatalf("the corrupted content, indexed meanwhile, passes: at %d ok %v", at, ok)
+	}
+}

@@ -131,6 +131,72 @@ func (s *Store) RecordUnreadable(id int64, fingerprint, why string) error {
 	return err
 }
 
+// asListed is the condition under which a photo is still catalogued as
+// v was listed for a check (VerifyQueue): the same record, at the same
+// path, with the same size, date and content. Its arguments: asListedArgs.
+const asListed = `id = ? AND path = ? AND size = ? AND mtime = ? AND fingerprint = ?`
+
+func (v ToVerify) asListedArgs() []any {
+	return []any{v.ID, v.Path, v.Size, v.MTime, v.Fingerprint}
+}
+
+// RecordChecked is RecordFixity for a check verify made of v's file, which
+// may have taken a while, with an index running meanwhile: the result is
+// recorded only while the photo is still catalogued as v was listed (still:
+// whether it was). One indexed again or moved since gets nothing from a
+// read of what it was, and is checked as it is now by a later run. What was
+// found in place of the content (got) is remembered either way: a photo
+// catalogued with that meanwhile is the corrupted file indexed again, not a
+// check that passed.
+func (s *Store) RecordChecked(v ToVerify, fingerprint, got string) (still bool, err error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	r, err := tx.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, ?, ?, ?, ? FROM photos WHERE `+asListed,
+		append([]any{fingerprint, now, got == "", got}, v.asListedArgs()...)...)
+	if err != nil {
+		return false, err
+	}
+	n, _ := r.RowsAffected()
+	if len(got) == 32 && got != fingerprint {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) VALUES (?, ?, ?)`, got, fingerprint, now); err != nil {
+			return false, err
+		}
+	}
+	return n > 0, tx.Commit()
+}
+
+// RecordUnreadableAs is RecordUnreadable for v, recorded only while the
+// photo is still catalogued as v was listed (see RecordChecked).
+func (s *Store) RecordUnreadableAs(v ToVerify, why string) (still bool, err error) {
+	if why == "" {
+		why = "it can't be read"
+	}
+	r, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got, error) SELECT id, fingerprint, ?, 0, '', ? FROM photos WHERE `+asListed,
+		append([]any{time.Now().Unix(), why}, v.asListedArgs()...)...)
+	if err != nil {
+		return false, err
+	}
+	n, _ := r.RowsAffected()
+	return n > 0, nil
+}
+
+// TriedFixityAs is TriedFixity for v, recorded only while the photo is
+// still catalogued as v was listed: one indexed again since, with new
+// content, is not put to the end of the queue by a try of the old.
+func (s *Store) TriedFixityAs(v ToVerify) (still bool, err error) {
+	r, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity_tries (photo_id, tried_at, fingerprint) SELECT id, ?, fingerprint FROM photos WHERE `+asListed,
+		append([]any{time.Now().Unix()}, v.asListedArgs()...)...)
+	if err != nil {
+		return false, err
+	}
+	n, _ := r.RowsAffected()
+	return n > 0, nil
+}
+
 // RotOf lists what the content got was found in place of: the fingerprints
 // photos were catalogued with when a check found got in their files.
 func (s *Store) RotOf(got string) ([]string, error) {

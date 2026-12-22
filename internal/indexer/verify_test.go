@@ -517,3 +517,47 @@ func TestVerifyLimitCountsPhotosRead(t *testing.T) {
 		t.Fatalf("a limit above what can be read: %+v %v", res, err)
 	}
 }
+
+// An index can run while verify does. A photo the index catalogued again
+// while verify was reading its file (here: found moved, its record at a new
+// path) gets no result from that read, and is not put to the end of the
+// queue: the next run checks it as it is catalogued now.
+func TestVerifyRecordsNothingForAPhotoIndexedMeanwhile(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bbbb"})
+	id := f.ids["a.jpg"]
+	moved := f.src("moved.jpg")
+	old := fingerprintOf
+	t.Cleanup(func() { fingerprintOf = old })
+	fingerprintOf = func(path string, size int64, want string) (string, error) {
+		if path == f.src("a.jpg") {
+			// the index, meanwhile: a copy of the file found elsewhere,
+			// and the photo's record moved to it
+			fi, _ := os.Stat(path)
+			os.WriteFile(moved, []byte("aaaa"), 0o644)
+			os.Chtimes(moved, fi.ModTime(), fi.ModTime())
+			if err := f.st.MovePath(id, moved, fi.ModTime().Unix()); err != nil {
+				t.Error(err)
+			}
+		}
+		return old(path, size, want)
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{})
+	if err != nil || res.Checked != 1 || res.OK != 1 || len(res.Corrupt) != 0 || res.Changed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, _, _ := f.st.FixityOf(id); at != 0 {
+		t.Fatal("a photo catalogued again during the read was recorded as checked")
+	}
+	var tries int
+	f.st.DB.QueryRow(`SELECT COUNT(*) FROM fixity_tries WHERE photo_id = ?`, id).Scan(&tries)
+	if tries != 0 {
+		t.Fatal("it was put to the end of the queue")
+	}
+	fingerprintOf = old
+	if res, err := verifyLater(t, f.st); err != nil || res.Checked != 2 || res.OK != 2 {
+		t.Fatalf("the next run: %+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
+		t.Fatal("not checked at its new path by the next run")
+	}
+}

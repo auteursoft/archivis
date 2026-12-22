@@ -869,6 +869,11 @@ archivis verify status       # how much is checked, what failed, photos with onl
 - A photo whose size and date are as catalogued but whose content is not
   is reported as **corrupted** (and the command fails). Restore it from a
   backup while the backup still has it.
+- `verify` can run while an index does (it does not take the index's
+  lock, since a long run would hold the nightly index off). A check is
+  recorded for a photo only while the catalogue still holds it as it was
+  when verify listed it: one the index catalogued again or moved meanwhile
+  is checked by the next run, as it is catalogued then.
 - A corrupted photo stays corrupted when it is indexed again as it is
   (`index --force`, its date touched, its folder renamed): the catalogue
   then holds the fingerprint of the damaged file, and that is no check
