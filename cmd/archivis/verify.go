@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -21,8 +22,10 @@ a failure too, and the command fails for either. Those checked longest ago (or n
 them, in every run, those found corrupted.
   verify                    check up to --limit photos (default 1000)
   verify --all              check every photo
-  verify --for 30m          check for up to 30 minutes
-  verify --collection DIR   only photos below DIR
+  verify --for 30m          check for up to 30 minutes (however many
+                            photos, unless --limit is given too)
+  verify --collection DIR   only photos below DIR (an error if none are
+                            catalogued there)
   verify status             how much is checked, what failed, and how many
                             photos have no other copy catalogued
   verify accept FILE...     a photo found corrupted is as you want it (you
@@ -54,6 +57,14 @@ func runVerify(g *globals, args []string) error {
 		}
 		under = store.TrimDir(abs)
 	}
+	if under != "" {
+		// a folder mistyped would read as "0 photos": nothing to check
+		if n, err := st.FilterCount(store.Filter{Dirs: []string{under}, DirsByPath: true}); err != nil {
+			return err
+		} else if n == 0 {
+			return fmt.Errorf("no photos are catalogued below %s (--collection takes a folder as it was indexed; archivis roots list shows the indexed folders)", under)
+		}
+	}
 	if len(pos) == 1 && pos[0] == "status" {
 		return verifyStatus(st, under, os.Stdout)
 	}
@@ -67,7 +78,11 @@ func runVerify(g *globals, args []string) error {
 		return fmt.Errorf("usage: verify [--all | --limit N] [--for DURATION] [--collection DIR] | verify status | verify accept FILE...")
 	}
 	o := indexer.VerifyOptions{Dir: under, Limit: *limit, Progress: os.Stderr}
-	if *all {
+	limitGiven := false
+	fs.Visit(func(f *flag.Flag) { limitGiven = limitGiven || f.Name == "limit" })
+	if *all || (*budget > 0 && !limitGiven) {
+		// --for is a limit of its own: the default 1000 is for a run
+		// given neither
 		o.Limit = 0
 	}
 	if *budget > 0 {

@@ -861,7 +861,7 @@ fingerprint of its whole content, and can read the files again and compare:
 
 ```sh
 archivis verify              # up to 1000 photos, those checked longest ago (or never) first
-archivis verify --for 2h     # for up to two hours
+archivis verify --for 2h     # for up to two hours, however many photos (--limit N to cap them too)
 archivis verify --all        # every photo
 archivis verify status       # how much is checked, what failed, photos with only one copy
 ```

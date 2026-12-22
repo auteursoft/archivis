@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -228,5 +229,55 @@ func TestVerifyAfterIndexFailsOnCorruption(t *testing.T) {
 	err = verifyAfterIndex(context.Background(), st, time.Minute, &out)
 	if err == nil || !strings.Contains(err.Error(), "1 photo is corrupted") || !strings.Contains(out.String(), "error: verify: "+p) {
 		t.Fatalf("a run that found a corrupted photo ended with %v\n%s", err, out.String())
+	}
+}
+
+// verify --for checks for that long, not only the default 1000 photos; a
+// --limit given with it still holds.
+func TestVerifyForHasNoDefaultLimit(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	withStore(t, g, func(st *store.Store) {
+		var rs []*store.Result
+		for i := range 1003 {
+			p := filepath.Join(root, fmt.Sprintf("n%04d.jpg", i))
+			if err := os.WriteFile(p, []byte(fmt.Sprintf("photo %d", i)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fi, _ := os.Stat(p)
+			fp, _ := indexer.Fingerprint(p, fi.Size())
+			rs = append(rs, &store.Result{Photo: store.Photo{Path: p, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}})
+		}
+		if err := st.Save(rs); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out, err := verifyOut(t, func() error { return runVerify(g, []string{"--for", "10m", "--limit", "3"}) })
+	if err != nil || !strings.Contains(out, "verify: 3 photos read again") {
+		t.Fatalf("--for with --limit 3: %v\n%s", err, out)
+	}
+	withStore(t, g, func(st *store.Store) { // a while later
+		st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	})
+	out, err = verifyOut(t, func() error { return runVerify(g, []string{"--for", "10m"}) })
+	if err != nil || !strings.Contains(out, "verify: 1005 photos read again") {
+		t.Fatalf("--for stopped at the default limit: %v\n%s", err, out)
+	}
+}
+
+// A folder with nothing catalogued below it (mistyped, say) is an error,
+// for verify and for verify status: not "0 photos read again".
+func TestVerifyCollectionWithNoPhotos(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	typo := filepath.Join(filepath.Dir(root), "Archive")
+	for _, args := range [][]string{{"--collection", typo}, {"--all", "--collection", typo}, {"status", "--collection", typo}} {
+		out, err := verifyOut(t, func() error { return runVerify(g, args) })
+		if err == nil || !strings.Contains(err.Error(), "no photos are catalogued below "+typo) {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	for _, args := range [][]string{{"--collection", root}, {"status", "--collection", root}} {
+		if out, err := verifyOut(t, func() error { return runVerify(g, args) }); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
 	}
 }
