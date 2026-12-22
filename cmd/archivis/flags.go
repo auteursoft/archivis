@@ -100,9 +100,19 @@ func runFlags(g *globals, args []string) error {
 		if err != nil {
 			return err
 		}
+		// as named (all there is to go by for one whose drive is not
+		// mounted), else as a location is saved: the folder a link
+		// leads to (SetStorage)
 		want, _ := filepath.Abs(pos[1])
-		for _, l := range ls {
-			if l.Dir == store.TrimDir(want) || l.Dir == pos[1] {
+		names := []string{store.TrimDir(want), pos[1]}
+		if to, err := filepath.EvalSymlinks(want); err == nil {
+			names = append(names, store.TrimDir(to))
+		}
+		for _, n := range names {
+			for _, l := range ls {
+				if l.Dir != n {
+					continue
+				}
 				if err := st.ForgetStorageLocation(l.ID); err != nil {
 					return err
 				}

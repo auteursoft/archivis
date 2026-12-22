@@ -175,6 +175,57 @@ func TestFlagsLocations(t *testing.T) {
 	}
 }
 
+// A location set through a link is saved as the folder the link leads to:
+// flags forget finds it by the link too, as it was set. One whose drive is
+// not mounted is found by its path as listed.
+func TestFlagsForgetThroughALink(t *testing.T) {
+	g, _, _ := flagsCatalogue(t)
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	real, link := filepath.Join(base, "Volumes", "Cold"), filepath.Join(base, "cold")
+	gone, now := filepath.Join(base, "cold2"), filepath.Join(base, "cold3")
+	for _, d := range []string{real, gone, now} {
+		os.MkdirAll(d, 0o755)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	for _, d := range []string{link, gone, now} {
+		if err := runFlags(g, []string{"set-cold", "--on-system-disk", d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs := func() []string {
+		var out []string
+		withStore(t, g, func(st *store.Store) {
+			ls, err := st.StorageLocations(store.FlagSlow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range ls {
+				out = append(out, l.Dir)
+			}
+		})
+		sort.Strings(out)
+		return out
+	}
+	if got := dirs(); !reflect.DeepEqual(got, []string{real, gone, now}) {
+		t.Fatalf("locations: %v", got)
+	}
+	if err := runFlags(g, []string{"forget", link}); err != nil {
+		t.Fatalf("forgetting a location by the link it was set through: %v", err)
+	}
+	// its drive not mounted: nothing is there to follow
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := runFlags(g, []string{"forget", gone}); err != nil {
+		t.Fatalf("forgetting a location that is not there now: %v", err)
+	}
+	if got := dirs(); !reflect.DeepEqual(got, []string{now}) {
+		t.Fatalf("locations left: %v", got)
+	}
+}
+
 // Index now runs index --only COLLECTION with no other options: it
 // catalogues what the last run without --only did, by the options that
 // run recorded (--exclude, --min-bytes), and no folder that run excluded.
