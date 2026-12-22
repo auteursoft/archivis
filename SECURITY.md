@@ -1,80 +1,114 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+Archivis catalogues photo archives on your own computer. Its catalogue holds
+private things: people's names and faces, and where and when photos were
+taken. Reports of anything that puts those, the photos themselves or the
+computer at risk are welcome.
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| Version | Security fixes |
+|---|---|
+| The newest release, and `main` | Yes |
+| Older releases | No: [update](DEPLOY.md#updating) |
 
+Fixes are made on `main` and go out with the next release. `archivis version`
+shows which version you have.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-If you discover a security vulnerability in Aveloxis, please report it responsibly.
+**Please don't open a public issue, discussion or pull request for a
+vulnerability.** Report it privately, in one of these ways:
 
-**Do not open a public GitHub issue for security vulnerabilities.**
-
-Instead, please use one of the following methods:
-
-1. **GitHub Security Advisories (preferred):** Use the [Report a vulnerability](https://github.com/auteursoft/archivis/security/advisories/new) feature to create a private security advisory.
-
-2. **Email:** Send details to the maintainers at the email addresses listed in the repository's commit history.
+1. **On GitHub (preferred):** [report a vulnerability](https://github.com/auteursoft/archivis/security/advisories/new).
+   Only you and the maintainers can see it.
+2. **By email:** archivis.net@gmail.com, with "security" in the subject.
 
 Please include:
 
-- A description of the vulnerability
-- Steps to reproduce the issue
-- The potential impact
-- Any suggested fixes (if you have them)
+- what someone could do with it, and what they need first (network access, an
+  account and its role, a file you index)
+- the steps to reproduce it
+- the output of `archivis version`, and your operating system
+- how Archivis is reached: this computer only, a home network, or the
+  internet through a proxy
+- a suggested fix, if you have one
 
-## Response Timeline
+Test only on your own installation, and please don't send other people's
+photos or a real catalogue. A small made-up example is enough.
 
-- **Acknowledgment:** Within 48 hours of receiving the report.
-- **Assessment:** Within 1 week, we will assess the severity and confirm whether it is a valid vulnerability.
-- **Fix:** For confirmed vulnerabilities, we aim to release a fix within 2 weeks for critical/high severity, and within 4 weeks for medium/low severity.
-- **Disclosure:** We will coordinate disclosure timing with the reporter. We follow a 90-day disclosure policy.
+## What to expect
 
-## Security Measures in Aveloxis
+- **Within 48 hours:** we confirm that we have the report.
+- **Within 1 week:** we tell you whether we can reproduce it, and how serious
+  we think it is.
+- **A fix:** we aim for 2 weeks for critical and high severity, and 4 weeks
+  for medium and low.
+- **Publication:** we agree the date with you, at most 90 days after the
+  report, and credit you unless you prefer otherwise.
 
-### Authentication and Sessions
+## What counts
 
-- **OAuth-only authentication:** The web GUI uses GitHub and GitLab OAuth for login. No local passwords are stored.
-- **Session cookies:** All cookies set `HttpOnly: true` (prevents JavaScript access) and `Secure: true` (prevents transmission over HTTP) by default. The `Secure` flag can be disabled via `"dev_mode": true` in the config for local HTTP development. `HttpOnly` is always enabled regardless.
-- **SameSite:** Cookies use the `SameSite=Lax` attribute to mitigate CSRF attacks.
+For example:
 
-### API Keys
+- seeing photos, names or other catalogue data without signing in, or beyond
+  what an account's role allows
+- getting around the password, sign-in limits, sessions or invitation links
+- another website making changes through a signed-in person's browser
+- a crafted photo, sidecar or folder name that runs code, reads or changes
+  files it shouldn't, or stops the server
+- Archivis losing, overwriting or moving original photos in a way nobody
+  asked for, if someone could cause it on purpose
+- `archivis setup` accepting a file that is not the one it expects
 
-- API tokens are stored in the PostgreSQL database (`aveloxis_ops.worker_oauth`), not in plaintext config files (though config-file keys are supported as a fallback).
-- Tokens are never logged. Only the first 8 characters are shown in warning messages (e.g., key invalidation).
-- The key pool rotates through all keys via round-robin and handles rate limiting automatically.
+These are not vulnerabilities in Archivis:
 
-### Input Validation
+- what [Known limits](#known-limits) describes
+- anything that needs control of the computer, or of an admin account, already
+- wrong names, scores or tags from the models: please open an
+  [issue](https://github.com/auteursoft/archivis/issues)
+- a flaw in a library or converter Archivis uses, unless Archivis makes it
+  reachable: report it to that project, and tell us if we need to update
 
-- **Git URLs:** All repository URLs are validated before being passed to `git clone`. URLs starting with `-` (flag injection), containing control characters, or using non-network schemes (`file://`) are rejected. The `--` sentinel is always passed before the URL argument to git.
-- **Text sanitization:** All text ingested from APIs is sanitized before database insertion: null bytes, invalid UTF-8, and control characters are removed.
-- **SQL injection:** All database queries use parameterized statements via pgx. No string interpolation is used in SQL.
-- **URL validation:** The web GUI validates all user-submitted URLs before adding repos to the queue.
-- **HTML escaping:** The monitor dashboard HTML-escapes all user-controlled values (repo owner/name, error messages, worker hostnames) via `template.HTMLEscapeString` to prevent stored XSS.
-- **Symlink protection:** The dependency and libyear analysis walkers reject symlinks (`os.ModeSymlink`) to prevent a malicious repository from reading host files via symlinked manifest names.
-- **npm argument injection:** The npm registry resolver rejects package names starting with `-` and uses `--` as an argument separator to prevent flag injection from malicious `package.json` keys.
+## How Archivis protects a catalogue
 
-### Network Security
+- **On this computer unless you choose otherwise.** The web interface listens
+  on `127.0.0.1`. It warns when it is opened to a network with no password
+  and no accounts.
+- **Nothing is sent away.** Photos are analysed on your computer, there is no
+  telemetry, and the pages load nothing from other sites. Archivis itself
+  connects to the internet only when you run `archivis setup`, to download
+  its models and the ONNX Runtime. Each download must match a SHA-256
+  checksum in the source code. The one link that carries something from a
+  photo is the map link on its page: following it gives OpenStreetMap the
+  photo's location.
+- **Accounts and roles.** Viewers browse, editors also label and download
+  originals, and admins manage accounts and settings. Passwords are stored as
+  Argon2id hashes, and sign-in and invitation tokens only as hashes. Repeated
+  failed sign-ins have to wait. Changing a password or disabling an account
+  signs it out everywhere. [Accounts](DEPLOY.md#accounts) has the details.
+- **Web pages.** Changes requested by other websites are refused, and pages
+  can't be embedded in other sites. Originals are looked up by their number
+  in the catalogue, never by a path in the request.
 
-- **CORS:** The REST API restricts `Access-Control-Allow-Origin` to localhost origins. Deploy behind a reverse proxy if cross-origin access from non-localhost origins is needed.
-- **SSRF (Server-Side Request Forgery):** Aveloxis accepts arbitrary repository URLs by design (including generic git hosts). The collector issues `HEAD` requests and `git clone` to user-supplied URLs. To mitigate SSRF risk, deploy the collector in a network segment without access to cloud metadata endpoints (e.g., `169.254.169.254`) or other sensitive internal services. If your deployment requires host restrictions, configure network-level firewall rules on the collector host.
-- **Session safety:** The web GUI's in-memory session map is protected by a `sync.RWMutex` to prevent concurrent-access crashes.
+## Known limits
 
-### Database
-
-- All INSERT statements use `ON CONFLICT` clauses for idempotency (verified by an automated source-code scanning test).
-- PostgreSQL connection pooling with configurable limits.
-- The `sslmode` connection parameter supports `require`, `verify-ca`, and `verify-full` for encrypted database connections.
-
-## Security Scanning
-
-This repository uses [GitHub CodeQL](https://codeql.github.com/) for automated security analysis on every push. Results are visible at [Security > Code scanning](https://github.com/auteursoft/archivis/security/code-scanning).
+- **No HTTPS of its own.** Over plain HTTP, passwords and photos cross the
+  network unencrypted. Beyond a network you trust, use an SSH tunnel, or HTTPS
+  through a proxy such as Caddy:
+  [Using it from other devices](DEPLOY.md#using-it-from-other-devices).
+- **No password until you set one.** Without accounts or a password, anyone
+  who can reach the web interface can see the photos, change names and
+  settings, and flag photos to be moved to slow storage or deleted.
+- **The shared password has no sign-in limit.** The limit on failed sign-ins
+  is for accounts only. Use accounts if Archivis can be reached from the
+  internet.
+- **The catalogue is not encrypted.** Names, face data, places and dates,
+  previews and the accounts' password hashes are in the data folder
+  (`~/.archivis` unless you chose another), and in backups of it. Use an
+  encrypted disk, and keep backups as private as the photos.
+- **Other accounts on the same computer may be able to read the data folder**,
+  depending on your home folder's permissions. To be sure they can't:
+  `chmod 700 ~/.archivis`.
+- **HEIC and AVIF photos are opened by another program**: `sips` on macOS, or
+  `heif-convert`, ImageMagick or libvips. Keep those up to date.
