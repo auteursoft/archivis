@@ -709,3 +709,69 @@ func TestWriteSidecarsKeepsANameCorrectedElsewhere(t *testing.T) {
 		}
 	})
 }
+
+// theirSidecar is a sidecar another program wrote, with a rating.
+const theirSidecar = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>`
+
+// hidden lists the hidden files Archivis left in dir (asides, temporary
+// files), by name.
+func hidden(t *testing.T, dir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range es {
+		if strings.HasPrefix(e.Name(), ".") && strings.Contains(e.Name(), ".archivis-") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// A sidecar left aside by a write cut short is found wherever it is, and
+// whichever of the photo's sidecars it was: in a folder whose name has
+// brackets, as a JPEG's NAME.xmp, a raw file's NAME.EXT.xmp, or .XMP. (It
+// was looked for only under the name a new sidecar would get, by a pattern
+// the folder's own name could break: a new sidecar was then written beside
+// the one left hidden.)
+func TestWriteSidecarsFindsTheOneLeftAside(t *testing.T) {
+	for name, c := range map[string]struct{ photo, sidecar string }{
+		"a folder with brackets":     {"2019 [selects]/a.jpg", "a.jpg.xmp"},
+		"a JPEG's NAME.xmp":          {"b.jpg", "b.xmp"},
+		"a raw file's NAME.EXT.xmp":  {"c.NEF", "c.NEF.xmp"},
+		"in capitals":                {"d.jpg", "d.jpg.XMP"},
+		"a raw file's NAME.XMP":      {"e.NEF", "e.XMP"},
+		"brackets in the photo name": {"f[1].jpg", "f[1].xmp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSidecarRig(t, map[string]string{c.photo: "../imageio/testdata/astronaut.jpg"}, 300, 400)
+			r.label(c.photo, "Ada", 0)
+			dir := filepath.Dir(r.path(c.photo))
+			left := filepath.Join(dir, "."+c.sidecar+asideMark+"12345")
+			if err := os.WriteFile(left, []byte(theirSidecar), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			side := filepath.Join(dir, c.sidecar)
+			// a dry run says where it would be written, and changes nothing
+			if res := r.write(SidecarOptions{DryRun: true}); len(res.Written) != 1 || res.Written[0] != side || !regular(left) || regular(side) {
+				t.Fatalf("dry: %+v (aside %v, in place %v)", res, regular(left), regular(side))
+			}
+			res := r.write(SidecarOptions{})
+			if len(res.Written) != 1 || res.Written[0] != side || len(res.Failed) != 0 {
+				t.Fatalf("%+v", res)
+			}
+			got := read(t, side)
+			if !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+				t.Fatalf("not put back and written into:\n%s", got)
+			}
+			es, _ := os.ReadDir(dir)
+			for _, e := range es {
+				if n := e.Name(); n != filepath.Base(r.path(c.photo)) && n != c.sidecar {
+					t.Errorf("%s is in the folder too", n)
+				}
+			}
+		})
+	}
+}

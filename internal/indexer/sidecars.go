@@ -8,9 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +55,10 @@ type folder struct {
 	dir   string
 	names []string
 	read  bool
+	// back: sidecars left aside that a write would put back first, each
+	// with where it is now. A dry run, which puts nothing back, sees them
+	// where they would be.
+	back map[string]string
 }
 
 func (f *folder) list(dir string) []string {
@@ -83,9 +88,16 @@ func sidecarFor(path string, f *folder) string {
 	names := f.list(dir)
 	// the sidecar called want, if the disk finds one by that name, by
 	// the name it has
+	fold := foldsCase(path)
 	onDisk := func(want string) string {
 		fi, err := os.Lstat(filepath.Join(dir, want))
 		if err != nil {
+			// one a write would put back first is as good as there
+			for side := range f.back {
+				if n := filepath.Base(side); filepath.Dir(side) == dir && (n == want || (fold && strings.EqualFold(n, want))) {
+					return side
+				}
+			}
 			return ""
 		}
 		for _, n := range names {
@@ -238,20 +250,30 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		res.Unchanged++
 		return nil
 	}
+	// a sidecar of the photo left aside by a write cut short is put back
+	// first, whichever of its sidecars it was: the choice of the one to
+	// write follows from what is there. A dry run changes nothing: it sees
+	// it where it would be, and reads it where it is
+	f.back = leftAside(c.Path, c.Sidecar, f)
+	for _, side := range slices.Sorted(maps.Keys(f.back)) {
+		if aside := f.back[side]; !dry && putAside(aside, side) {
+			f.forget()
+			logf("put %s back: a write cut short had left it as %s\n", side, filepath.Base(aside))
+		}
+	}
+	if !dry {
+		f.back = nil
+	}
+	// the one written before, if it is there (or would be put back)
 	side := c.Sidecar
-	if !recorded {
+	if side == "" || !besidePhoto(side, c.Path) || !(regular(side) || f.back[side] != "") {
 		side = sidecarFor(c.Path, f)
 	}
 	var before []byte
 	var was os.FileInfo
 	from := side // where it is read
-	if aside := leftAside(side); aside != "" {
-		// a dry run reads it where it is, and changes nothing
-		if dry {
-			from = aside
-		} else {
-			putAside(aside, side)
-		}
+	if aside := f.back[side]; aside != "" {
+		from = aside
 	}
 	if fi, err := os.Lstat(from); err == nil {
 		if !fi.Mode().IsRegular() {
@@ -386,7 +408,7 @@ var errAppeared = errors.New("a sidecar appeared there meanwhile: written next t
 // What can't be avoided: for a moment between the two, the sidecar is not
 // there (a program reading it just then finds none); and a write cut short
 // just then (power lost) leaves it aside, under a hidden name, which the
-// next write puts back first (recoverAside).
+// next write puts back first (leftAside).
 func writeOver(path string, b []byte, was os.FileInfo, read []byte, mode fs.FileMode) error {
 	if was != nil {
 		mode = was.Mode().Perm()
@@ -521,26 +543,79 @@ func putAside(aside, path string) bool {
 	return true
 }
 
-// leftAside is where a write cut short (power lost between moving a sidecar
-// aside and putting the new one in place) left the sidecar side: "" if
-// there is something at side, or not one such file to tell.
-func leftAside(side string) string {
-	if _, err := os.Lstat(side); !os.IsNotExist(err) {
+// asideOf is the name of the sidecar that the file called name was moved
+// aside from ("" if name is not such a file's: .SIDECAR.archivis-old-NNN).
+func asideOf(name string) string {
+	i := strings.LastIndex(name, asideMark)
+	if i < 2 || name[0] != '.' {
 		return ""
 	}
-	pattern := filepath.Join(filepath.Dir(side), "."+globEscape(filepath.Base(side))+asideMark+"*")
-	if ms, _ := filepath.Glob(pattern); len(ms) == 1 {
-		return ms[0]
+	digits := name[i+len(asideMark):]
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return ""
 	}
-	return ""
+	return name[1:i]
 }
 
-// globEscape escapes what filepath.Match takes for patterns.
-func globEscape(s string) string {
-	if runtime.GOOS == "windows" {
-		return strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]").Replace(s)
+// leftAside finds the sidecars of the photo at path that a write cut short
+// (power lost between moving a sidecar aside and putting the new one in
+// place) left aside: each with where it is now. They are looked for in the
+// folder's listing, by name (a pattern would be broken by brackets in the
+// folder's or the photo's name), under every name a sidecar of the photo
+// has (xmp.Sidecars, and the one recorded as written), not only the one a
+// new sidecar would get. One is left out if there is something at its
+// name, or more than one such file, so that it can't be told which it was.
+func leftAside(path, recorded string, f *folder) map[string]string {
+	dir := filepath.Dir(path)
+	fold := foldsCase(path)
+	wanted := xmp.Sidecars(path)
+	if recorded != "" && besidePhoto(recorded, path) {
+		wanted = append(wanted, recorded)
 	}
-	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(s)
+	found := map[string][]string{}
+	for _, n := range f.list(dir) {
+		of := asideOf(n)
+		if of == "" {
+			continue
+		}
+		for _, w := range wanted {
+			if wn := filepath.Base(w); of == wn || (fold && strings.EqualFold(of, wn)) {
+				found[of] = append(found[of], n)
+				break
+			}
+		}
+	}
+	var back map[string]string
+	for of, asides := range found {
+		side := filepath.Join(dir, of)
+		if _, err := os.Lstat(side); !os.IsNotExist(err) || len(asides) != 1 {
+			continue
+		}
+		if back == nil {
+			back = map[string]string{}
+		}
+		back[side] = filepath.Join(dir, asides[0])
+	}
+	return back
+}
+
+// foldsCase reports whether the disk finds the file at path under its name
+// in another case too, as macOS and Windows do.
+func foldsCase(path string) bool {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	other := strings.ToUpper(base)
+	if other == base {
+		other = strings.ToLower(base)
+	}
+	if other == base {
+		return false
+	}
+	a, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	b, err := os.Lstat(filepath.Join(dir, other))
+	return err == nil && os.SameFile(a, b)
 }
 
 // photoMode is the mode a new sidecar of the photo at path gets: its own
