@@ -25,6 +25,10 @@ myst_heading_slug_func = "github"
 myst_enable_extensions = ["linkify", "strikethrough", "tasklist"]
 myst_linkify_fuzzy_links = False
 
+# Quotes and dashes stay as the guides and the program's help write them:
+# "--face IMAGE" in a command's summary is a flag, not an en dash.
+smartquotes = False
+
 # The navigation (left sidebar), added to the home page by _ext/includes.py.
 archivis_nav = [
     ("Getting started", ["getting-started/install", "First steps <getting-started/first-steps>",

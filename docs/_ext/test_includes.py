@@ -1,6 +1,7 @@
 """Tests of the page assembly (python -m unittest discover -s docs/_ext)."""
 
 import os
+import runpy
 import tempfile
 import textwrap
 import unittest
@@ -290,6 +291,21 @@ class NavTest(unittest.TestCase):
     def test_toctrees(self):
         out = toctrees([("Start", ["a", "B <b>"])])
         self.assertEqual(out, "\n```{toctree}\n:hidden:\n:caption: Start\n\na\nB <b>\n```\n")
+
+
+DOCS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class ConfTest(unittest.TestCase):
+    """docs/conf.py itself: what the pages are built with."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.conf = runpy.run_path(os.path.join(DOCS, "conf.py"))
+
+    def test_dashes_stay_as_written(self):
+        # a command's summary is prose: "--face IMAGE" must not become an en dash
+        self.assertIs(self.conf.get("smartquotes"), False)
 
 
 if __name__ == "__main__":
