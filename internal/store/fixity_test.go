@@ -965,3 +965,54 @@ func TestOpenUpgradesDatedFixityRot(t *testing.T) {
 		t.Fatalf("%d rows for two files with one date, want 2; the table: %s", n, def)
 	}
 }
+
+// A marker says nothing of another photo once checked with the same
+// content: that one, edited into the content found in the corrupted file
+// and indexed again, has not been checked with what it holds now.
+func TestFixityMarkerIsNoCheckOfAnotherPhoto(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('a'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('a'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	bad, edited := rs[0].Photo.ID, rs[1].Photo.ID
+	// both checked; the first found holding other content
+	if err := st.RecordFixity(edited, full('a'), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordFixity(bad, full('a'), full('b')); err != nil {
+		t.Fatal(err)
+	}
+	// the second edited into that very content, and indexed again
+	st.Save([]*Result{{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 300, Fingerprint: full('b'), Version: SchemaVersion}}})
+	if at, ok, err := st.FixityOf(edited); err != nil || at != 0 || ok {
+		t.Fatalf("the edited photo reads checked at %d, ok %v (%v): want never checked with what it holds", at, ok, err)
+	}
+	if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 1 {
+		t.Fatalf("status: %+v %v", s, err)
+	}
+	q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range q {
+		if v.ID == edited && (v.Key != 0 || v.Rot) {
+			t.Fatalf("the edited photo is queued as checked or as corrupted content: %+v", v)
+		}
+	}
+	// the corrupted one, indexed again as it is, is still a failure
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('b'), Version: SchemaVersion}}})
+	if at, ok, err := st.FixityOf(bad); err != nil || at == 0 || ok {
+		t.Fatalf("the corrupted photo: %d %v %v", at, ok, err)
+	}
+	if at, ok, err := st.FixityOf(edited); err != nil || at != 0 || ok {
+		t.Fatalf("then the edited photo reads checked at %d, ok %v (%v)", at, ok, err)
+	}
+}

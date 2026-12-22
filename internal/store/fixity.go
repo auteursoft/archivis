@@ -49,8 +49,9 @@ const (
 	// was catalogued
 	fixityRot = `EXISTS (SELECT 1 FROM fixity_rot r WHERE ` + rotOfP + `)`
 	// x is a check of the content p should have: what p is catalogued
-	// with, or, where that was found in place of other content, that
-	fixityMine = `(x.fingerprint = p.fingerprint OR EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = p.fingerprint AND r.fingerprint = x.fingerprint))`
+	// with, or, where that was found in place of other content in p's own
+	// file (rotOfP: another file's marker says nothing of p), that
+	fixityMine = `(x.fingerprint = p.fingerprint OR EXISTS (SELECT 1 FROM fixity_rot r WHERE r.fingerprint = x.fingerprint AND ` + rotOfP + `))`
 	// p's content was checked, and failed (a check of its own decides)
 	fixityChecked = `(` + fixityMine + ` OR ` + fixityRot + `)`
 	fixityFailed  = `(CASE WHEN ` + fixityMine + ` THEN x.ok = 0 ELSE ` + fixityRot + ` END)`
