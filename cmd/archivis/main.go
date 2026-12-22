@@ -369,7 +369,7 @@ func runIndex(g *globals, args []string) error {
 	noMatch := fs.Bool("no-match", false, "don't auto-label people after indexing")
 	minBytes := fs.Int64("min-bytes", 4096, "skip files smaller than this many bytes (icons, tiny thumbnails)")
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
-	verify := fs.Duration("verify", 0, "afterwards, spend up to this long (e.g. 30m) reading photos again and comparing their content with the catalogue, the ones checked longest ago first (archivis verify does it on demand)")
+	verify := fs.Duration("verify", 0, "afterwards, spend up to this long (e.g. 30m) reading photos again and comparing their content with the catalogue, the ones checked longest ago first; the run ends with an error if a photo is found corrupted or can't be read (archivis verify does it on demand)")
 	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)

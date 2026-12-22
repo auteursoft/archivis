@@ -900,9 +900,10 @@ archivis verify status       # how much is checked, what failed, photos with onl
 Add `--verify 30m` to the nightly index (see [Index new photos every
 night](#7-index-new-photos-every-night)) to check a slice every night: the
 whole archive is covered every few weeks. The photo's page says when its
-content was last checked. If checking can't be done or recorded (the
-catalogue can't be written, say), the index run ends with an error after
-everything else, so the job's log shows it.
+content was last checked. If a photo is found corrupted or can't be read,
+or if checking can't be done or recorded (the catalogue can't be written,
+say), the index run ends with an error after everything else, so the job's
+log shows it.
 
 **Only one copy.** The photo's page also says whether another file with
 the same content is catalogued (on another drive or folder). The **Copies**

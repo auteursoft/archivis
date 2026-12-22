@@ -133,14 +133,15 @@ func reportVerify(w io.Writer, res indexer.VerifyResult, err error) {
 // verifyAfterIndex is index --verify: it checks files for up to budget and
 // reports what it found. It returns the error that stopped it, which fails
 // the run (so a nightly job shows it), unless the run itself was stopped;
-// running out of time is not an error.
+// running out of time is not an error. Photos found corrupted, or there and
+// not readable, fail the run as well, as they fail archivis verify.
 func verifyAfterIndex(ctx context.Context, st *store.Store, budget time.Duration, w io.Writer) error {
 	res, err := indexer.Verify(ctx, st, indexer.VerifyOptions{Deadline: time.Now().Add(budget), Progress: w})
 	reportVerify(w, res, err)
 	if err != nil && ctx.Err() == nil {
 		return err
 	}
-	return nil
+	return verifyFailed(res)
 }
 
 // verifyAccept is the owner's word that the photos at paths, found

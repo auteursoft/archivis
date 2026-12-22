@@ -210,3 +210,23 @@ func TestVerifyCommandUnreadableFile(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// index --verify fails the run when it finds a photo corrupted (so a
+// nightly job shows it), after reporting it.
+func TestVerifyAfterIndexFailsOnCorruption(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	p := filepath.Join(root, "a.jpg")
+	fi, _ := os.Stat(p)
+	os.WriteFile(p, []byte("PHOTO a.jpg"), 0o644)
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	st, err := store.Open(indexer.Layout{Dir: g.data}.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var out strings.Builder
+	err = verifyAfterIndex(context.Background(), st, time.Minute, &out)
+	if err == nil || !strings.Contains(err.Error(), "1 photo is corrupted") || !strings.Contains(out.String(), "error: verify: "+p) {
+		t.Fatalf("a run that found a corrupted photo ended with %v\n%s", err, out.String())
+	}
+}
