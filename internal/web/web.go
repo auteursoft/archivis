@@ -147,6 +147,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.handleSettings)
 	mux.HandleFunc("POST /admin/settings", s.saveSettings)
 	mux.HandleFunc("POST /admin/albums/name", s.renameAlbum)
+	mux.HandleFunc("GET /sets", s.handleSets)
+	mux.HandleFunc("POST /sets/new", s.newSet)
+	mux.HandleFunc("POST /sets/add", s.addToChosenSet)
+	mux.HandleFunc("GET /set/{id}", s.handleSet)
+	mux.HandleFunc("POST /set/{id}/{action}", s.setChange)
 	var h http.Handler = mux
 	h = s.authenticate(h)
 	h = sameOrigin(h)
@@ -405,17 +410,20 @@ var funcs = template.FuncMap{
 }
 
 type page struct {
-	Title  string
-	Nav    string
-	Stats  store.Stats
-	Filter store.Filter
-	Query  string
-	Error  string
-	Data   any
-	People []store.Person
-	Tags   []store.Tag
-	Params map[string]string
-	Years  []int // years with photos, for the filter form's year pickers
+	// SearchIn: the header searches within this page's photos (a set's),
+	// SearchWhat says what they are; "": the whole catalogue (or an album)
+	SearchIn, SearchWhat string
+	Title                string
+	Nav                  string
+	Stats                store.Stats
+	Filter               store.Filter
+	Query                string
+	Error                string
+	Data                 any
+	People               []store.Person
+	Tags                 []store.Tag
+	Params               map[string]string
+	Years                []int // years with photos, for the filter form's year pickers
 
 	User    *store.User // signed in; nil without accounts
 	CanEdit bool        // may change labels, rate and download originals
@@ -550,6 +558,8 @@ func (e pageErrs) String() string {
 }
 
 type browseData struct {
+	AddTo    *addToSet // the form adding these photos to a set
+	Notice   string    // what that form just did (done=…)
 	Photos   []catalog.PhotoHit
 	Total    int
 	Page     int
@@ -637,6 +647,7 @@ func (s *Server) yearList() []int {
 // escaped into a single parameter, and the filters lost.
 func pageLink(r *http.Request, path string, n int) template.URL {
 	qs := r.URL.Query()
+	qs.Del("done") // what a form just did is said once, not on the next page too
 	qs.Set("page", strconv.Itoa(n))
 	return template.URL(path + "?" + qs.Encode()) // Encode escapes every key and value
 }
@@ -662,9 +673,11 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 // any), with stacking as set, for the Photos page and album pages at path.
 // total, if not -1, is the photos matching f, known without counting.
 func (s *Server) browse(r *http.Request, p *page, f store.Filter, text, path string, total int) *browseData {
-	d := &browseData{Page: f.Offset / f.Limit, NoMemes: f.Source == "photos"}
+	d := &browseData{Page: f.Offset / f.Limit, NoMemes: f.Source == "photos", Notice: r.URL.Query().Get("done")}
 	pageURL := func(n int) template.URL { return pageLink(r, path, n) }
-	stacking := s.cat.Store.GetSettings().StackBursts
+	// a set is photos picked one by one: each shows, stacked or not
+	stacking := s.cat.Store.GetSettings().StackBursts && f.Set == 0
+	defer func() { d.AddTo = s.addToSetForm(r, d) }()
 	if text != "" {
 		d.Searched = true
 		// one hit past the page says whether another page follows
@@ -764,6 +777,15 @@ type photoData struct {
 	CheckedEdges bool
 	// CheckedError: its file was there and could not be read (why)
 	CheckedError string
+	// the viewer's own sets, whether each holds it; and the others they
+	// may see that do
+	MySets    []setChoice
+	OtherSets []store.Set
+}
+
+type setChoice struct {
+	Set store.Set
+	In  bool
 }
 
 type metricRow struct {
@@ -806,6 +828,27 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		d.Slow = store.InDir(ph.Path, cold)
 	}
 	var errs pageErrs
+	{
+		v := s.setViewer(r)
+		own, err := s.cat.Store.OwnSets(v)
+		errs.note("sets", err)
+		with, err := s.cat.Store.SetsWithPhoto(id, v)
+		errs.note("sets", err)
+		in := map[int64]bool{}
+		for _, x := range with {
+			in[x.ID] = true
+		}
+		mine := map[int64]bool{}
+		for _, x := range own {
+			mine[x.ID] = true
+			d.MySets = append(d.MySets, setChoice{Set: x, In: in[x.ID]})
+		}
+		for _, x := range with {
+			if !mine[x.ID] {
+				d.OtherSets = append(d.OtherSets, x)
+			}
+		}
+	}
 	copies, err := s.cat.Store.CopiesOf(id)
 	errs.note("copies", err)
 	d.CopyPaths, d.LinkPaths = otherFiles(ph.Path, copies)

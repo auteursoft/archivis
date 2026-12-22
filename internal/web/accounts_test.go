@@ -576,3 +576,34 @@ func TestSettingsWithoutAccounts(t *testing.T) {
 		t.Fatalf("log does not name the user: %q", logged.String())
 	}
 }
+
+// Browsers drop tabs and line ends from a web address, so "/\t/evil.example"
+// is "//evil.example" to them: another site. No control character is let
+// through, in signing in's next or the set forms' back.
+func TestSafeNextControlCharacters(t *testing.T) {
+	for _, in := range []string{"/\t/evil.example", "/\t\\evil.example", "/\n/evil.example", "/\r/evil.example", "/\x00/evil.example",
+		"/\x0b/evil.example", "/\x7f/evil.example", "/a\tb", "/\u0085/evil.example", "\t//evil.example"} {
+		if got := safeNext(in); got != "/" {
+			t.Errorf("safeNext(%q) = %q, want %q", in, got, "/")
+		}
+	}
+	for _, in := range []string{"/people?q=a b", "/albums?dir=%2Fpics%09x", "/?q=caf\u00e9"} { // spaces, escapes and letters stay
+		if got := safeNext(in); got != in {
+			t.Errorf("safeNext(%q) = %q, want it kept", in, got)
+		}
+	}
+	s, cat, _ := accountsServer(t)
+	b := &browser{t: t, h: s.Handler()}
+	rec := b.do(http.MethodPost, "/login", url.Values{"name": {"root"}, "password": {testPassword}, "next": {"/\t/evil.example"}})
+	if to := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || to != "/" {
+		t.Fatalf("signing in with a next that leaves the site: %d %q", rec.Code, to)
+	}
+	id, err := cat.Store.CreateSet(1, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = b.do("POST", "/set/"+strconv.FormatInt(id, 10)+"/rename", url.Values{"name": {"y"}, "back": {"/\t/evil.example"}})
+	if to := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.HasPrefix(to, "/?") {
+		t.Fatalf("a set form with a back that leaves the site: %d %q", rec.Code, to)
+	}
+}

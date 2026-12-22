@@ -11,7 +11,8 @@ import (
 // Deleting a photo (flags: moving it to the delete location) takes it out
 // of the catalogue, and with it what people gave it. That is kept here, so
 // that restoring the file brings it back: the names of faces (with their
-// boxes, to find them again), ratings and verdicts, stars.
+// boxes, to find them again), ratings and verdicts, stars, flags, places
+// in sets.
 
 // Given is what people gave a photo.
 type Given struct {
@@ -19,6 +20,7 @@ type Given struct {
 	Feedback []GivenFeedback `json:"feedback,omitempty"`
 	Stars    []GivenStar     `json:"stars,omitempty"`
 	Flags    []GivenFlag     `json:"flags,omitempty"`
+	Sets     []GivenSet      `json:"sets,omitempty"`
 }
 
 // GivenFace is a face named by hand: its box, and the person, who may be
@@ -59,8 +61,11 @@ type GivenFlag struct {
 	At   int64
 }
 
+// GivenSet is the photo's place in a set: who put it there, and when.
+type GivenSet struct{ Set, By, At int64 }
+
 // Empty reports whether nothing was given.
-func (g Given) Empty() bool { return len(g.Faces)+len(g.Feedback)+len(g.Stars) == 0 }
+func (g Given) Empty() bool { return len(g.Faces)+len(g.Feedback)+len(g.Stars)+len(g.Sets) == 0 }
 
 // DeletedPhoto is a photo moved to the delete location, with what people
 // gave it, and how far a restore of it has got.
@@ -197,6 +202,20 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 			return err
 		}
 		g.Flags = append(g.Flags, f)
+		return nil
+	}); err != nil {
+		return err
+	}
+	rows, err = tx.Query(`SELECT set_id, added_by, added_at FROM set_photos WHERE photo_id = ? ORDER BY set_id`, id)
+	if err != nil {
+		return err
+	}
+	if err := eachRow(rows, func() error {
+		var s GivenSet
+		if err := rows.Scan(&s.Set, &s.By, &s.At); err != nil {
+			return err
+		}
+		g.Sets = append(g.Sets, s)
 		return nil
 	}); err != nil {
 		return err
@@ -452,7 +471,8 @@ func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 }
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
-// ratings, stars and flags it had (none for deletion), and marks it restored; unnamed are its named
+// ratings, stars and flags it had (none for deletion) and its places in
+// the sets still there, and marks it restored; unnamed are its named
 // faces not found again, whose names are still to come to it, lost the
 // names of people removed since. A judgement another, identical catalogued
 // photo holds (the twin it passed to when the photo was deleted; a
@@ -486,6 +506,16 @@ func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace, lo
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO flags (user_id, photo_id, flag, at) VALUES (?, ?, ?, ?)`, f.User, id, f.Flag, f.At); err != nil {
+			return err
+		}
+	}
+	// its places in sets, as they were. A set deleted since is not made
+	// again (an id is never given out twice, so one found is that set); a
+	// place it has there already stands. As when it left, the set is not
+	// marked changed: nobody changed it
+	for _, s := range d.Given.Sets {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO set_photos (set_id, photo_id, added_by, added_at)
+			SELECT id, ?, ?, ? FROM sets WHERE id = ?`, id, s.By, s.At, s.Set); err != nil {
 			return err
 		}
 	}

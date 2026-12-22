@@ -240,3 +240,57 @@ func TestAppCacheExactHashAmbiguity(t *testing.T) {
 		t.Fatal("a rated copy with two identical candidates in its second was merged")
 	}
 }
+
+// A copy that stays (its hand-given name found no face on its twin) keeps
+// its place in a set to itself: the twin is not put in the set beside it.
+// Once the copy can go, its place goes to the twin.
+func TestAppCacheKeptCopyKeepsItsSetPlace(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	face := Face{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: []byte{1}}
+	mk := func(path string, faces ...Face) *Result {
+		return &Result{Photo: Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: 0x0F0F, TakenAt: 1_700_000_000, CameraModel: "Z 8",
+			FaceCount: len(faces), Version: SchemaVersion}, Faces: faces}
+	}
+	twin := mk("/Shoots/A.cocatalog/Originals/IMG_1.NEF")               // indexed without faces
+	named := mk("/Shoots/A.cocatalog/Cache/Thumbnails/IMG_1.jpg", face) // its name can't move
+	if err := st.Save([]*Result{twin, named}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LabelFaces("Ada", []int64{named.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	set, err := st.CreateSet(0, "Picks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddToSet(set, 0, []int64{named.Photo.ID}); err != nil {
+		t.Fatal(err)
+	}
+	both := []int64{twin.Photo.ID, named.Photo.ID}
+	if res, err := st.CleanAppCaches(context.Background()); err != nil || res.Kept != 1 || res.Removed != 0 {
+		t.Fatalf("cleanup: %+v, %v", res, err)
+	}
+	in, err := st.InSet(set, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in[named.Photo.ID] || in[twin.Photo.ID] {
+		t.Fatalf("with the copy kept, the set holds the copy: %v, its twin: %v; want only the copy", in[named.Photo.ID], in[twin.Photo.ID])
+	}
+	// the twin's faces are found: the name moves, the copy goes, and its
+	// place in the set with it
+	if _, err := st.DB.Exec(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, score, embedding) VALUES (?, 0, ?, ?, ?, ?, ?, ?)`,
+		twin.Photo.ID, face.X1, face.Y1, face.X2, face.Y2, face.Score, face.Embedding); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := st.CleanAppCaches(context.Background()); err != nil || res.Removed != 1 {
+		t.Fatalf("second cleanup: %+v, %v", res, err)
+	}
+	if in, _ := st.InSet(set, both); !in[twin.Photo.ID] || in[named.Photo.ID] {
+		t.Fatalf("with the copy gone, the set holds its twin: %v", in[twin.Photo.ID])
+	}
+}

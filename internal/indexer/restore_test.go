@@ -1373,3 +1373,36 @@ func TestRestorePutBackNotWhenTheLocationGoesAwayMeanwhile(t *testing.T) {
 		t.Fatalf("taken as restored though the location went away: %+v", res)
 	}
 }
+
+// A photo in a set, deleted and restored, is in its set again once it is
+// catalogued again, put there by whoever put it there; the set's other
+// photo stays.
+func TestSetsKeptThroughDeleteAndRestore(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "b.jpg": "bb"})
+	set, err := f.st.CreateSet(0, "Book picks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.AddToSet(set, 7, []int64{f.ids["2024/a.jpg"], f.ids["b.jpg"]}); err != nil {
+		t.Fatal(err)
+	}
+	f.deleteAndAsk("2024/a.jpg")
+	if s, _ := f.st.Set(set); s == nil || s.Count != 1 {
+		t.Fatalf("the set while its photo is deleted: %+v", s)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 {
+		t.Fatalf("%+v", a.Restores)
+	}
+	back := catalogueAgain(t, f.st, f.src("2024/a.jpg"))
+	in, err := f.st.InSet(set, []int64{back, f.ids["b.jpg"]})
+	if err != nil || !in[f.ids["b.jpg"]] {
+		t.Fatalf("%v %v", in, err)
+	}
+	if !in[back] {
+		t.Fatal("restored, the photo is no longer in its set")
+	}
+	var by int64
+	if err := f.st.DB.QueryRow(`SELECT added_by FROM set_photos WHERE set_id = ? AND photo_id = ?`, set, back).Scan(&by); err != nil || by != 7 {
+		t.Fatalf("back in its set as put there by account %d, want 7 (%v)", by, err)
+	}
+}

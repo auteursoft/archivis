@@ -1,0 +1,37 @@
+{{define "content"}}
+{{template "filters" .}}
+{{with .Data}}
+<div class="sethead">
+  <nav class="crumbs" aria-label="Sets"><a href="/sets">Sets</a> › <b>{{.Set.Name}}</b> <small>{{if .Unowned}}from before accounts: everyone sees it{{else}}{{if .Set.OwnerName}}{{.Set.OwnerName}}'s · {{end}}{{if .Set.Shared}}shared with everyone{{else if $.User}}private{{end}}{{end}}</small></nav>
+  {{if .Notice}}<p class="newlink" role="status">{{if eq .Notice "added"}}Added.{{else if eq .Notice "already"}}Those photos were in the set already.{{else if eq .Notice "removed"}}Taken out of the set (the photos stay in the catalogue).{{else if eq .Notice "renamed"}}Renamed.{{else if eq .Notice "shared"}}Shared: everyone can see it now.{{else if eq .Notice "private"}}Private again.{{end}}</p>{{end}}
+  {{if .CanEdit}}
+  <details class="change"><summary>Change this set…</summary>
+    <form method="post" action="/set/{{.Set.ID}}/rename" class="inviteform"><label>Name <input name="name" required maxlength="200" value="{{.Set.Name}}"></label><button class="btn">Rename</button></form>
+    {{if .Unowned}}<p class="note">It was made before accounts and is no account's: everyone sees it, and admins change it. On the server, <code>archivis sets give {{.Set.ID}} --user NAME</code> hands it to an account.</p>{{else if $.User}}<form method="post" action="/set/{{.Set.ID}}/share" class="inviteform">{{if .Set.Shared}}<input type="hidden" name="shared" value="0"><button class="btn">Make it private</button>{{else}}<input type="hidden" name="shared" value="1"><button class="btn">Share with everyone</button>{{end}}{{if not .Mine}} <small class="note">It is {{.Set.OwnerName}}'s: you change it as an admin.</small>{{end}}</form>{{end}}
+    <div class="inviteform"><a class="btn" href="/set/{{.Set.ID}}?edit=1">Take photos out…</a>
+    <form method="post" action="/set/{{.Set.ID}}/delete"><label class="check"><input type="checkbox" required> Delete this set (its photos stay in the catalogue)</label> <button class="btn ghost">Delete</button></form></div>
+  </details>
+  {{end}}
+</div>
+{{if .Edit}}
+<form method="post" action="/set/{{.Set.ID}}/remove" class="setedit">
+  <input type="hidden" name="back" value="/set/{{.Set.ID}}">
+  <p class="hint">Tick the photos to take out of the set, then <button class="btn primary">Take them out</button> <a class="btn ghost" href="/set/{{.Set.ID}}">Cancel</a></p>
+  <div class="grid">
+  {{range .Photos}}<label class="cell pick"><input type="checkbox" name="id" value="{{.ID}}"><img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="{{base .Path}}"></label>{{end}}
+  </div>
+</form>
+<div class="pager">
+  {{with .Prev}}<a class="btn ghost" href="{{.}}">← Previous</a>{{end}}
+  {{with .Next}}<a class="btn ghost" href="{{.}}">Next →</a>{{end}}
+</div>
+{{else}}
+<h1 class="summary">{{if .Searched}}Best matches for “{{$.Query}}”{{else}}{{.Total}} photos{{end}}{{if .NoMemes}} <small title="Images with no camera in their metadata that look like a meme, post, graphic or screenshot. Choose Source: everything to show them.">· memes &amp; screenshots hidden</small>{{end}}{{if .Page}} · page {{add .Page 1}}{{end}}</h1>
+{{template "photogrid" .Photos}}
+<div class="pager">
+  {{with .Prev}}<a class="btn ghost" href="{{.}}">← Previous</a>{{end}}
+  {{with .Next}}<a class="btn ghost" href="{{.}}">Next →</a>{{end}}
+</div>
+{{end}}
+{{end}}
+{{end}}

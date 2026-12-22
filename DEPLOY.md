@@ -115,8 +115,8 @@ or a folder containing it. Only the originals inside it are catalogued. The
 library also holds Apple's own resized copies of every photo, and those are
 skipped. Copies catalogued by older versions of Archivis are removed at the
 end of the next index run, once each one's original is in the catalogue.
-Face names and ratings given to a copy are moved to the original first. With
-**Optimize Mac Storage** turned on (Photos → Settings → iCloud), many originals
+Face names, ratings, stars and places in sets given to a copy are moved to the
+original first. With **Optimize Mac Storage** turned on (Photos → Settings → iCloud), many originals
 are only in iCloud, and those photos are skipped until you download them.
 The index log reports how many copies were kept for that reason.
 
@@ -126,10 +126,11 @@ originals (`Masters/`, `Originals/`) are catalogued. A Capture One session's
 `CaptureOne` folders (its cache and settings) are skipped wherever they are;
 the session's own photos and exports are kept. Thumbnails and previews
 catalogued by older versions are removed at the end of the next index run.
-Face names and ratings on one move to the photo it copies first: one with
-the same perceptual hash, or one taken in the same second by the same
-camera that looks alike. A copy with no such twin is removed too, unless
-you named faces or rated it, and Apple Photos copies with no twin anywhere
+Face names, ratings, stars and places in sets on one move to the photo it copies
+first: one with the same perceptual hash, or one taken in the same second
+by the same camera that looks alike. A copy with no such twin is removed
+too, unless you named faces, rated it, starred it or put it in a set, and Apple Photos
+copies with no twin anywhere
 are kept, as they may be the only copy of a photo kept in iCloud. The index
 log reports what was removed and kept.
 
@@ -1141,6 +1142,54 @@ With accounts, each account's stars are its own: no one else sees them, and
 viewers can star too. Without accounts, everyone the server admits shares
 one list.
 
+### Sets
+
+A set is photos you put together by hand, from any folder or collection:
+a trip that spans two drives, the picks for a book, a story. **Sets** (in
+the menu) lists them; a set's page shows its photos with the Photos page's
+filters, sorts and search (alike shots are not stacked there, and memes
+and screenshots put in a set show unless the filter hides them).
+
+- **Adding photos:** on a photo's page, the **Sets** box has a button for
+  each of your sets (lit when the photo is in it; click again to take it
+  out) and a field to start a new one. Below any page of photos (Photos,
+  an album, a search, Starred), **Add the photos on this page to** adds
+  them all to a set, or to a new one: a name typed for a new set makes
+  that set, whichever button (or Enter) sends the form, and the page then
+  says what was done.
+- **Changing a set:** on its page, **Change this set…** renames it,
+  shares it, takes photos out (tick them) or deletes it. Photos taken out,
+  or in a deleted set, stay in the catalogue.
+- **Who sees what:** with accounts, a set is its owner's, and private until
+  they share it. A shared set is seen by everyone, and changed only by its
+  owner. Admins see every set (others' private ones in a section of their
+  own) and can change any: share or unshare, rename, change, delete.
+  Viewers can make sets too, as with stars. Without accounts, everyone the
+  server admits sees and changes every set.
+- **Sets made before accounts:** a set made before the first account was
+  created is no account's. Once there are accounts, everyone still sees it
+  (the Sets page lists it under **From before accounts**), admins change
+  it, and the forms that add photos offer it to admins only. To hand one
+  to an account, run `archivis sets give SET --user NAME` on the server:
+  it is theirs from then on, and private unless it was shared (`archivis
+  sets share SET on` shows it to everyone again).
+- A photo deleted from its folder that has an identical copy still
+  catalogued passes its place in sets to that copy, like names and stars.
+
+From the command line, the server sees and changes every set:
+
+```sh
+archivis sets                                   # every set: number, name, photos, owner, sharing
+archivis sets create "Book picks" --user alice  # (--user only with accounts: its owner)
+archivis sets add "Book picks" 1234 5678        # photo ids, as archivis list --format csv shows them
+archivis sets share "Book picks" on
+archivis sets give "Old picks" --user alice     # hand a set to an account (one made before accounts, say)
+archivis export --set "Book picks" --limit 0 --copy ~/Desktop/book   # the set's photos, from every collection
+```
+
+`list` and `export` stop at 100 photos unless `--limit` says otherwise;
+`--limit 0`, as here, takes the whole set.
+
 ### Flags and slow storage
 
 Every photo has three small buttons, **K**, **S** and **D**, on its card
@@ -1220,6 +1269,7 @@ archivis flags apply               # move it
   the catalogue. Nothing is erased: look through that folder, then empty it
   yourself. Names, ratings and stars a person gave the photo pass to an
   identical copy, if one is still catalogued, and are kept for a restore.
+  So are its places in sets.
 - **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
   deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
   lists them). The server moves the file back where it was on its next run,
@@ -1230,7 +1280,8 @@ archivis flags apply               # move it
     place in the photo), ratings and stars come back, and so do its keep
     and slow-storage flags, with their dates. Flags for deletion do not:
     restoring the photo takes that decision back, and the next run would
-    delete it again. A named face not
+    delete it again. It is back in the sets it was in; a set deleted
+    meanwhile is not made again. A named face not
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds

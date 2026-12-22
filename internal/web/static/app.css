@@ -211,3 +211,22 @@ table.users form { margin: 0; display: inline; }
 .flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }
 .exif .warn { color: var(--ok); } .exif .bad { color: var(--bad); }
+
+/* Sets */
+.sets-page { max-width: 1200px; margin: 0 auto; padding: 16px; }
+.grid.sets .empty-cover { display: block; width: 100%; height: 100%; background: var(--line); }
+.sethead { padding: 8px 16px 0; }
+.sethead details.change summary { cursor: pointer; color: var(--accent); }
+.sethead label.check { flex-direction: row; align-items: center; gap: 6px; }
+.addtoset { padding: 0 16px 24px; align-items: center; }
+.setnotice { margin: 0 0 12px; }
+.addtoset select { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; max-width: 100%; }
+.photosets { list-style: none; padding: 0; margin: 4px 0 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.photosets form { display: inline; }
+.photosets .btn.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.photosets .newset input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; width: 10em; }
+.setedit { padding: 0 16px; }
+.setedit label.pick { position: relative; cursor: pointer; }
+.setedit label.pick input { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; }
+.setedit label.pick img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.setedit label.pick:has(input:checked) img { outline: 3px solid var(--accent); opacity: .75; }
