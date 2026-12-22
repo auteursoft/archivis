@@ -307,6 +307,12 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			note(&res.Failed, "its sidecar %s can't be read: %v", side, err)
 			return nil
 		}
+		// an empty one is not none: another program may have just made
+		// it, and be about to write it
+		if len(bytes.TrimSpace(before)) == 0 {
+			note(&res.Skipped, "its sidecar %s is empty (another program may be writing it just now): left alone, and written once it holds something", side)
+			return nil
+		}
 		was = fi
 	} else if len(names.Faces) == 0 {
 		// nothing to take out of a sidecar that has gone

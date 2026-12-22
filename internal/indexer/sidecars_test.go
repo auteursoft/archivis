@@ -957,3 +957,38 @@ func TestWriteSidecarsAfterAWriteCutShortInPlace(t *testing.T) {
 		}
 	})
 }
+
+// An empty sidecar is not taken for none: another program may have just
+// made it, and be about to write it. It is left alone that run, and said;
+// the names are written once it holds something.
+func TestWriteSidecarsLeavesAnEmptySidecar(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	r.label("a.jpg", "Ada", 0)
+	side := r.path("a.jpg.xmp")
+	if err := os.WriteFile(side, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []SidecarOptions{{DryRun: true}, {}} {
+		res := r.write(o)
+		if len(res.Written) != 0 || len(res.Failed) != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Why, "is empty") {
+			t.Fatalf("dry %v: %+v", o.DryRun, res)
+		}
+		if read(t, side) != "" {
+			t.Fatalf("dry %v: written into:\n%s", o.DryRun, read(t, side))
+		}
+		if h := hidden(t, filepath.Dir(side)); len(h) != 0 {
+			t.Fatalf("dry %v: left behind: %v", o.DryRun, h)
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w != nil {
+			t.Fatalf("dry %v: recorded as written: %+v", o.DryRun, w)
+		}
+	}
+	// the other program has written it: the names go in
+	os.WriteFile(side, []byte(theirSidecar), 0o644)
+	if res := r.write(SidecarOptions{}); len(res.Written) != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("%+v", res)
+	}
+	if got := read(t, side); !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+		t.Fatalf("%s", got)
+	}
+}

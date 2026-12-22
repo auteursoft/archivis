@@ -1150,7 +1150,9 @@ archivis sidecars write --dry-run   # what would be written
   by a remove and by the next write.
 
 **Another program's sidecar is never written over.** A new sidecar is put
-in place only where none is. One that is there is moved aside to a hidden
+in place only where none is (an empty one is not none: another program
+may be writing it just then, so it is left alone and listed as not
+written now). One that is there is moved aside to a hidden
 name beside it, checked to be the file read, and only then replaced (or,
 emptied, removed). If another program saved it meanwhile, its file is put
 back, or, if its place was taken again in the meantime, kept beside it
