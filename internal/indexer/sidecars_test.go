@@ -663,3 +663,49 @@ func TestSidecarsDryRunChangesNothing(t *testing.T) {
 		}
 	})
 }
+
+// A face region Archivis wrote, whose name was corrected in another tool
+// (Ada to Ada Lovelace), is the file's from then on: a remove, and the next
+// write, keep it.
+func TestWriteSidecarsKeepsANameCorrectedElsewhere(t *testing.T) {
+	correct := func(t *testing.T, side string) {
+		b := read(t, side)
+		if !strings.Contains(b, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("no Ada in\n%s", b)
+		}
+		os.WriteFile(side, []byte(strings.Replace(b, "<mwg-rs:Name>Ada</mwg-rs:Name>", "<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>", 1)), 0o644)
+	}
+	t.Run("remove", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		side := r.path("a.jpg.xmp")
+		correct(t, side)
+		r.write(SidecarOptions{Remove: true})
+		if !regular(side) || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>") {
+			t.Fatalf("the corrected name was taken out: there %v", regular(side))
+		}
+		if got := read(t, side); strings.Contains(got, "Written") || strings.Contains(got, "<rdf:li>Ada</rdf:li>") {
+			t.Fatalf("Archivis's mark or keyword stayed:\n%s", got)
+		}
+	})
+	t.Run("the next write", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		side := r.path("a.jpg.xmp")
+		correct(t, side)
+		r.label("a.jpg", "Bob", 1)
+		res := r.write(SidecarOptions{})
+		got := read(t, side)
+		if !strings.Contains(got, "<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>") || !strings.Contains(got, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("%+v\n%s", res, got)
+		}
+		if len(res.Kept) != 1 || !strings.Contains(res.Kept[0].Why, `"Ada" is not written`) {
+			t.Fatalf("%+v", res)
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 1 || w.Names[0] != "Bob" {
+			t.Fatalf("recorded %+v", w)
+		}
+	})
+}

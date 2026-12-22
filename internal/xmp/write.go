@@ -3,6 +3,7 @@ package xmp
 import (
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,7 +13,9 @@ import (
 // Lightroom, digiKam and others read, and as keywords, which nearly every
 // tool shows. Its own are marked (an Extensions field in each region, and
 // an archivis:Keywords list of the keywords it added), so that it replaces
-// only what it wrote and leaves the rest of the sidecar as it was.
+// only what it wrote and leaves the rest of the sidecar as it was. A marked
+// region whose name is not one Archivis wrote (corrected in another tool
+// since) is the file's own: it loses the mark and is kept.
 
 // Names is what Archivis writes into a photo's sidecar.
 type Names struct {
@@ -22,6 +25,10 @@ type Names struct {
 	// known. Areas are written on the photo as stored, as the MWG
 	// guidelines say, or as shown where the sidecar's regions already are.
 	Stored, Shown [2]int
+	// Wrote are the names Archivis recorded writing into this photo's
+	// sidecar before. A marked region is Archivis's to replace or take out
+	// only under one of these names, or one written now.
+	Wrote []string
 }
 
 // Face is a named face, with its area on the photo as stored and as shown.
@@ -173,6 +180,41 @@ func marked(e *xel) bool {
 	return v == "True"
 }
 
+// unmark takes Archivis's mark off a region (it is the file's own now), and
+// the Extensions field that held nothing else.
+func unmark(e *xel) {
+	kept := e.attrs[:0]
+	for _, a := range e.attrs {
+		if a.space == nsArchivis && a.local == "Written" && a.value == "True" {
+			e.touch()
+			continue
+		}
+		kept = append(kept, a)
+	}
+	e.attrs = kept
+	for _, c := range e.elems() {
+		if marked(c) && c.is(nsArchivis, "Written") {
+			e.remove(c)
+			continue
+		}
+		unmark(c)
+		if c.is(nsMWGRS, "Extensions") && hollow(c) {
+			e.remove(c)
+		}
+	}
+}
+
+// hollow reports whether a struct says nothing: no field, as an attribute
+// or an element (an empty rdf:Description aside).
+func hollow(e *xel) bool {
+	for _, a := range e.attrs {
+		if a.space != nsXmlns && a.space != nsRDF {
+			return false
+		}
+	}
+	return onlyKids(e, func(c *xel) bool { return c.is(nsRDF, "Description") && hollow(c) })
+}
+
 func readRegion(li *xel) region {
 	s := structOf(li)
 	r := region{el: li, name: field(s, nsMWGRS, "Name"), typ: field(s, nsMWGRS, "Type")}
@@ -241,6 +283,10 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 	}
 	var theirs []region
 	var bag, info *xel
+	mine := map[string]bool{} // the names written now
+	for _, f := range n.Faces {
+		mine[strings.TrimSpace(xmlSafe(f.Name))] = true
+	}
 	if regions != nil {
 		info = structOf(regions)
 		if list := info.child(nsMWGRS, "RegionList"); list != nil {
@@ -254,11 +300,18 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 				if !li.is(nsRDF, "li") {
 					continue
 				}
-				if r := readRegion(li); r.ours {
+				r := readRegion(li)
+				if r.ours && (mine[r.name] || slices.Contains(n.Wrote, r.name)) {
 					bag.remove(li)
-				} else {
-					theirs = append(theirs, r)
+					continue
 				}
+				if r.ours {
+					// its name is not one Archivis wrote: someone corrected
+					// it since, and it is the file's own now
+					unmark(li)
+					r.ours = false
+				}
+				theirs = append(theirs, r)
 			}
 		}
 	}
@@ -275,7 +328,7 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 			shown = true
 		}
 	}
-	var mine []Face
+	var faces []Face
 	var names []string
 	for _, f := range n.Faces {
 		name := strings.TrimSpace(xmlSafe(f.Name))
@@ -301,11 +354,11 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 			w.Kept = append(w.Kept, name)
 			continue
 		}
-		mine = append(mine, f)
+		faces = append(faces, f)
 		names = append(names, name)
 	}
 	w.Faces = names
-	if len(mine) == 0 {
+	if len(faces) == 0 {
 		if regions != nil && len(theirs) == 0 {
 			regions.parent.remove(regions)
 		}
@@ -345,7 +398,7 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 			info.insertBefore(newEl(declare(desc, info, nsMWGRS, "mwg-rs"), "AppliedToDimensions", attrs), info.child(nsMWGRS, "RegionList"))
 		}
 	}
-	for _, f := range mine {
+	for _, f := range faces {
 		b := f.Stored
 		li := newEl(rdf, "li", []xattr{{prefix: rdf, local: "parseType", space: nsRDF, value: "Resource"}},
 			newEl(p, "Type", nil, xtext("Face")),

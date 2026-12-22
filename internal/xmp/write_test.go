@@ -133,8 +133,8 @@ func TestMergeKeepsTheFiles(t *testing.T) {
 			t.Errorf("lost %q", want)
 		}
 	}
-	// Archivis's names go; the file is as it was
-	gone, w, err := Merge(out, Names{})
+	// Archivis's names go (those it recorded writing); the file is as it was
+	gone, w, err := Merge(out, Names{Wrote: w.Faces})
 	if err != nil || len(w.Faces) != 0 || len(w.Keywords) != 0 {
 		t.Fatal(w, err)
 	}
@@ -162,14 +162,16 @@ func TestMergeFollowsChanges(t *testing.T) {
 		t.Fatal(w, err)
 	}
 	carol := Face{Name: "Carol", Stored: ada.Stored, Shown: ada.Shown}
-	out, w, _ = Merge(out, turned(carol, bob))
+	next := turned(carol, bob)
+	next.Wrote = w.Faces // as recorded: Ada, Bob
+	out, w, _ = Merge(out, next)
 	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"Bob", "beach", "Carol"}) || !reflect.DeepEqual(a, []string{"Carol"}) {
 		t.Fatalf("keywords %q, added %q\n%s", s, a, out)
 	}
 	if rs := allRegions(t, out); len(rs) != 2 || rs[0].name != "Carol" || rs[1].name != "Bob" {
 		t.Fatalf("%+v", rs)
 	}
-	out, _, _ = Merge(out, Names{})
+	out, _, _ = Merge(out, Names{Wrote: w.Faces})
 	if s, a := allKeywords(t, out); !reflect.DeepEqual(s, []string{"Bob", "beach"}) || a != nil {
 		t.Fatalf("keywords %q, added %q", s, a)
 	}
@@ -294,8 +296,8 @@ func TestBare(t *testing.T) {
 	if !Bare([]byte(strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`, "<!--  -->\n<rdf:Description rdf:about=\"\"/>", 1))) {
 		t.Fatal("an empty comment is nothing said")
 	}
-	withNames, _, _ := Merge(nil, turned(ada))
-	emptied, _, _ := Merge(withNames, Names{})
+	withNames, wrote, _ := Merge(nil, turned(ada))
+	emptied, _, _ := Merge(withNames, Names{Wrote: wrote.Faces})
 	if Bare(withNames) || !Bare(emptied) {
 		t.Fatalf("with names %v, emptied %v:\n%s", Bare(withNames), Bare(emptied), emptied)
 	}
@@ -392,7 +394,7 @@ func TestReadRawJPEGPair(t *testing.T) {
 // both). A renamed person is then still written, and a remove still takes
 // the region out.
 func TestMergeKnowsItsMarkAsAnAttribute(t *testing.T) {
-	out, _, err := Merge(nil, turned(ada))
+	out, wrote, err := Merge(nil, turned(ada))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,17 +413,85 @@ func TestMergeKnowsItsMarkAsAnAttribute(t *testing.T) {
 		if m, err := ParsePacket([]byte(rewritten)); err != nil || len(m.People) != 0 {
 			t.Fatalf("%s: the reader takes it for the file's: %+v %v", name, m, err)
 		}
-		lovelace := Face{Name: "Ada Lovelace", Stored: ada.Stored, Shown: ada.Shown}
-		renamed, w, err := Merge([]byte(rewritten), turned(lovelace))
+		lovelace := turned(Face{Name: "Ada Lovelace", Stored: ada.Stored, Shown: ada.Shown})
+		lovelace.Wrote = wrote.Faces
+		renamed, w, err := Merge([]byte(rewritten), lovelace)
 		if err != nil || !reflect.DeepEqual(w.Faces, []string{"Ada Lovelace"}) || len(w.Kept) != 0 {
 			t.Fatalf("%s: renamed: %+v %v", name, w, err)
 		}
 		if rs := allRegions(t, renamed); len(rs) != 1 || rs[0].name != "Ada Lovelace" {
 			t.Fatalf("%s: renamed: %+v\n%s", name, rs, renamed)
 		}
-		gone, _, err := Merge([]byte(rewritten), Names{})
+		gone, _, err := Merge([]byte(rewritten), Names{Wrote: wrote.Faces})
 		if err != nil || len(allRegions(t, gone)) != 0 || strings.Contains(string(gone), "Regions") {
 			t.Fatalf("%s: a remove left the region: %v\n%s", name, err, gone)
 		}
+	}
+}
+
+// The mark alone does not make a region Archivis's to take out: its name
+// must be one Archivis recorded writing for the photo, or be written now. A
+// marked region whose name was corrected in another tool (Ada to Ada
+// Lovelace) is the file's own from then on: it is kept, without the mark,
+// by a remove and by the next write.
+func TestMergeKeepsAMarkedRegionRenamedElsewhere(t *testing.T) {
+	out, w, err := Merge(nil, turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := w.Faces
+	corrected := strings.Replace(string(out), "<mwg-rs:Name>Ada</mwg-rs:Name>", "<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>", 1)
+	theirs := func(t *testing.T, b []byte) {
+		t.Helper()
+		rs := allRegions(t, b)
+		if len(rs) != 1 || rs[0].name != "Ada Lovelace" || rs[0].ours || !sameBox(rs[0].area, ada.Stored) {
+			t.Fatalf("the corrected region: %+v\n%s", rs, b)
+		}
+		if strings.Contains(string(b), "Written") || strings.Contains(string(b), "Extensions") {
+			t.Fatalf("still marked as Archivis's:\n%s", b)
+		}
+		if m, err := ParsePacket(b); err != nil || len(m.People) != 1 || m.People[0].Name != "Ada Lovelace" {
+			t.Fatalf("not read as the file's own: %+v %v", m, err)
+		}
+	}
+	gone, w, err := Merge([]byte(corrected), Names{Wrote: wrote})
+	if err != nil || len(w.Faces) != 0 {
+		t.Fatal(w, err)
+	}
+	theirs(t, gone)
+	if s, a := allKeywords(t, gone); len(s) != 0 || len(a) != 0 {
+		t.Fatalf("the keyword Archivis added stayed: %q %q", s, a)
+	}
+	// the mark written back as an attribute goes the same way
+	from, to := strings.Index(corrected, "<mwg-rs:Extensions"), strings.Index(corrected, "</mwg-rs:Extensions>")
+	attr := corrected[:from] + `<mwg-rs:Extensions><rdf:Description archivis:Written="True"/></mwg-rs:Extensions>` + corrected[to+len("</mwg-rs:Extensions>"):]
+	if gone, _, err := Merge([]byte(attr), Names{Wrote: wrote}); err != nil {
+		t.Fatal(err)
+	} else {
+		theirs(t, gone)
+	}
+	// the next write: the file names that face now, and its name stands
+	n := turned(ada, bob)
+	n.Wrote = wrote
+	next, w, err := Merge([]byte(corrected), n)
+	if err != nil || !reflect.DeepEqual(w.Faces, []string{"Bob"}) || !reflect.DeepEqual(w.Kept, []string{"Ada"}) {
+		t.Fatal(w, err)
+	}
+	rs := allRegions(t, next)
+	if len(rs) != 2 || rs[0].name != "Ada Lovelace" || rs[0].ours || rs[1].name != "Bob" || !rs[1].ours {
+		t.Fatalf("%+v\n%s", rs, next)
+	}
+	// one whose name Archivis recorded is its own still: renamed in
+	// Archivis, it is replaced
+	lovelace := turned(Face{Name: "Ada Lovelace", Stored: ada.Stored, Shown: ada.Shown})
+	lovelace.Wrote = wrote
+	renamed, w, err := Merge(out, lovelace)
+	if rs := allRegions(t, renamed); err != nil || len(rs) != 1 || rs[0].name != "Ada Lovelace" || !rs[0].ours || len(w.Kept) != 0 {
+		t.Fatalf("%+v %+v %v", rs, w, err)
+	}
+	// as is one whose name is written now, whatever is recorded (a
+	// catalogue made anew)
+	if again, _, err := Merge(out, turned(ada)); err != nil || string(again) != string(out) {
+		t.Fatalf("written now, not recorded: %v\n%s", err, again)
 	}
 }

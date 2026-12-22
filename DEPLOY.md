@@ -1145,7 +1145,9 @@ archivis sidecars write --dry-run   # what would be written
 - **Taking them out again:** turn the setting off, then run `archivis
   sidecars remove`. Archivis takes out only what it wrote, and deletes a
   sidecar it made that then holds nothing (and nothing anyone else added:
-  a comment, say).
+  a comment, say). A name it wrote that you corrected in another program
+  since (Ada to Ada Lovelace) is the file's own from then on: it is kept,
+  by a remove and by the next write.
 
 **Another program's sidecar is never written over.** A new sidecar is put
 in place only where none is. One that is there is moved aside to a hidden

@@ -230,6 +230,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		return nil
 	}
 	names, digest := sidecarNames(c, ori, known)
+	names.Wrote = c.Names
 	// up to date: the names as written, in a sidecar still there beside
 	// the photo (not deleted since, nor left behind as the photo moved)
 	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path)

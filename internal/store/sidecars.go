@@ -26,14 +26,15 @@ type SidecarPhoto struct {
 	Path          string
 	Width, Height int // as shown
 	Faces         []SidecarFace
-	// what was written before ("" for nothing)
+	// what was written before ("" for nothing), and the names written
 	Sidecar, Digest string
+	Names           []string
 }
 
 // SidecarCandidates lists up to limit photos with ids after after whose
 // sidecars may need writing, in id order.
 func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error) {
-	rows, err := s.DB.Query(`SELECT p.id, p.path, COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(x.sidecar, ''), COALESCE(x.digest, '')
+	rows, err := s.DB.Query(`SELECT p.id, p.path, COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(x.sidecar, ''), COALESCE(x.digest, ''), COALESCE(x.names, '')
 		FROM (SELECT photo_id AS id FROM faces WHERE person_source = 'manual' AND person_id IS NOT NULL AND photo_id > ?
 		      UNION SELECT photo_id FROM sidecar_state WHERE photo_id > ?) c
 		JOIN photos p ON p.id = c.id LEFT JOIN sidecar_state x ON x.photo_id = p.id
@@ -45,10 +46,12 @@ func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error
 	at := map[int64]int{}
 	for rows.Next() {
 		var c SidecarPhoto
-		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest); err != nil {
+		var names string
+		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest, &names); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		c.Names = splitNames(names)
 		at[c.ID] = len(out)
 		out = append(out, c)
 	}
@@ -110,10 +113,16 @@ func (s *Store) SidecarOf(id int64) (*SidecarWritten, error) {
 	if err != nil {
 		return nil, err
 	}
-	if names != "" {
-		w.Names = strings.Split(names, "\n")
-	}
+	w.Names = splitNames(names)
 	return &w, nil
+}
+
+// splitNames are the names recorded as written, kept one a line.
+func splitNames(names string) []string {
+	if names == "" {
+		return nil
+	}
+	return strings.Split(names, "\n")
 }
 
 // SidecarsWritten counts the photos whose sidecars hold names Archivis
