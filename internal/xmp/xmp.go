@@ -92,6 +92,7 @@ func (m *Meta) over(o Meta, fill bool) {
 // Namespaces of the properties read.
 const (
 	nsRDF       = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+	nsXMPMeta   = "adobe:ns:meta/"
 	nsDC        = "http://purl.org/dc/elements/1.1/"
 	nsXMP       = "http://ns.adobe.com/xap/1.0/"
 	nsPhotoshop = "http://ns.adobe.com/photoshop/1.0/"
@@ -249,12 +250,35 @@ func props(root *node) map[xml.Name][]string {
 	return out
 }
 
-// ParsePacket reads the metadata in an XMP packet.
+// ErrNotXMP: what was given to read holds no XMP packet.
+var ErrNotXMP = errors.New("it holds no XMP (no x:xmpmeta or rdf:RDF element)")
+
+// isPacket reports whether the tree holds an XMP packet: an x:xmpmeta, or
+// the rdf:RDF some tools write bare.
+func isPacket(n *node) bool {
+	if n.is(nsXMPMeta, "xmpmeta") || n.is(nsRDF, "RDF") {
+		return true
+	}
+	for _, c := range n.children {
+		if isPacket(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParsePacket reads the metadata in an XMP packet. Text or other XML is
+// not one that says nothing: it is an error (ErrNotXMP), so that a sidecar
+// damaged, half written or replaced by something else does not take the
+// place of what was read before.
 func ParsePacket(b []byte) (Meta, error) {
 	var m Meta
 	root, err := parseTree(b)
 	if err != nil {
 		return m, err
+	}
+	if !isPacket(root) {
+		return m, ErrNotXMP
 	}
 	p := props(root)
 	first := func(space, local string) string {

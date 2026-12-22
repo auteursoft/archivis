@@ -500,3 +500,35 @@ func TestValuesManyDefaults(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// Only an XMP packet is read as one: text or other XML in a sidecar's place
+// (a damaged file, one half written, something else of that name) is an
+// error, not a packet that says nothing, so that what was read before is
+// kept. A bare rdf:RDF, as some tools write, is a packet.
+func TestParsePacketNeedsAnXMPRoot(t *testing.T) {
+	for what, b := range map[string]string{
+		"text":                     "garbage",
+		"nothing":                  "",
+		"other XML":                `<foo/>`,
+		"a web page":               `<html><body><p>Not found</p></body></html>`,
+		"RDF of another namespace": `<rdf:RDF xmlns:rdf="http://example.com/rdf#"><rdf:Description/></rdf:RDF>`,
+	} {
+		if m, err := ParsePacket([]byte(b)); err == nil {
+			t.Errorf("%s: read as a packet: %+v", what, m)
+		}
+	}
+	const rdf = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="Red"/></rdf:RDF>`
+	for what, b := range map[string]string{
+		"an empty xmpmeta":   `<x:xmpmeta xmlns:x="adobe:ns:meta/"/>`,
+		"a bare RDF":         rdf,
+		"an xmpmeta":         `<x:xmpmeta xmlns:x="adobe:ns:meta/">` + rdf + `</x:xmpmeta>`,
+		"in an xpacket wrap": "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">" + rdf + "</x:xmpmeta>\n<?xpacket end=\"w\"?>",
+	} {
+		m, err := ParsePacket([]byte(b))
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		} else if what != "an empty xmpmeta" && m.Label != "Red" {
+			t.Errorf("%s: read %+v", what, m)
+		}
+	}
+}

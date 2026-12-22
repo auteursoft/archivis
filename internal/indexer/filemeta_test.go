@@ -540,3 +540,31 @@ func TestMetaOnlyNotForAFileReplacedMeanwhile(t *testing.T) {
 		t.Fatalf("the photo's recorded metadata: %+v", m)
 	}
 }
+
+// A sidecar that no longer holds XMP (damaged, or something else written in
+// its place) is not read as one that says nothing: what was read before is
+// kept, and it is read again once it is XMP again.
+func TestDamagedSidecarKeepsWhatWasRead(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, a, coffee, day)
+	write(t, a+".xmp", []byte(packet("Coffee", "drink")), day)
+	r.run()
+	if m := r.meta(a); m == nil || m.Title != "Coffee" {
+		t.Fatalf("read at first: %+v", m)
+	}
+	for what, b := range map[string]string{"text": "garbage, a longer line of it", "other XML": `<settings><theme>dark</theme></settings>`} {
+		write(t, a+".xmp", []byte(b), day.Add(time.Hour))
+		r.run()
+		if m := r.meta(a); m == nil || m.Title != "Coffee" || len(m.Keywords) != 1 {
+			t.Fatalf("%s in the sidecar's place: recorded %+v", what, m)
+		}
+	}
+	write(t, a+".xmp", []byte(packet("Espresso", "drink")), day.Add(2*time.Hour))
+	r.run()
+	if m := r.meta(a); m == nil || m.Title != "Espresso" {
+		t.Fatalf("XMP again: %+v", m)
+	}
+}
