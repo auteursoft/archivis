@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,13 @@ func TestVerify(t *testing.T) {
 		t.Fatal("an edited file was recorded as checked")
 	}
 	// the next run, a while later: those checked or tried longest ago come
-	// first (here the three checked, then two of the four tried and still
-	// unchecked); a limit counts photos looked at
+	// first (here the three checked, then the four tried and still
+	// unchecked); a limit counts photos read, so those four, which can't
+	// be, are all tried again
 	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
 	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 50`)
 	res, err = Verify(context.Background(), f.st, VerifyOptions{Limit: 5})
-	if err != nil || res.Checked != 3 || res.Missing+res.Changed != 2 {
+	if err != nil || res.Checked != 3 || res.Missing+res.Changed != 4 {
 		t.Fatalf("second run: %+v %v", res, err)
 	}
 	// a deadline already past checks nothing
@@ -126,12 +128,17 @@ func TestVerifyQueueMovesPastWhatCantBeChecked(t *testing.T) {
 		os.Remove(f.src(rel))
 		gone = append(gone, rel)
 	}
-	if res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 3}); err != nil || res.Missing != 3 || res.Checked != 0 {
-		t.Fatalf("first run: %+v %v", res, err)
-	}
+	// they don't count toward the limit (it counts photos read), so the
+	// first run goes on to the two that are there
 	res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 3})
-	if err != nil || res.Checked != 2 || res.OK != 2 {
-		t.Fatalf("second run checked %+v %v: the missing photos held the queue", res, err)
+	if err != nil || res.Missing != 3 || res.Checked != 2 || res.OK != 2 {
+		t.Fatalf("first run checked %+v %v: the missing photos held the queue", res, err)
+	}
+	// and a while later the next starts with one that is there
+	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 50`)
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 1}); err != nil || res.Checked != 1 || res.Missing != 0 {
+		t.Fatalf("second run: %+v %v", res, err)
 	}
 	for _, rel := range gone {
 		if at, _, _ := f.st.FixityOf(f.ids[rel]); at != 0 {
@@ -464,5 +471,49 @@ func TestVerifyReadErrorIsAFailure(t *testing.T) {
 	}
 	if fs, _ := f.st.FixityFailures(10); len(fs) != 0 {
 		t.Fatalf("failures left: %+v", fs)
+	}
+}
+
+// A limit counts the photos read: those that can't be reached (a drive not
+// mounted) don't use it up, so a run doesn't spend its whole limit on them
+// and check nothing. A run still ends when the queue does.
+func TestVerifyLimitCountsPhotosRead(t *testing.T) {
+	files := map[string]string{}
+	for _, n := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		files[n+".jpg"] = n + n + n + n
+	}
+	f := newFlagMoveFixture(t, files)
+	// the four first in the queue (the lowest ids) are not there
+	var rels []string
+	for rel := range files {
+		rels = append(rels, rel)
+	}
+	sort.Slice(rels, func(i, j int) bool { return f.ids[rels[i]] < f.ids[rels[j]] })
+	for _, rel := range rels[:4] {
+		os.Remove(f.src(rel))
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 2})
+	if err != nil || res.Checked != 2 || res.OK != 2 || res.Missing != 4 {
+		t.Fatalf("the photos not there used the limit up: %+v %v", res, err)
+	}
+	// a while later: the one never checked, and the one checked longest ago
+	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 50`)
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 2}); err != nil || res.Checked != 2 {
+		t.Fatalf("second run: %+v %v", res, err)
+	}
+	for _, rel := range rels[4:] {
+		if at, ok, _ := f.st.FixityOf(f.ids[rel]); at == 0 || !ok {
+			t.Errorf("%s not checked after two runs", rel)
+		}
+	}
+	// more allowed than can be read: the run ends with the queue
+	if res, err := verifyLater(t, f.st); err != nil || res.Checked != 3 || res.Missing != 4 {
+		t.Fatalf("no limit: %+v %v", res, err)
+	}
+	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	f.st.DB.Exec(`UPDATE fixity_tries SET tried_at = tried_at - 100`)
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 10}); err != nil || res.Checked != 3 || res.Missing != 4 {
+		t.Fatalf("a limit above what can be read: %+v %v", res, err)
 	}
 }

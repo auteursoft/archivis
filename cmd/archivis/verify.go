@@ -36,7 +36,7 @@ index --verify 30m does the same after each nightly index.`
 func runVerify(g *globals, args []string) error {
 	fs := newFlagSet("verify", verifyHelp)
 	all := fs.Bool("all", false, "check every photo")
-	limit := fs.Int("limit", 1000, "check at most this many photos")
+	limit := fs.Int("limit", 1000, "read at most this many photos (those that can't be reached, on a drive not mounted, say, don't count)")
 	budget := fs.Duration("for", 0, "stop after this long")
 	dir := fs.String("collection", "", "only photos below this folder")
 	g.register(fs)

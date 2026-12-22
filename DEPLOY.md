@@ -888,7 +888,8 @@ archivis verify status       # how much is checked, what failed, photos with onl
 - A photo edited since it was indexed (its size or date changed) is not a
   failure: the next index reads it again.
 - A missing photo, or one on a drive that isn't plugged in, is skipped and
-  checked another time.
+  checked another time. It doesn't count toward the 1000 (or `--limit`):
+  those are photos read.
 - Photos catalogued by an early version of Archivis have a fingerprint of
   their size and their first and last 64 KiB only. Those can be compared
   by that much and no more, so damage in the middle of the file would not

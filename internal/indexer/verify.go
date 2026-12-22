@@ -22,7 +22,7 @@ import (
 // VerifyOptions say what Verify checks.
 type VerifyOptions struct {
 	Dir      string    // only below this folder ("" for all)
-	Limit    int       // at most this many photos (0: all)
+	Limit    int       // read at most this many photos (0: all); those that can't be reached don't count
 	Deadline time.Time // stop starting new checks after this (zero: none)
 	Progress io.Writer // a line per failure, and progress; may be nil
 }
@@ -70,8 +70,12 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 	// unplugged would hold every run to the same photos
 	var after store.ToVerify
 	start := time.Now().Unix()
-	for done := 0; done < limit; {
-		batch, err := st.VerifyQueue(o.Dir, start, after, min(500, limit-done))
+	// read counts the photos whose files were read, for the limit: one
+	// that isn't there, or was edited, costs a look and is passed (else a
+	// drive not mounted, its photos first in the queue, would use a run's
+	// limit up). The run ends with the queue at the latest.
+	for read := 0; read < limit; {
+		batch, err := st.VerifyQueue(o.Dir, start, after, 500)
 		if err != nil {
 			return res, err
 		}
@@ -80,10 +84,12 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 		}
 		after = batch[len(batch)-1]
 		for _, v := range batch {
+			if read >= limit {
+				break
+			}
 			if ctx.Err() != nil || (!o.Deadline.IsZero() && time.Now().After(o.Deadline)) {
 				return res, ctx.Err()
 			}
-			done++
 			// still the file catalogued: its size and date, before and
 			// after reading it (one edited meanwhile is not corrupted)
 			same := func() (string, bool) {
@@ -115,6 +121,7 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 			if absentDir(v.Path, absent) {
 				res.Missing++
 			} else if _, ok = same(); ok {
+				read++
 				got, want, readErr = contentOf(v, was)
 				// still there and as catalogued, after reading or failing
 				// to: else it is gone or edited meanwhile (a drive
