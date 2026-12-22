@@ -1065,3 +1065,45 @@ func TestRestoreWaitsForADeleteLocationUsedBefore(t *testing.T) {
 		t.Fatalf("with the location set again: %+v", a.Restores)
 	}
 }
+
+// A restore is asked for, and the file is also put back by hand while its
+// deleted copy is still in the delete location. Flags apply moves nothing
+// and does not call it moved back (two copies: which goes is the owner's
+// to say). The index, which catalogues the file at its place, is what
+// gives it back what it had, as for any file put back by hand; the request
+// is then done, and the copy left in the delete location is not touched.
+func TestRestoreAskedAndPutBackByHandWithTheCopyStillThere(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("a.jpg")
+	b, _ := os.ReadFile(gone)
+	fi, _ := os.Stat(gone)
+	p := f.src("a.jpg")
+	os.WriteFile(p, b, 0o644)
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "still at") || !strings.Contains(a.Restores.Failed[0].Why, "next index") {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+		t.Fatalf("state: %s", d.State())
+	}
+	// the index catalogues it at its place
+	fp, _ := Fingerprint(p, fi.Size())
+	r := &store.Result{Photo: store.Photo{Path: p, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := f.st.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restored" {
+		t.Fatalf("state once catalogued again: %s", d.State())
+	}
+	if fb, _ := f.st.PhotoFeedback(r.Photo.ID, "ann"); fb == nil || fb.Rating.Float64 != 9 {
+		t.Fatalf("rating: %+v", fb)
+	}
+	a = f.apply(FlagApplyOptions{})
+	if len(a.Restores.Failed)+len(a.Restores.Waiting)+len(a.Restores.Restored) != 0 {
+		t.Fatalf("after it was catalogued: %+v", a.Restores)
+	}
+	if !exists(gone) || !exists(p) {
+		t.Fatal("a copy was removed")
+	}
+}

@@ -244,15 +244,156 @@ func TestEachRowStoppedPartway(t *testing.T) {
 // for one recorded before that was kept (found by its path then).
 func TestDeletedAtByWhereItWasMovedFrom(t *testing.T) {
 	st, p, id := deletedFixture(t)
-	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg"); err != nil || d == nil || d.ID != id {
+	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg", moveAt(t, st)); err != nil || d == nil || d.ID != id {
 		t.Fatalf("%+v %v", d, err)
 	}
-	if d, _ := st.DeletedAt("/elsewhere/a.jpg", "/trash/pics/a.jpg"); d != nil {
+	if d, _ := st.DeletedAt("/elsewhere/a.jpg", "/trash/pics/a.jpg", moveAt(t, st)); d != nil {
 		t.Fatalf("found for another move: %+v", d)
 	}
 	st.DB.Exec(`UPDATE deleted_photos SET moved_from = ''`) // recorded before
-	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg"); err != nil || d == nil || d.ID != id {
+	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg", moveAt(t, st)); err != nil || d == nil || d.ID != id {
 		t.Fatalf("recorded before, not found: %+v %v", d, err)
+	}
+}
+
+// moveAt is when the latest delete move was logged.
+func moveAt(t *testing.T, st *Store) int64 {
+	t.Helper()
+	ms, _, err := st.FlagMoves(50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.Kind == FlagDelete {
+			return m.At
+		}
+	}
+	t.Fatal("no delete move logged")
+	return 0
+}
+
+// A photo deleted, restored and deleted again to the same place has two
+// Moved rows of the same paths: each stands for its own record, so the
+// older row shows a photo restored, and its button never acts on the
+// record of the later delete. Once the older record is forgotten, its row
+// stands for none.
+func TestDeletedAtIsTheMovesOwnRecord(t *testing.T) {
+	st, p, first := deletedFixture(t)
+	// the first delete was a while ago
+	for _, q := range []string{`UPDATE deleted_photos SET deleted_at = deleted_at - 1000`, `UPDATE flag_moves SET at = at - 1000`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.RequestRestore(first, "root")
+	if err := st.MovedBack(first, "root"); err != nil {
+		t.Fatal(err)
+	}
+	again := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	// (catalogued without its faces: the name given is still to come)
+	if d, _ := st.DeletedPhoto(first); !strings.HasPrefix(d.State(), "restored") {
+		t.Fatalf("state: %s", d.State())
+	}
+	// deleted again, to the same place
+	st.SetFlag(0, again.Photo.ID, FlagDelete)
+	if _, err := st.MovedToDelete(again.Photo.ID, p.Path, "/trash/pics/a.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	ms, _, err := st.FlagMoves(10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dels []FlagMove // newest first
+	for _, m := range ms {
+		if m.Kind == FlagDelete {
+			dels = append(dels, m)
+		}
+	}
+	if len(dels) != 2 || dels[0].From != dels[1].From || dels[0].To != dels[1].To {
+		t.Fatalf("moves: %+v", ms)
+	}
+	newer, err := st.DeletedAt(dels[0].From, dels[0].To, dels[0].At)
+	if err != nil || newer == nil || newer.ID == first || newer.State() != "deleted" {
+		t.Fatalf("the later move's record: %+v %v", newer, err)
+	}
+	older, err := st.DeletedAt(dels[1].From, dels[1].To, dels[1].At)
+	if err != nil || older == nil || older.ID != first || !strings.HasPrefix(older.State(), "restored") {
+		t.Fatalf("the earlier move's row stands for %+v (%v), want its own record, restored", older, err)
+	}
+	// the earlier record forgotten: its row stands for none, not for the later one
+	if _, err := st.DB.Exec(`DELETE FROM deleted_photos WHERE id = ?`, first); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := st.DeletedAt(dels[1].From, dels[1].To, dels[1].At); err != nil || d != nil {
+		t.Fatalf("the earlier move's row, its record forgotten, stands for %+v (%v)", d, err)
+	}
+	// a record written a second off its move (the clock ticked between
+	// the two, in a catalogue from before they shared one time) is found
+	if _, err := st.DB.Exec(`UPDATE deleted_photos SET deleted_at = deleted_at - 1 WHERE id = ?`, newer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedAt(dels[0].From, dels[0].To, dels[0].At); d == nil || d.ID != newer.ID {
+		t.Fatalf("a second apart: %+v", d)
+	}
+}
+
+// A deleted photo's file put back by hand over the file of another photo
+// catalogued at its path since: the index finds the content changed at a
+// path it knows, and the deleted photo it is comes back there with what it
+// was given. Any other new content at that path is not it.
+func TestDeletedPhotoComesBackOverAnotherAtItsPath(t *testing.T) {
+	st, p, id := deletedFixture(t)
+	// another picture catalogued at the path since
+	other := &Result{Photo: Photo{Path: p.Path, Size: 20, MTime: 200, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion}}
+	if err := st.Save([]*Result{other}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "deleted" {
+		t.Fatalf("state: %s", d.State())
+	}
+	// an edit of that picture is not the deleted photo
+	edit := &Result{Photo: Photo{Path: p.Path, Size: 21, MTime: 201, Fingerprint: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Version: SchemaVersion}}
+	if err := st.Save([]*Result{edit}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "deleted" {
+		t.Fatalf("after an edit of the other picture: %s", d.State())
+	}
+	if fb, _ := st.PhotoFeedback(edit.Photo.ID, "ann"); fb != nil {
+		t.Fatal("the other picture got the deleted photo's rating")
+	}
+	// the deleted file copied back over it, as it was
+	back := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion, FaceCount: 2},
+		Faces: []Face{faceAt(0, .1, .1, .3, .4), faceAt(1, .6, .1, .8, .4)}}
+	if err := st.Save([]*Result{back}); err != nil {
+		t.Fatal(err)
+	}
+	if back.Photo.ID != other.Photo.ID {
+		t.Fatalf("a new record %d, want the path's own %d", back.Photo.ID, other.Photo.ID)
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+		t.Fatalf("the deleted photo, back at its path over another: %s", d.State())
+	}
+	if fb, _ := st.PhotoFeedback(back.Photo.ID, "ann"); fb == nil || fb.Rating.Float64 != 8 {
+		t.Fatalf("rating: %+v", fb)
+	}
+	if s, _ := st.Starred(7, []int64{back.Photo.ID}); !s[back.Photo.ID] {
+		t.Fatal("star not back")
+	}
+	if got := namedIn(t, st, back.Photo.ID); len(got) != 2 || got[0] != "Ada" || got[1] != "" {
+		t.Fatalf("names: %v", got)
+	}
+	// once: catalogued again as it is, nothing is given twice
+	if err := st.Save([]*Result{{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ? AND rater = 'ann'`, back.Photo.ID).Scan(&n)
+	if n != 1 {
+		t.Fatalf("ann's rating is there %d times", n)
 	}
 }
 

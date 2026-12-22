@@ -93,7 +93,7 @@ func (d DeletedPhoto) State() string {
 
 // keepDeleted records the photo id, about to be deleted for good from the
 // catalogue having been moved to to, with what people gave it.
-func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
+func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error {
 	var fp, path string
 	var size, mtime int64
 	if err := tx.QueryRow(`SELECT fingerprint, size, mtime, path FROM photos WHERE id = ?`, id).Scan(&fp, &size, &mtime, &path); err != nil {
@@ -178,7 +178,7 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided, moved_from)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, fp, size, mtime, path, to, string(b), time.Now().Unix(), decided, from)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, fp, size, mtime, path, to, string(b), at, decided, from)
 	return err
 }
 
@@ -449,13 +449,19 @@ func (s *Store) DeletedPhoto(id int64) (*DeletedPhoto, error) {
 }
 
 // DeletedAt is the deleted photo moved from path to the delete location at
-// to (nil if none): what a Moved row stands for.
-func (s *Store) DeletedAt(path, to string) (*DeletedPhoto, error) {
+// to, by the move logged at at (nil if none, or if its record has been
+// forgotten since): what a Moved row stands for. A photo deleted, restored
+// and deleted again to the same place has a row for each delete, and each
+// stands for its own record: the one written with the move, at the same
+// time (within a second, for those written before the two shared a clock
+// reading).
+func (s *Store) DeletedAt(path, to string, at int64) (*DeletedPhoto, error) {
 	// by where it was moved from: for one deleted from slow storage, that
 	// is not where it goes back to
 	d, err := scanDeleted(s.DB.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
 		WHERE deleted_path = ? AND (moved_from = ? OR (moved_from = '' AND path = ?))
-		ORDER BY id DESC LIMIT 1`, to, path, path))
+			AND deleted_at BETWEEN ? - 1 AND ? + 1
+		ORDER BY ABS(deleted_at - ?), id DESC LIMIT 1`, to, path, path, at, at, at))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -894,6 +894,22 @@ func (s *Store) Save(results []*Result) error {
 		var existing int64
 		var oldFP string
 		if err := find.QueryRow(p.Path).Scan(&existing, &oldFP); err == nil {
+			// other content at a path catalogued: it may be the photo
+			// deleted from this very path, its file put back by hand over
+			// that of a photo catalogued here since. It comes back onto
+			// this record then, with what it was given
+			if oldFP != p.Fingerprint {
+				d, err := deletedReturning(tx, p)
+				if err != nil {
+					return err
+				}
+				if d != nil && d.Path == p.Path {
+					back = d
+					if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+						return err
+					}
+				}
+			}
 			if _, err := upd.Exec(append(p.insertArgs(), existing)...); err != nil {
 				return fmt.Errorf("update %s: %w", p.Path, err)
 			}
@@ -914,7 +930,7 @@ func (s *Store) Save(results []*Result) error {
 			p.ID = existing
 			// a deleted photo that came back with a named face not found:
 			// an analysis with faces may find it now
-			if len(r.Faces) > 0 {
+			if back == nil && len(r.Faces) > 0 {
 				if r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
 					return err
 				}

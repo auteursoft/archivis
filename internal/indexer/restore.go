@@ -267,7 +267,7 @@ func deletedCopyGone(st *store.Store, deleted string) (why string, wait bool) {
 	}
 	switch _, err := lstatDeleted(deleted); {
 	case err == nil:
-		return fmt.Sprintf("its deleted copy is still at %s: remove that one (or the one put back) yourself", deleted), false
+		return fmt.Sprintf("its deleted copy is still at %s, so nothing is moved: the next index gives the one at its place what it had, and the copy in the delete location is yours to remove (or remove the one put back, and it is moved back)", deleted), false
 	case os.IsNotExist(err):
 		return "", false
 	default:

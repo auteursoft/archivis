@@ -217,7 +217,7 @@ func (s *Server) handleFlagReview(w http.ResponseWriter, r *http.Request) {
 		for _, m := range moves {
 			row := moveRow{FlagMove: m}
 			if m.Kind == store.FlagDelete {
-				row.Deleted, err = st.DeletedAt(m.From, m.To)
+				row.Deleted, err = st.DeletedAt(m.From, m.To, m.At)
 				fail(err)
 			}
 			d.Moves = append(d.Moves, row)

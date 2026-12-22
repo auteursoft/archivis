@@ -1158,13 +1158,18 @@ archivis flags apply               # move it
     a person you removed meanwhile is not made again: the face stays
     unnamed, and the index log, `archivis flags deleted` and the Moved
     list say so.
-  - A file you copy back yourself, anywhere, gets them too: it is known by
-    its content. Not while a restore of it is asked for (it is then
+  - A file you copy back yourself, anywhere, gets them too, when the next
+    index catalogues it: it is known by its content. Elsewhere than at
+    its own place, not while a restore of it is asked for (it is then
     expected at its own place), and not while an identical copy is still
     catalogued: that copy was passed them when the photo was deleted, and
-    a restore does not give them a second time. One you move back to its
-    place counts as restored once its copy is gone from the delete
-    location; if a copy is still there, remove one of the two.
+    a restore does not give them a second time. At its own place it gets
+    them whether or not a restore is asked for. `flags apply` itself
+    calls one you put back there moved back only once its copy is gone
+    from the delete location; while a copy is still there it moves
+    nothing and says so, and that copy is yours to remove. Put back over
+    the file of another photo catalogued at its place since, it comes
+    back onto that record.
   - A photo deleted from slow storage goes back to the collection it came
     from (slow storage is never indexed, so it could not be catalogued
     there).

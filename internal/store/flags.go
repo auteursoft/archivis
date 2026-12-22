@@ -575,7 +575,10 @@ func (s *Store) MovedToDeleteFrom(id int64, from, back, to, decided string) (Pru
 	}
 	// what people gave it, kept for a restore: before an identical
 	// photo is handed its ratings
-	if err := keepDeleted(tx, id, back, to, decided); err != nil {
+	// one reading of the clock for the record and the move's row, which
+	// finds the record by it (DeletedAt)
+	now := time.Now().Unix()
+	if err := keepDeleted(tx, id, back, to, decided, now); err != nil {
 		return res, err
 	}
 	if err := moveToTwin(tx, from, map[string]bool{from: true}, &res); err != nil {
@@ -584,7 +587,7 @@ func (s *Store) MovedToDeleteFrom(id int64, from, back, to, decided string) (Pru
 	if _, err := tx.Exec(`DELETE FROM photos WHERE id = ?`, id); err != nil {
 		return res, err
 	}
-	if err := logMove(tx, FlagDelete, from, to, decided); err != nil {
+	if err := logMoveAt(tx, FlagDelete, from, to, decided, now); err != nil {
 		return res, err
 	}
 	res.Gone = []string{from}
@@ -592,8 +595,12 @@ func (s *Store) MovedToDeleteFrom(id int64, from, back, to, decided string) (Pru
 }
 
 func logMove(tx *sql.Tx, kind int, from, to, decided string) error {
+	return logMoveAt(tx, kind, from, to, decided, time.Now().Unix())
+}
+
+func logMoveAt(tx *sql.Tx, kind int, from, to, decided string, at int64) error {
 	_, err := tx.Exec(`INSERT INTO flag_moves (at, kind, from_path, to_path, decided) VALUES (?, ?, ?, ?, ?)`,
-		time.Now().Unix(), kind, from, to, decided)
+		at, kind, from, to, decided)
 	return err
 }
 
