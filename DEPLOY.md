@@ -1162,6 +1162,12 @@ does one of three things:
   **Used before**: its photos stay where they are, still marked *in slow
   storage*. **Forget** drops one once no catalogued photo is left in it
   (`archivis flags forget FOLDER`; `archivis flags locations` lists them).
+  A new drive mounted at the very path of the old one is refused while
+  photos are catalogued in the old one: they would count as being in the
+  new drive. Mount the old drive elsewhere and set it there first (its
+  photos follow it), then set the new drive. If only the marker file was
+  lost and the photos are still there, setting the folder again gives it
+  a new one.
 
 Archivis never moves files between locations itself: copy them, then set
 the folder (with the marker file among them, the photos follow). A photo

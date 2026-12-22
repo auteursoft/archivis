@@ -193,8 +193,11 @@ type StorageChange struct {
 // photos are still catalogued in it); the other kind's location in use is
 // refused. Otherwise dir becomes a new location, with a marker of its own
 // (markLocation), and the one current before is kept as a past location:
-// its photos stay catalogued where they are, in slow storage. Callers hold
-// the index lock.
+// its photos stay catalogued where they are, in slow storage. A folder
+// that was a location of this kind, is not it by its marker, and has
+// photos catalogued in it is refused (another drive at its mount point),
+// unless the marker is only missing and those photos are there. Callers
+// hold the index lock.
 func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (StorageChange, error) {
 	var c StorageChange
 	named, err := filepath.Abs(dir)
@@ -246,7 +249,8 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 	// while that location still has its marker where it is (else dir is
 	// that storage, moved here, and is refused for this kind)
 	var match, taken *store.StorageLocation
-	if token, err := markerToken(abs); err == nil && token != "" {
+	here, merr := markerToken(abs) // the marker dir holds now, if any
+	if token := here; merr == nil && token != "" {
 		for i, l := range locs {
 			switch {
 			case l.Token != token:
@@ -267,6 +271,37 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 	}
 	if match != nil {
 		taken = nil
+	}
+	// a location of this kind the catalogue has in this folder, which the
+	// folder is not by its marker: another drive may be there now. While
+	// photos are catalogued in it, it is not replaced (they would count as
+	// being in whatever drive is there), unless they are found there: the
+	// same storage, its marker lost
+	for _, l := range locs {
+		if l.Kind != flag || l.Dir != abs || (match != nil && match.ID == l.ID) {
+			continue
+		}
+		n, err := st.CountUnder(abs)
+		if err != nil {
+			return c, err
+		}
+		if n == 0 {
+			continue
+		}
+		why := "its " + StorageMarker + " file is another's"
+		if merr != nil {
+			there, err := holdsItsPhotos(st, abs)
+			if err != nil {
+				return c, err
+			}
+			if there {
+				continue
+			}
+			why = "it has no " + StorageMarker + " file, and those photos are not in it"
+		}
+		set := map[int]string{store.FlagSlow: "set-cold", store.FlagDelete: "set-delete"}[flag]
+		return c, fmt.Errorf("%d photos are catalogued in %s, in the %s storage set there before, and what is there now is not that storage (%s): another drive? Mount that storage elsewhere and set it there first (archivis flags %s FOLDER, or the Storage page): its photos follow it, and this folder can then be set. If it is gone for good, remove its photos from the catalogue first (archivis prune --all-missing %s)",
+			n, is, kindName(flag), why, set, abs)
 	}
 	for _, l := range locs {
 		if (match != nil && l.ID == match.ID) || (taken != nil && l.ID == taken.ID) || (l.Kind == flag && l.Dir == abs) {
@@ -326,6 +361,23 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 		c.Previous = prev
 	}
 	return c, nil
+}
+
+// holdsItsPhotos reports whether the photos catalogued below dir are
+// there: of a sample of them, the share a relocation asks for (MinFound)
+// found as files of the catalogued sizes.
+func holdsItsPhotos(st *store.Store, dir string) (bool, error) {
+	sample, err := st.SampleUnder(dir, 200)
+	if err != nil {
+		return false, err
+	}
+	found := 0
+	for _, s := range sample {
+		if fi, err := os.Lstat(s.Path); err == nil && fi.Mode().IsRegular() && fi.Size() == s.Size {
+			found++
+		}
+	}
+	return found > 0 && float64(found) >= MinFound*float64(len(sample)), nil
 }
 
 func kindName(flag int) string {

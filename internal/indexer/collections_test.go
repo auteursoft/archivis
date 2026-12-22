@@ -435,3 +435,89 @@ func TestRelocationChecksContent(t *testing.T) {
 		t.Fatalf("relocated photos still look unchanged to the index: %+v", k)
 	}
 }
+
+// Another drive at the folder of slow storage that still holds catalogued
+// photos (a full drive swapped for an empty one at the same mount point)
+// is not that storage: set, it is refused, nothing is written to it, and
+// the location keeps its marker's token, so its photos are not taken to be
+// in the new drive. The old drive, set where it is mounted now, is
+// re-pointed with its photos; then the folder can be set, a new location.
+func TestSetStorageRefusesAnotherDriveAtAFolderHoldingPhotos(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "bbbb"})
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	was := f.st.FlagLocation(store.FlagSlow)
+	full := f.cold + "-full" // the full drive, mounted elsewhere now
+	if err := os.Rename(f.cold, full); err != nil {
+		t.Fatal(err)
+	}
+	for name, marker := range map[string]string{"an empty drive": "", "a drive with another marker": markerText + "token: " + strings.Repeat("0", 32) + "\n"} {
+		os.RemoveAll(f.cold)
+		os.MkdirAll(f.cold, 0o755)
+		if marker != "" {
+			os.WriteFile(filepath.Join(f.cold, StorageMarker), []byte(marker), 0o644)
+		}
+		_, err := SetStorage(f.st, store.FlagSlow, f.cold, true)
+		if err == nil || !strings.Contains(err.Error(), "1 photos are catalogued") || !strings.Contains(err.Error(), "set it there first") {
+			t.Fatalf("%s at the folder of slow storage holding photos: %v", name, err)
+		}
+		if now := f.st.FlagLocation(store.FlagSlow); now != was {
+			t.Fatalf("%s: the location changed: %+v, was %+v", name, now, was)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.cold, StorageMarker)); string(got) != marker {
+			t.Fatalf("%s: a marker was written to it: %q", name, got)
+		}
+		if ls, _ := f.st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+			t.Fatalf("%s: %+v", name, ls)
+		}
+	}
+	os.RemoveAll(f.cold)
+	os.MkdirAll(f.cold, 0o755)
+	// the full drive where it is now: the same storage, by its marker
+	c, err := SetStorage(f.st, store.FlagSlow, full, true)
+	if err != nil || !c.Relocated || c.Photos != 1 {
+		t.Fatalf("the full drive, set where it is now: %+v %v", c, err)
+	}
+	// and the new drive, a new location: the full one stays known
+	c, err = SetStorage(f.st, store.FlagSlow, f.cold, true)
+	if err != nil || c.Relocated || c.Previous != full {
+		t.Fatalf("the new drive: %+v %v", c, err)
+	}
+	ls, _ := f.st.StorageLocations(store.FlagSlow)
+	if len(ls) != 2 || ls[0].Dir != f.cold || !ls[0].Current || ls[0].Token == was.Token || ls[1].Dir != full || ls[1].Token != was.Token {
+		t.Fatalf("%+v", ls)
+	}
+	if got := f.path(f.ids["a.jpg"]); got != filepath.Join(full, "Archive1", "a.jpg") || !f.st.InSlowStorage(got) {
+		t.Fatalf("the photo in the full drive is catalogued at %s", got)
+	}
+	if n, _ := f.st.CountUnder(f.cold); n != 0 {
+		t.Fatalf("%d photos count as being in the new drive", n)
+	}
+}
+
+// The same storage with its marker file lost (its catalogued photos are
+// there) can still be set again: it gets a new marker, as a location
+// without photos does.
+func TestSetStorageAgainAfterItsMarkerWasLost(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	was := f.st.FlagLocation(store.FlagSlow)
+	if err := os.Remove(filepath.Join(f.cold, StorageMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStorage(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatalf("its photos are there: %v", err)
+	}
+	now := f.st.FlagLocation(store.FlagSlow)
+	if now.Dir != f.cold || now.Token == was.Token || FlagDirProblem(f.st, now) != nil {
+		t.Fatalf("%+v, was %+v; %v", now, was, FlagDirProblem(f.st, now))
+	}
+	if ls, _ := f.st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("%+v", ls)
+	}
+}

@@ -143,9 +143,11 @@ func makeCurrent(tx *sql.Tx, kind int, id int64) error {
 }
 
 // SetFlagLocation makes l the current location for flag: a location of
-// that kind already in that folder takes l's marker token and disk setting,
-// else l is added; the location current before becomes a past one. The
-// zero value leaves the flag with no current location.
+// that kind already in that folder takes l's marker token and disk setting
+// (the caller has checked that it is that storage, or that no photos are
+// catalogued in it: indexer.SetStorage), else l is added; the location
+// current before becomes a past one. The zero value leaves the flag with
+// no current location.
 func (s *Store) SetFlagLocation(flag int, l FlagLocation) error {
 	if !hasLocation(flag) {
 		return fmt.Errorf("flag %d has no location", flag)
