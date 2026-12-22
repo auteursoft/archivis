@@ -379,6 +379,13 @@ func (ix *Indexer) process(j job) (o outcome) {
 	}()
 	if j.metaOnly {
 		o.meta, o.metaFor = ix.readMeta(j.path), j.id
+		// only while the file is still, once read, the one the walk found
+		// unchanged (its size and date): one replaced meanwhile is another
+		// photo, which the next index run reads, and what was read of it
+		// is not this record's
+		if fi, err := os.Stat(j.path); err != nil || !fi.Mode().IsRegular() || fi.Size() != j.info.Size() || !fi.ModTime().Equal(j.info.ModTime()) {
+			o.meta = nil
+		}
 		return
 	}
 	// what the file says about itself, whatever else happens to it
