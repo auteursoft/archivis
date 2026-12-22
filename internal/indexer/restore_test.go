@@ -412,3 +412,62 @@ func TestHomeOf(t *testing.T) {
 		}
 	}
 }
+
+// A photo deleted while catalogued with a fingerprint from before whole
+// files were read (its size and first and last 64 KiB only) is believed
+// put back by hand only with the date it had when deleted, as a move back
+// believes it: an edit in the middle shows in nothing else recorded.
+func TestRestoreOldFingerprintNeedsTheDate(t *testing.T) {
+	big := strings.Repeat("a", 300<<10)
+	setup := func(t *testing.T) (*flagMoveFixture, int64, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": big, "b.jpg": "bb"})
+		id, gone := f.deleteAndAsk("a.jpg")
+		old, err := LegacyFingerprint(gone, int64(len(big)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.st.DB.Exec(`UPDATE deleted_photos SET fingerprint = ? WHERE id = ?`, old, id); err != nil {
+			t.Fatal(err)
+		}
+		return f, id, gone
+	}
+	t.Run("put back by hand, edited in the middle", func(t *testing.T) {
+		f, id, gone := setup(t)
+		b := []byte(big)
+		b[len(b)/2] = 'z' // same size, same first and last 64 KiB
+		os.Remove(gone)
+		os.WriteFile(f.src("a.jpg"), b, 0o644)
+		later := time.Now().Add(time.Hour)
+		os.Chtimes(f.src("a.jpg"), later, later)
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 {
+			t.Fatalf("an edited file taken for the deleted one: %+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+			t.Fatalf("state %s", d.State())
+		}
+	})
+	t.Run("put back by hand as it was", func(t *testing.T) {
+		f, id, gone := setup(t)
+		if err := os.Rename(gone, f.src("a.jpg")); err != nil {
+			t.Fatal(err)
+		}
+		if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 {
+			t.Fatalf("%+v", a.Restores)
+		}
+		if d, _ := f.st.DeletedPhoto(id); d.State() != "moved back" {
+			t.Fatalf("state %s", d.State())
+		}
+	})
+	t.Run("moved back, edited in the middle", func(t *testing.T) {
+		f, _, gone := setup(t)
+		b := []byte(big)
+		b[len(b)/2] = 'z'
+		os.WriteFile(gone, b, 0o644)
+		later := time.Now().Add(time.Hour) // edited after it was deleted
+		os.Chtimes(gone, later, later)
+		if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 0 || exists(f.src("a.jpg")) {
+			t.Fatalf("an edited file moved back: %+v", a.Restores)
+		}
+	})
+}

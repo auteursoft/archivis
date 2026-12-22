@@ -66,7 +66,15 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			// only once the deleted copy is known gone: the delete
 			// location ready, and the file not there (a lookup that fails
 			// otherwise, or a drive not there, tells nothing)
-			if fi.Mode().IsRegular() && fi.Size() == d.Size && matchesFingerprint(d.Path, d.Size, d.Fingerprint) {
+			// a fingerprint from before whole files were read (its size
+			// and first and last 64 KiB) is believed only with the date
+			// the file had when deleted, as a move back believes it
+			like := fi.Mode().IsRegular() && fi.Size() == d.Size && matchesFingerprint(d.Path, d.Size, d.Fingerprint)
+			if like && len(d.Fingerprint) == 24 && fi.ModTime().Unix() != d.MTime {
+				res.Failed = append(res.Failed, SkippedMove{d.Path, "something like it is back at its place, but with another date: it was catalogued before Archivis read whole files, so only its date can show it is the file deleted. Put it back with its date kept (move it, or copy it with its date)"})
+				continue
+			}
+			if like {
 				if why, wait := deletedCopyGone(st, d.DeletedPath); why != "" {
 					if wait {
 						res.Waiting = append(res.Waiting, SkippedMove{d.Path, "it is back at its place, but " + why})

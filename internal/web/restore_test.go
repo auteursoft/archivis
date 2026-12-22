@@ -65,3 +65,25 @@ func TestRestoreFromMovedList(t *testing.T) {
 		t.Fatal("still shown as asked")
 	}
 }
+
+// A photo deleted from slow storage (its record says where it goes back
+// to, its collection, not where it was moved from) can be restored from
+// the Moved list as well.
+func TestRestoreFromMovedListAfterSlowStorage(t *testing.T) {
+	s, cat, root := accountsServer(t)
+	ids := starPhotos(t, cat, 2)
+	cat.Store.SetFlag(root.ID, ids[0], store.FlagDelete)
+	ps, _ := cat.Store.Photos([]int64{ids[0]})
+	slow := ps[0].Path // catalogued in slow storage when deleted
+	if _, err := cat.Store.MovedToDeleteFrom(ids[0], slow, "/collection/a.jpg", "/trash"+slow, "root"); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, _ := cat.Store.DeletedPhotos(10, 0)
+	if len(ds) != 1 || ds[0].Path != "/collection/a.jpg" {
+		t.Fatalf("%+v", ds)
+	}
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	page := admin.do("GET", "/admin/flags?list=moved", nil).Body.String()
+	mustContain(t, "moved list", page, `action="/admin/flags/restore"`, `name="id" value="`+fmt.Sprint(ds[0].ID)+`"`)
+}

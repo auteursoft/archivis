@@ -213,3 +213,44 @@ func TestCancelRestoreSaysWhy(t *testing.T) {
 		t.Fatalf("moved back already: %v", err)
 	}
 }
+
+// fakeRows gives n rows, then stops with err.
+type fakeRows struct {
+	n      int
+	err    error
+	closed bool
+}
+
+func (r *fakeRows) Next() bool   { r.n--; return r.n >= 0 }
+func (r *fakeRows) Err() error   { return r.err }
+func (r *fakeRows) Close() error { r.closed = true; return nil }
+
+// Rows stopped partway by an error are an error: what a deleted photo was
+// given is kept whole, or the delete is not recorded.
+func TestEachRowStoppedPartway(t *testing.T) {
+	r := &fakeRows{n: 2, err: errors.New("disk I/O error")}
+	seen := 0
+	if err := eachRow(r, func() error { seen++; return nil }); err == nil || seen != 2 || !r.closed {
+		t.Fatalf("err %v, %d rows, closed %v", err, seen, r.closed)
+	}
+	r = &fakeRows{n: 3}
+	if err := eachRow(r, func() error { return nil }); err != nil || !r.closed {
+		t.Fatalf("err %v, closed %v", err, r.closed)
+	}
+}
+
+// A Moved row finds its deleted photo by where it was moved from, also
+// for one recorded before that was kept (found by its path then).
+func TestDeletedAtByWhereItWasMovedFrom(t *testing.T) {
+	st, p, id := deletedFixture(t)
+	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg"); err != nil || d == nil || d.ID != id {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if d, _ := st.DeletedAt("/elsewhere/a.jpg", "/trash/pics/a.jpg"); d != nil {
+		t.Fatalf("found for another move: %+v", d)
+	}
+	st.DB.Exec(`UPDATE deleted_photos SET moved_from = ''`) // recorded before
+	if d, err := st.DeletedAt(p.Path, "/trash/pics/a.jpg"); err != nil || d == nil || d.ID != id {
+		t.Fatalf("recorded before, not found: %+v %v", d, err)
+	}
+}

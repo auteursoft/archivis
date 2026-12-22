@@ -85,6 +85,7 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 	if err := tx.QueryRow(`SELECT fingerprint, size, mtime, path FROM photos WHERE id = ?`, id).Scan(&fp, &size, &mtime, &path); err != nil {
 		return err
 	}
+	from := path
 	if back != "" {
 		path = back // where a restore puts it, and the index finds it again
 	}
@@ -94,25 +95,25 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
+	if err := eachRow(rows, func() error {
 		var f GivenFace
 		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person); err != nil {
-			rows.Close()
 			return err
 		}
 		g.Faces = append(g.Faces, f)
+		return nil
+	}); err != nil {
+		return err
 	}
-	rows.Close()
 	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at
 		FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
+	if err := eachRow(rows, func() error {
 		var f GivenFeedback
 		var rating sql.NullFloat64
 		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt); err != nil {
-			rows.Close()
 			return err
 		}
 		if rating.Valid {
@@ -120,27 +121,30 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 			f.Rating = &v
 		}
 		g.Feedback = append(g.Feedback, f)
+		return nil
+	}); err != nil {
+		return err
 	}
-	rows.Close()
 	rows, err = tx.Query(`SELECT user_id, at FROM stars WHERE photo_id = ? ORDER BY user_id`, id)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
+	if err := eachRow(rows, func() error {
 		var st GivenStar
 		if err := rows.Scan(&st.User, &st.At); err != nil {
-			rows.Close()
 			return err
 		}
 		g.Stars = append(g.Stars, st)
+		return nil
+	}); err != nil {
+		return err
 	}
-	rows.Close()
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, fp, size, mtime, path, to, string(b), time.Now().Unix(), decided)
+	_, err = tx.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided, moved_from)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, fp, size, mtime, path, to, string(b), time.Now().Unix(), decided, from)
 	return err
 }
 
@@ -276,8 +280,11 @@ func (s *Store) DeletedPhoto(id int64) (*DeletedPhoto, error) {
 // DeletedAt is the deleted photo moved from path to the delete location at
 // to (nil if none): what a Moved row stands for.
 func (s *Store) DeletedAt(path, to string) (*DeletedPhoto, error) {
-	d, err := scanDeleted(s.DB.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos WHERE path = ? AND deleted_path = ?
-		ORDER BY id DESC LIMIT 1`, path, to))
+	// by where it was moved from: for one deleted from slow storage, that
+	// is not where it goes back to
+	d, err := scanDeleted(s.DB.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
+		WHERE deleted_path = ? AND (moved_from = ? OR (moved_from = '' AND path = ?))
+		ORDER BY id DESC LIMIT 1`, to, path, path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -416,4 +423,24 @@ func (s *Store) ForgetDeletedGoneBefore(before int64) (int, error) {
 	}
 	n, _ := r.RowsAffected()
 	return int(n), nil
+}
+
+// rowIter is what eachRow needs of *sql.Rows.
+type rowIter interface {
+	Next() bool
+	Err() error
+	Close() error
+}
+
+// eachRow calls scan for each row of rows, then closes them. An error
+// that stops the rows partway (an I/O error, say) is returned as scan's
+// is: what was read before it is not all there is.
+func eachRow(rows rowIter, scan func() error) error {
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
