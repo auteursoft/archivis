@@ -268,6 +268,11 @@ func (s *Store) MergePeople(into, from int64) error {
 	if _, err := tx.Exec(`UPDATE faces SET person_id = ? WHERE person_id = ?`, into, from); err != nil {
 		return err
 	}
+	// faces kept as from (KeepLabel) are named into now, the same person:
+	// they stay kept
+	if _, err := tx.Exec(`UPDATE label_reviews SET person_id = ? WHERE person_id = ?`, into, from); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM people WHERE id = ?`, from); err != nil {
 		return err
 	}
@@ -335,20 +340,34 @@ func (s *Store) UnlabeledOrAutoFaceIDs() (map[int64]bool, error) {
 	return out, rows.Err()
 }
 
+// labelReview is an admin's decision to keep a named face as it is named
+// (label_reviews): who made it, and when.
+type labelReview struct {
+	by string
+	at int64
+}
+
 // preserveLabels copies manual labels from an old version of a photo onto
-// re-detected faces with overlapping boxes (IoU > 0.5).
-func preserveLabels(tx *sql.Tx, path string, faces []Face) error {
-	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, f.person_id FROM faces f JOIN photos p ON p.id = f.photo_id
+// re-detected faces with overlapping boxes (IoU > 0.5). It returns, by
+// their place in faces, the decisions to keep such a face as it is named
+// (KeepLabel): the old faces' rows go with the old faces, so Save writes
+// them anew for the faces that took their names.
+func preserveLabels(tx *sql.Tx, path string, faces []Face) (map[int]labelReview, error) {
+	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, f.person_id, r.by, r.at FROM faces f JOIN photos p ON p.id = f.photo_id
+		LEFT JOIN label_reviews r ON r.face_id = f.id AND r.person_id = f.person_id
 		WHERE p.path = ? AND f.person_source = 'manual'`, path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	kept := map[int]labelReview{}
 	for rows.Next() {
 		var o Face
 		var pid int64
-		if err := rows.Scan(&o.X1, &o.Y1, &o.X2, &o.Y2, &pid); err != nil {
-			return err
+		var by sql.NullString
+		var at sql.NullInt64
+		if err := rows.Scan(&o.X1, &o.Y1, &o.X2, &o.Y2, &pid, &by, &at); err != nil {
+			return nil, err
 		}
 		best, bestIoU := -1, 0.5
 		for i := range faces {
@@ -359,9 +378,13 @@ func preserveLabels(tx *sql.Tx, path string, faces []Face) error {
 		if best >= 0 {
 			faces[best].PersonID = sql.NullInt64{Int64: pid, Valid: true}
 			faces[best].PersonSource = sql.NullString{String: "manual", Valid: true}
+			delete(kept, best) // of another old face that took this one before
+			if by.Valid {
+				kept[best] = labelReview{by.String, at.Int64}
+			}
 		}
 	}
-	return rows.Err()
+	return kept, rows.Err()
 }
 
 func iou(a, b *Face) float64 {

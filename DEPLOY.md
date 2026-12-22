@@ -1294,7 +1294,9 @@ page lists:
   shows how many faces were auto-labelled because they look like it:
   auto-labelling matches against the most unlike of each person's named
   faces, so one misnamed face spreads. You can take the name off, give the
-  right name, or keep it (it is not listed again while named the same).
+  right name, or keep it (it is not listed again while named the same,
+  also after its photo is indexed again or the person is merged into
+  another).
   If the face has been named someone else since the page was loaded,
   the buttons change nothing and the page says so. Then **Match again**. On the server: `archivis people suspects`, `people
   unlabel FACE_ID`, `people keep FACE_ID`.

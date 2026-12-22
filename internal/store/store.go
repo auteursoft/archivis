@@ -843,6 +843,7 @@ func (s *Store) Save(results []*Result) error {
 	ins := ps.prep(insertPhotoSQL)
 	insF := ps.prep(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, score, width_px, sharpness, yaw, embedding, person_id, person_source, person_sim)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	insR := ps.prep(`INSERT OR REPLACE INTO label_reviews (face_id, person_id, by, at) VALUES (?,?,?,?)`)
 	insT := ps.prep(`INSERT OR REPLACE INTO tags (photo_id, tag, score) VALUES (?,?,?)`)
 	insC := ps.prep(`INSERT INTO photo_clip (photo_id, clip) VALUES (?,?)`)
 	insA := ps.prep(`INSERT OR REPLACE INTO aesthetic_scores (photo_id, model, score) VALUES (?,?,?)`)
@@ -857,7 +858,8 @@ func (s *Store) Save(results []*Result) error {
 	}
 	for _, r := range results {
 		p := &r.Photo
-		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
+		kept, err := preserveLabels(tx, p.Path, r.Faces)
+		if err != nil {
 			return err
 		}
 		// Re-indexing updates the row in place so photo IDs (and the URLs
@@ -906,6 +908,11 @@ func (s *Store) Save(results []*Result) error {
 				return err
 			}
 			f.ID, _ = res.LastInsertId()
+			if k, ok := kept[i]; ok { // kept as it is named, before: still so
+				if _, err := insR.Exec(f.ID, f.PersonID, k.by, k.at); err != nil {
+					return err
+				}
+			}
 		}
 		for _, t := range r.Tags {
 			if _, err := insT.Exec(p.ID, t.Tag, t.Score); err != nil {

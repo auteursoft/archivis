@@ -309,3 +309,122 @@ func TestExcludedFeedbackListsWhatIsLeftOut(t *testing.T) {
 		t.Fatalf("%d judgements counted as left out, 1 is", sum.Excluded)
 	}
 }
+
+// keptFace catalogues a photo with one face, names it Ada by hand and
+// keeps it; it returns the photo's result (to save again) and Ada.
+func keptFace(t *testing.T, st *Store) (*Result, int64) {
+	t.Helper()
+	r := &Result{Photo: Photo{Path: "/kept.jpg", Size: 1, MTime: 1, Fingerprint: "kept", Version: SchemaVersion, FaceCount: 1},
+		Faces: []Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	ada, err := st.LabelFaces("Ada", []int64{r.Faces[0].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.KeepLabel(r.Faces[0].ID, ada, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := st.KeptLabels(); kept[r.Faces[0].ID] != ada {
+		t.Fatalf("kept: %v", kept)
+	}
+	return r, ada
+}
+
+// A face kept as the person it is named stays kept when its photo is
+// indexed again: its name is carried to the face found anew, and so is
+// the admin's decision, with who made it and when. A face that is no
+// longer found, or was not kept, gets none.
+func TestKeepSurvivesReindex(t *testing.T) {
+	st, _ := flagFixture(t, 0)
+	r, ada := keptFace(t, st)
+	old := r.Faces[0].ID
+	st.DB.Exec(`UPDATE label_reviews SET at = 12345`)
+	// indexed again (a new version of the analysis): the same face, found
+	// a little to the side, and another face
+	again := &Result{Photo: Photo{Path: "/kept.jpg", Size: 1, MTime: 2, Fingerprint: "kept", Version: SchemaVersion, FaceCount: 2},
+		Faces: []Face{
+			{Ordinal: 0, X1: .6, Y1: .6, X2: .8, Y2: .9, Score: .9, Embedding: make([]byte, 1024)},
+			{Ordinal: 1, X1: .11, Y1: .1, X2: .31, Y2: .4, Score: .9, Embedding: make([]byte, 1024)},
+		}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	other, same := again.Faces[0], again.Faces[1]
+	if same.PersonID.Int64 != ada || same.PersonSource.String != "manual" || other.PersonID.Valid {
+		t.Fatalf("names carried: %+v, %+v", same.PersonID, other.PersonID)
+	}
+	kept, err := st.KeptLabels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept[same.ID] != ada {
+		t.Fatalf("the face (was %d, now %d) is no longer kept after its photo was indexed again: %v", old, same.ID, kept)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("kept: %v", kept)
+	}
+	var by string
+	var at int64
+	if err := st.DB.QueryRow(`SELECT by, at FROM label_reviews WHERE face_id = ?`, same.ID).Scan(&by, &at); err != nil || by != "root" || at != 12345 {
+		t.Fatalf("who kept it and when: %q %d %v", by, at, err)
+	}
+	// indexed once more, the face not found: nothing is kept
+	gone := &Result{Photo: Photo{Path: "/kept.jpg", Size: 1, MTime: 3, Fingerprint: "kept", Version: SchemaVersion, FaceCount: 1},
+		Faces: []Face{{X1: .6, Y1: .6, X2: .8, Y2: .9, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{gone}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := st.KeptLabels(); len(kept) != 0 {
+		t.Fatalf("kept, with the face gone: %v", kept)
+	}
+}
+
+// A face kept as someone it is no longer named is not kept anew when its
+// photo is indexed again.
+func TestKeepNotCarriedForAnotherName(t *testing.T) {
+	st, _ := flagFixture(t, 0)
+	r, _ := keptFace(t, st)
+	if _, err := st.LabelFaces("Bob", []int64{r.Faces[0].ID}); err != nil { // named Bob since: the keep (as Ada) no longer holds
+		t.Fatal(err)
+	}
+	again := &Result{Photo: Photo{Path: "/kept.jpg", Size: 1, MTime: 2, Fingerprint: "kept", Version: SchemaVersion, FaceCount: 1},
+		Faces: []Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := st.KeptLabels(); len(kept) != 0 {
+		t.Fatalf("kept as someone it is not named: %v", kept)
+	}
+}
+
+// Merging two people keeps the faces kept as the one merged away: they are
+// named the person merged into now, who is the same person.
+func TestKeepSurvivesMerge(t *testing.T) {
+	st, _ := flagFixture(t, 0)
+	r, ada := keptFace(t, st)
+	f := r.Faces[0].ID
+	adaL, err := st.EnsurePerson("Ada Lovelace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MergePeople(adaL, ada); err != nil {
+		t.Fatal(err)
+	}
+	fs, _ := st.FacesByID([]int64{f})
+	if fs[0].PersonID.Int64 != adaL {
+		t.Fatalf("merged: named %d", fs[0].PersonID.Int64)
+	}
+	if kept, _ := st.KeptLabels(); kept[f] != adaL {
+		t.Fatalf("the face kept as Ada is kept as person %d after Ada (%d) was merged into %d: listed as suspect again", kept[f], ada, adaL)
+	}
+	// and by renaming to a name that exists, which merges
+	bob, _ := st.EnsurePerson("Bob")
+	if err := st.RenamePerson(adaL, "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := st.KeptLabels(); kept[f] != bob {
+		t.Fatalf("after renaming into Bob (%d): kept as %d", bob, kept[f])
+	}
+}
