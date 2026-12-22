@@ -1150,7 +1150,11 @@ archivis flags apply               # move it
   the nightly index with `--apply-flags`, which does it before indexing, so
   the photo is back that night.
   - Once it is catalogued again, its named faces (found again by their
-    place in the photo), ratings and stars come back.
+    place in the photo), ratings and stars come back. A named face not
+    found then (an index with `--no-faces`, say) keeps its name waiting:
+    the photo reads *restored, names to come*, and the face is named when
+    an index that reads the photo again (`archivis index --force`) finds
+    it.
   - A file you copy back yourself, anywhere, gets them too: it is known by
     its content. One you move back to its place counts as restored once
     its copy is gone from the delete location; if a copy is still there,
@@ -1162,6 +1166,7 @@ archivis flags apply               # move it
     for 90 days after it has gone from there (once you empty the folder);
     then `flags apply`, or the nightly index with `--apply-flags`, forgets
     it. A restore asked for is never forgotten; take it back to let it go.
+    Names still to come are not forgotten while their photo is catalogued.
   - The file goes back only inside a collection that is there (not an
     unplugged drive's empty mount point), and never onto another file. A
     restore that can't be done yet stays asked for, and the log says why.

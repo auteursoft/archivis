@@ -344,10 +344,22 @@ CREATE TABLE IF NOT EXISTS deleted_photos (
 	gone_at              INTEGER NOT NULL DEFAULT 0,
 	-- where it was catalogued when moved to the delete location: path, or
 	-- for one deleted from slow storage, its place there
-	moved_from           TEXT NOT NULL DEFAULT ''
+	moved_from           TEXT NOT NULL DEFAULT '',
+	-- named faces not found again when it was catalogued again (as in
+	-- given; '' for none), and the photo they are still to come to
+	names_pending        TEXT NOT NULL DEFAULT '',
+	restored_photo       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS deleted_photos_fp   ON deleted_photos(fingerprint) WHERE restored_at = 0;
 CREATE INDEX IF NOT EXISTS deleted_photos_path ON deleted_photos(path) WHERE restored_at = 0;
+CREATE INDEX IF NOT EXISTS deleted_photos_names ON deleted_photos(restored_photo) WHERE names_pending != '';
+
+-- A photo that leaves the catalogue no longer waits for names: its id may
+-- be given to another photo.
+CREATE TRIGGER IF NOT EXISTS photos_names_pending AFTER DELETE ON photos
+BEGIN
+	UPDATE deleted_photos SET names_pending = '', restored_photo = 0 WHERE restored_photo = OLD.id AND names_pending != '';
+END;
 
 CREATE TABLE IF NOT EXISTS users (
 	id          INTEGER PRIMARY KEY,
@@ -855,6 +867,7 @@ func (s *Store) Save(results []*Result) error {
 	insC := ps.prep(`INSERT INTO photo_clip (photo_id, clip) VALUES (?,?)`)
 	insA := ps.prep(`INSERT OR REPLACE INTO aesthetic_scores (photo_id, model, score) VALUES (?,?,?)`)
 	delE := ps.prep(`DELETE FROM errors WHERE path = ?`)
+	waits := ps.prep(`SELECT id, names_pending FROM deleted_photos WHERE restored_photo = ? AND names_pending != ''`)
 	setSeq := ps.prep(`UPDATE photos SET seq = ? WHERE id = ?`)
 	if ps.err != nil {
 		return ps.err
@@ -866,6 +879,7 @@ func (s *Store) Save(results []*Result) error {
 	for _, r := range results {
 		p := &r.Photo
 		var back *DeletedPhoto
+		var unnamed []GivenFace // of back's named faces, those not found again
 		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
 			return err
 		}
@@ -892,13 +906,20 @@ func (s *Store) Save(results []*Result) error {
 				}
 			}
 			p.ID = existing
+			// a deleted photo that came back with a named face not found:
+			// an analysis with faces may find it now
+			if len(r.Faces) > 0 {
+				if err := namePending(tx, waits, existing, r.Faces); err != nil {
+					return err
+				}
+			}
 		} else {
 			// a deleted photo coming back: what people gave it returns
 			if back, err = deletedReturning(tx, p); err != nil {
 				return err
 			}
 			if back != nil {
-				if err := back.Given.nameFaces(tx, r.Faces); err != nil {
+				if unnamed, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -939,7 +960,7 @@ func (s *Store) Save(results []*Result) error {
 			return err
 		}
 		if back != nil {
-			if err := back.restoreOnto(tx, p.ID); err != nil {
+			if err := back.restoreOnto(tx, p.ID, unnamed); err != nil {
 				return err
 			}
 		}

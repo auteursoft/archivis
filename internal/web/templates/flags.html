@@ -17,6 +17,7 @@
       <td>{{with .Deleted}}{{if eq .State "deleted"}}<form method="post" action="/admin/flags/restore"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="page" value="{{$.Data.Page}}"><button class="btn" title="Move it back, with {{len .Given.Faces}} named faces, {{len .Given.Feedback}} judgements and {{len .Given.Stars}} stars">Restore</button></form>
         {{else if eq .State "restore asked"}}<small>restore asked{{with .RestoreRequestedBy}} by {{.}}{{end}}: the server moves it on its next run</small> <form method="post" action="/admin/flags/unrestore" class="inline"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="page" value="{{$.Data.Page}}"><button class="btn ghost">Take back</button></form>
         {{else if eq .State "moved back"}}<small>moved back; catalogued again on the next index</small>
+        {{else if .NamesPending}}<small>restored; {{len .NamesPending}} named faces not found again yet: they are named when an index of the photo finds them</small>
         {{else}}<small>restored</small>{{end}}{{end}}</td></tr>{{end}}
   </table>
   {{else}}<p class="empty">Nothing has been moved yet.</p>{{end}}

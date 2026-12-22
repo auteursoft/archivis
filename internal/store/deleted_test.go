@@ -254,3 +254,169 @@ func TestDeletedAtByWhereItWasMovedFrom(t *testing.T) {
 		t.Fatalf("recorded before, not found: %+v %v", d, err)
 	}
 }
+
+// faceAt is a face found at a box.
+func faceAt(ordinal int, x1, y1, x2, y2 float64) Face {
+	return Face{Ordinal: ordinal, X1: x1, Y1: y1, X2: x2, Y2: y2, Score: .9, Embedding: make([]byte, 1024)}
+}
+
+// namedIn lists who the photo's faces are named, by hand ("" for a face
+// with no name).
+func namedIn(t *testing.T, st *Store, photo int64) []string {
+	t.Helper()
+	fs, err := st.FacesForPhoto(photo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range fs {
+		name := ""
+		if f.PersonID.Valid && f.PersonSource.String == "manual" {
+			if p, _ := st.Person(f.PersonID.Int64); p != nil {
+				name = p.Name
+			}
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// A deleted photo catalogued again with its named face not found (an index
+// without faces, or a face the analysis missed) is restored, but the name
+// is kept and still to come: a later index of the photo that finds the
+// face names it.
+func TestDeletedPhotoNamesWaitForTheirFaces(t *testing.T) {
+	// the deleted photo back at its path, catalogued with faces
+	back := func(t *testing.T, faces ...Face) (*Store, Photo, int64, *Result) {
+		st, p, id := deletedFixture(t)
+		r := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint, Version: SchemaVersion}, Faces: faces}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return st, p, id, r
+	}
+	again := func(t *testing.T, st *Store, p Photo, faces ...Face) *Result {
+		t.Helper()
+		r := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint, Version: SchemaVersion}, Faces: faces}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	waiting := func(t *testing.T, st *Store, id int64, want int) {
+		t.Helper()
+		d, err := st.DeletedPhoto(id)
+		state := "restored"
+		if want > 0 {
+			state = "restored, names to come"
+		}
+		if err != nil || d == nil || len(d.NamesPending) != want || d.State() != state {
+			t.Fatalf("want %d names to come: %+v %v", want, d, err)
+		}
+	}
+	t.Run("catalogued without faces", func(t *testing.T) {
+		st, p, id, r := back(t)
+		waiting(t, st, id, 1)
+		if fb, _ := st.PhotoFeedback(r.Photo.ID, "ann"); fb == nil {
+			t.Fatal("the rating waits too")
+		}
+		again(t, st, p) // still none
+		waiting(t, st, id, 1)
+		r2 := again(t, st, p, faceAt(0, .11, .1, .31, .41), faceAt(1, .6, .1, .8, .4))
+		if r2.Photo.ID != r.Photo.ID {
+			t.Fatal("catalogued anew")
+		}
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "Ada" || got[1] != "" {
+			t.Fatalf("named: %q", got)
+		}
+		waiting(t, st, id, 0)
+	})
+	t.Run("the face was not found again", func(t *testing.T) {
+		st, p, id, r := back(t, faceAt(0, .6, .1, .8, .4))
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 1 || got[0] != "" {
+			t.Fatalf("named: %q", got)
+		}
+		waiting(t, st, id, 1)
+		again(t, st, p, faceAt(0, .6, .1, .8, .4), faceAt(1, .1, .1, .3, .4))
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "" || got[1] != "Ada" {
+			t.Fatalf("named: %q", got)
+		}
+		waiting(t, st, id, 0)
+	})
+	t.Run("kept while the photo is catalogued", func(t *testing.T) {
+		st, _, id, r := back(t)
+		st.SetDeletedGone(id, 1) // its file left the delete location long ago
+		if n, err := st.ForgetDeletedGoneBefore(1 << 40); err != nil || n != 0 {
+			t.Fatalf("forgotten with a name to come: %d %v", n, err)
+		}
+		// the photo goes: nothing waits for the name, and another photo
+		// given its number must not get it
+		if _, err := st.DB.Exec(`DELETE FROM photos WHERE id = ?`, r.Photo.ID); err != nil {
+			t.Fatal(err)
+		}
+		waiting(t, st, id, 0)
+		other := &Result{Photo: Photo{Path: "/pics/other.jpg", Size: 5, MTime: 5, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion},
+			Faces: []Face{faceAt(0, .1, .1, .3, .4)}}
+		for i := 0; i < 2; i++ { // catalogued, and indexed again
+			if err := st.Save([]*Result{other}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := namedIn(t, st, other.Photo.ID); len(got) != 1 || got[0] != "" {
+			t.Fatalf("another photo's face named: %q", got)
+		}
+		if n, _ := st.ForgetDeletedGoneBefore(1 << 40); n != 1 {
+			t.Fatalf("forgot %d", n)
+		}
+	})
+	t.Run("deleted again while it waits", func(t *testing.T) {
+		st, p, id, r := back(t)
+		st.SetFlag(0, r.Photo.ID, FlagDelete)
+		if _, err := st.MovedToDelete(r.Photo.ID, p.Path, "/trash/pics/a.jpg", "root"); err != nil {
+			t.Fatal(err)
+		}
+		ds, _, _ := st.DeletedPhotos(10, 0)
+		if len(ds) != 2 || ds[0].ID == id || len(ds[0].Given.Faces) != 1 || ds[0].Given.Faces[0].Person != "Ada" {
+			t.Fatalf("the name to come was not kept with the new record: %+v", ds)
+		}
+		waiting(t, st, id, 0)
+	})
+}
+
+// A catalogue from before names could wait (no names_pending) opens, and
+// its deleted photos restore as before.
+func TestOpenUpgradesDeletedPhotos(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE deleted_photos (
+		id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+		path TEXT NOT NULL, deleted_path TEXT NOT NULL, given TEXT NOT NULL, deleted_at INTEGER NOT NULL,
+		decided TEXT NOT NULL DEFAULT '', restore_requested_at INTEGER NOT NULL DEFAULT 0,
+		restore_requested_by TEXT NOT NULL DEFAULT '', moved_back_at INTEGER NOT NULL DEFAULT 0,
+		restored_at INTEGER NOT NULL DEFAULT 0, gone_at INTEGER NOT NULL DEFAULT 0, moved_from TEXT NOT NULL DEFAULT '');
+		INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at)
+		VALUES ('0123456789abcdef0123456789abcdef', 10, 100, '/pics/a.jpg', '/trash/a.jpg', '{"faces":[{"X1":0.1,"Y1":0.1,"X2":0.3,"Y2":0.4,"Person":"Ada"}]}', 5);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("a catalogue of before must open: %v", err)
+	}
+	defer st.Close()
+	d, err := st.DeletedPhoto(1)
+	if err != nil || d == nil || d.State() != "deleted" || len(d.Given.Faces) != 1 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	r := &Result{Photo: Photo{Path: "/pics/a.jpg", Size: 10, MTime: 100, Fingerprint: d.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(1); d.State() != "restored, names to come" {
+		t.Fatalf("state %s", d.State())
+	}
+}
