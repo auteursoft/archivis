@@ -399,8 +399,14 @@ func moveSetPlaces(tx *sql.Tx, from, to int64) error {
 	return err
 }
 
+// setIDGap is how far above the highest set id left setsAutoincrement
+// starts new ids.
+const setIDGap = 1000
+
 // setsAutoincrement rebuilds, once, a sets table made before set ids were
 // never given out again (AUTOINCREMENT), keeping every set and its photos.
+// Ids the old table gave to sets deleted since can't be known (they were
+// above the highest left), so new ids start setIDGap above that.
 // Foreign keys are off on its connection while it does (set_photos refers
 // to the table), and checked before it commits.
 func setsAutoincrement(db *sql.DB) error {
@@ -440,6 +446,10 @@ func setsAutoincrement(db *sql.DB) error {
 			SELECT id, owner_id, name, shared, created_at, updated_at, name_key FROM sets`,
 		`DROP TABLE sets`,
 		`ALTER TABLE sets_new RENAME TO sets`,
+		// the highest id given out, as AUTOINCREMENT keeps it (no row yet
+		// if there are no sets)
+		`DELETE FROM sqlite_sequence WHERE name = 'sets'`,
+		fmt.Sprintf(`INSERT INTO sqlite_sequence (name, seq) SELECT 'sets', COALESCE(MAX(id), 0) + %d FROM sets`, setIDGap),
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err

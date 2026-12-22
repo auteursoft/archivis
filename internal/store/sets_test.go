@@ -420,8 +420,8 @@ func TestSetIDsNotReusedInAnOldCatalogue(t *testing.T) {
 	if x, _ := st.SetByName(1, "kept"); x == nil || x.Count != 1 {
 		t.Fatalf("the set or its photos were lost: %+v", x)
 	}
-	// set 2 was the highest before: a new set may take it (that was before
-	// the rebuild), but one deleted from now on is never given out again
+	// one deleted from now on is never given out again (nor is set 2,
+	// deleted before the rebuild: TestSetIDsDeletedBeforeTheRebuildNotReused)
 	a, _ := st.CreateSet(1, "A")
 	st.DeleteSet(a)
 	if b, _ := st.CreateSet(1, "B"); b == a {
@@ -488,5 +488,56 @@ func TestSetsFromBeforeAccounts(t *testing.T) {
 		if got := has(st.OwnSets(c.v)); got != c.adds {
 			t.Errorf("%s: among the sets to add to %v, want %v", c.name, got, c.adds)
 		}
+	}
+}
+
+// The rebuild can't know which ids an old catalogue gave to sets deleted
+// since (they were above the highest that is left), so it starts new ids
+// well above: a page still open on such a set can't change a new one.
+// It does so once: opening the catalogue again leaves the ids alone.
+func TestSetIDsDeletedBeforeTheRebuildNotReused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rows string // the sets the old catalogue has left
+		gone int64  // an id it gave out and deleted
+	}{{"with sets left", `INSERT INTO sets (id, owner_id, name, created_at, updated_at, name_key) VALUES (1, 1, 'Kept', 1, 1, 'kept')`, 2},
+		{"with none left", ``, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.db")
+			st, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{`DROP TABLE set_photos`, `DROP TABLE sets`,
+				`CREATE TABLE sets (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0,
+					created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, name_key TEXT NOT NULL DEFAULT '')`,
+				`CREATE TABLE set_photos (set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+					added_by INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, PRIMARY KEY (set_id, photo_id)) WITHOUT ROWID`,
+				c.rows,
+			} {
+				if _, err := st.DB.Exec(q); err != nil {
+					t.Fatal(q, err)
+				}
+			}
+			st.Close()
+			if st, err = Open(path); err != nil {
+				t.Fatal(err)
+			}
+			a, err := st.CreateSet(1, "A")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a <= c.gone+100 {
+				t.Fatalf("the first set after the rebuild got id %d: the old catalogue gave out %d, and more for all it knows", a, c.gone)
+			}
+			st.Close()
+			if st, err = Open(path); err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if b, _ := st.CreateSet(1, "B"); b != a+1 {
+				t.Fatalf("opened again, the next set got id %d after %d: the ids were moved again", b, a)
+			}
+		})
 	}
 }
