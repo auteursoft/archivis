@@ -320,13 +320,15 @@ CREATE TABLE IF NOT EXISTS flag_moves (
 -- Moves under way: written before a file is touched, removed once the
 -- catalogue has the move or the file is where it was. A row left by a run
 -- that was cut short is what lets the next one take the file at to_path
--- for this photo's.
+-- for this photo's. token is that of the location to_path is in: what is
+-- found, or not, at to_path counts only while that location is there.
 CREATE TABLE IF NOT EXISTS flag_moving (
 	photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
 	kind INTEGER NOT NULL,
 	from_path TEXT NOT NULL,
 	to_path TEXT NOT NULL,
-	at INTEGER NOT NULL
+	at INTEGER NOT NULL,
+	token TEXT NOT NULL DEFAULT ''
 );
 
 -- Photos moved to the delete location (deleted.go): what people gave each
