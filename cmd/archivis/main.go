@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -484,7 +485,18 @@ func runIndex(g *globals, args []string) error {
 		return err
 	}
 	defer cat.Close()
-	if err := cat.Store.RecordRoots(asked); err != nil {
+	if *only != "" {
+		// looked up before the lock was taken: the Storage page (or
+		// archivis roots remove) may have stopped indexing it since. It
+		// is not recorded again, and not indexed
+		rs, err := cat.Store.Roots()
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(rs, asked[0]) {
+			return fmt.Errorf("%s is no longer a collection (indexing it was stopped as this run started): nothing was indexed", asked[0])
+		}
+	} else if err := cat.Store.RecordRoots(asked); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
 	}
 	if *only == "" {

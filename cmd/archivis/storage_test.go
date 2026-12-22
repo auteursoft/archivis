@@ -327,6 +327,34 @@ func TestIndexOptionsFill(t *testing.T) {
 	}
 }
 
+// index --only looks its collection up before it takes the index lock. One
+// the Storage page stops indexing in between (it can't once the run holds
+// the lock) is not recorded again by the run, and is not indexed.
+func TestIndexOnlyDoesNotAddBackACollectionRemoved(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	// removed once the run has looked it up: here as the engines load, the
+	// first step after that a test can stand in
+	old := loadEngines
+	loadEngines = func(*globals, need, int) (*indexer.Engines, error) {
+		withStore(t, g, func(st *store.Store) {
+			if ok, err := st.RemoveRoot(root); err != nil || !ok {
+				t.Errorf("removing the collection: %v %v", ok, err)
+			}
+		})
+		return &indexer.Engines{}, nil
+	}
+	t.Cleanup(func() { loadEngines = old })
+	err := runIndex(g, []string{"--only", root})
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); len(roots) != 0 {
+			t.Errorf("the run recorded the collection again: %v", roots)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "no longer a collection") {
+		t.Fatalf("the run went on with a folder that is no longer a collection: %v", err)
+	}
+}
+
 // An empty folder name on a command line (an unset variable in a job, say)
 // is refused: it is not the folder the command runs in.
 func TestNoFolderIsNotTheWorkingDirectory(t *testing.T) {
