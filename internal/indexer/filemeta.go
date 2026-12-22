@@ -2,6 +2,9 @@ package indexer
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -77,39 +80,108 @@ func metaStale(path string, k *store.Known) bool {
 	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().UnixNano() != k.SidecarMTime
 }
 
+// MetaBackfill is what a BackfillMeta run did.
+type MetaBackfill struct {
+	Read    int    // photos whose metadata was read and saved
+	Missing int    // files not there (a drive not mounted, or deleted)
+	Failed  int    // files, or their sidecars, that could not be read
+	Changed int    // files changed since they were catalogued (the next index reads them)
+	Left    int    // photos still unread afterwards: those, and any the run stopped before
+	First   string // the first photo not read, and why ("" for none)
+}
+
+func (b MetaBackfill) String() string {
+	s := fmt.Sprintf("read the metadata of %d photos", b.Read)
+	if b.Missing > 0 {
+		s += fmt.Sprintf("; %d files not found", b.Missing)
+	}
+	if b.Failed > 0 {
+		s += fmt.Sprintf("; %d could not be read", b.Failed)
+	}
+	if b.Changed > 0 {
+		s += fmt.Sprintf("; %d files changed since they were catalogued (the next index reads them)", b.Changed)
+	}
+	if b.Left > 0 {
+		s += fmt.Sprintf("; %d left", b.Left)
+	}
+	return s
+}
+
 // BackfillMeta reads the metadata of photos catalogued before it was read,
 // until deadline (zero: all), and returns how many it read. Photos whose
 // files are not there now are left for another run.
 func BackfillMeta(ctx context.Context, st *store.Store, deadline time.Time) (int, error) {
-	n := 0
+	b, err := BackfillMetaStats(ctx, st, deadline)
+	return b.Read, err
+}
+
+// BackfillMetaStats is BackfillMeta, saying also what it could not read:
+// how many photos, why, and the first of them.
+func BackfillMetaStats(ctx context.Context, st *store.Store, deadline time.Time) (MetaBackfill, error) {
+	var b MetaBackfill
+	err := backfillMeta(ctx, st, deadline, &b)
+	if left, cerr := st.MetaUnreadCount(); cerr == nil {
+		b.Left = left
+	} else if err == nil {
+		err = cerr
+	}
+	return b, err
+}
+
+func backfillMeta(ctx context.Context, st *store.Store, deadline time.Time, b *MetaBackfill) error {
 	after := int64(0)
 	for {
 		batch, err := st.MetaUnread(after, 200)
 		if err != nil || len(batch) == 0 {
-			return n, err
+			return err
 		}
-		for _, b := range batch {
+		for _, p := range batch {
 			if ctx.Err() != nil || (!deadline.IsZero() && time.Now().After(deadline)) {
-				return n, ctx.Err()
+				return ctx.Err()
 			}
-			after = b.ID
-			m, err := ReadFileMeta(b.Path)
-			// only while the file is (still, once read) the one catalogued:
-			// one changed since is the index's to read again
-			if err != nil || !stillCatalogued(b) {
-				continue // not there, unreadable, or changed: another run
+			after = p.ID
+			m, err := ReadFileMeta(p.Path)
+			if err == nil {
+				// only while the file is (still, once read) the one
+				// catalogued: one changed since is the index's to read again
+				err = catalogued(p)
 			}
-			if err := st.SetFileMeta(b.ID, m); err != nil {
-				return n, err
+			if err == nil {
+				if err := st.SetFileMeta(p.ID, m); err != nil {
+					return err
+				}
+				b.Read++
+				continue
 			}
-			n++
+			// not there, unreadable, or changed: another run
+			var pe *fs.PathError
+			why := err.Error()
+			switch {
+			case errors.Is(err, errFileChanged):
+				b.Changed++
+				why = "it changed since it was catalogued (the next index reads it)"
+			case errors.Is(err, fs.ErrNotExist) && errors.As(err, &pe) && pe.Path == p.Path:
+				b.Missing++
+				why = "it is not there (a drive not mounted, or the file deleted)"
+			default:
+				b.Failed++
+			}
+			if b.First == "" {
+				b.First = p.Path + ": " + why
+			}
 		}
 	}
 }
 
-// stillCatalogued reports whether the file at a photo's path is still the one
+// catalogued is nil while the file at a photo's path is still the one
 // catalogued: a regular file of its size and date.
-func stillCatalogued(b store.MetaToRead) bool {
-	fi, err := os.Stat(b.Path)
-	return err == nil && fi.Mode().IsRegular() && fi.Size() == b.Size && fi.ModTime().Unix() == b.MTime
+func catalogued(p store.MetaToRead) error {
+	fi, err := os.Stat(p.Path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != p.Size || fi.ModTime().Unix() != p.MTime {
+		return errFileChanged
+	}
+	return nil
 }

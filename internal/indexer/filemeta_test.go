@@ -440,3 +440,68 @@ func TestSidecarSavedAgainWithinItsDate(t *testing.T) {
 		}
 	}
 }
+
+// Backfill says what it could not read: how many photos' files were not
+// there, could not be read, or had changed, how many are left, and the
+// first of them with its reason.
+func TestBackfillMetaSaysWhatItLeft(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	bad := filepath.Join(r.root, "bad.jpg")
+	changed := filepath.Join(r.root, "changed.jpg")
+	gone := filepath.Join(r.root, "gone.jpg")
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	orient, _ := os.ReadFile("../imageio/testdata/orient6.jpg")
+	write(t, a, withXMP(t, "../imageio/testdata/astronaut.jpg", packet("Moon walk", "space")), day)
+	write(t, bad, coffee, day)
+	write(t, changed, orient, day)
+	write(t, gone, withXMP(t, "../imageio/testdata/coffee.jpg", packet("Gone")), day)
+	r.run()
+	if _, err := r.st.DB.Exec(`DELETE FROM photo_meta; DELETE FROM photo_keywords`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.st.MetaUnreadCount(); n != 4 || err != nil {
+		t.Fatalf("unread: %d %v", n, err)
+	}
+	write(t, filepath.Join(r.root, "bad.xmp"), []byte(packet("Cut short")[:40]), day)
+	write(t, changed, orient, day.Add(time.Hour))
+	os.Remove(gone)
+
+	// stopped before it began: all are left, none is said to be unreadable
+	b, err := BackfillMetaStats(context.Background(), r.st, time.Now().Add(-time.Second))
+	if err != nil || b != (MetaBackfill{Left: 4}) || b.String() != "read the metadata of 0 photos; 4 left" {
+		t.Fatalf("past its deadline: %+v %v", b, err)
+	}
+	b, err = BackfillMetaStats(context.Background(), r.st, time.Time{})
+	if err != nil || b.Read != 1 || b.Missing != 1 || b.Failed != 1 || b.Changed != 1 || b.Left != 3 {
+		t.Fatalf("%+v %v", b, err)
+	}
+	if want := "read the metadata of 1 photos; 1 files not found; 1 could not be read; 1 files changed since they were catalogued (the next index reads them); 3 left"; b.String() != want {
+		t.Fatalf("%q", b.String())
+	}
+	// the first in the catalogue's order, with its own reason
+	first, why := bad, "bad.xmp can't be read as XMP"
+	for p, w := range map[string]string{changed: "it changed since it was catalogued", gone: "it is not there"} {
+		if r.id(p) < r.id(first) {
+			first, why = p, w
+		}
+	}
+	if !strings.HasPrefix(b.First, first+": ") || !strings.Contains(b.First, why) {
+		t.Fatalf("the first: %q, want %s (%s)", b.First, first, why)
+	}
+	if m := r.meta(a); m == nil || m.Title != "Moon walk" {
+		t.Fatalf("a.jpg: %+v", m)
+	}
+	// nothing left: nothing more to say
+	os.Remove(filepath.Join(r.root, "bad.xmp"))
+	write(t, changed, orient, day)
+	write(t, gone, withXMP(t, "../imageio/testdata/coffee.jpg", packet("Gone")), day)
+	b, err = BackfillMetaStats(context.Background(), r.st, time.Time{})
+	if err != nil || b != (MetaBackfill{Read: 3}) || b.String() != "read the metadata of 3 photos" {
+		t.Fatalf("all there again: %+v %v", b, err)
+	}
+	if n, err := BackfillMeta(context.Background(), r.st, time.Time{}); n != 0 || err != nil {
+		t.Fatalf("again: %d %v", n, err)
+	}
+}

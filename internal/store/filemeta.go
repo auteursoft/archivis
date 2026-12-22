@@ -175,6 +175,13 @@ func (s *Store) MetaUnread(after int64, limit int) ([]MetaToRead, error) {
 	return out, rows.Err()
 }
 
+// MetaUnreadCount is how many photos' file metadata was never read.
+func (s *Store) MetaUnreadCount() (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM photos p WHERE NOT EXISTS (SELECT 1 FROM photo_meta m WHERE m.photo_id = p.id)`).Scan(&n)
+	return n, err
+}
+
 // KeywordCount is a keyword and how many photos carry it.
 type KeywordCount struct {
 	Keyword string
