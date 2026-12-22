@@ -218,6 +218,8 @@ func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string,
 	}
 	token := hex.EncodeToString(raw[:])
 	marker := filepath.Join(abs, StorageMarker)
+	// set here before: moves noted to it are still to it
+	before, _ := markerToken(abs)
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) { // an earlier one (never written through: it may be a link)
 		return "", fmt.Errorf("%s is not writable: %w", abs, err)
 	}
@@ -232,7 +234,10 @@ func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string,
 	if err != nil {
 		return "", fmt.Errorf("%s is not writable: %w", abs, err)
 	}
-	return abs, st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk})
+	if err := st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk}); err != nil {
+		return abs, err
+	}
+	return abs, st.RetokenMoves(before, token)
 }
 
 // FlagDest is where a photo at path goes under location loc: below the
@@ -399,7 +404,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// there to show the file has gone from it
 			m, was := started[p.ID]
 			ours := was && m.Kind == flag && m.From == p.Path && m.To == dest && sourceFolderThere(p.Path, roots)
-			if was && !ours && m.From == p.Path && m.To != dest && exists(p.Path) && !absent(m.To) {
+			if was && !ours && m.From == p.Path && m.To != dest && exists(p.Path) && !knownGone(m) {
 				// a stopped move of it to somewhere else (as the other
 				// kind of move, or before its location changed) left
 				// something there that is still there. Its note stays,
@@ -422,7 +427,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			// is known gone: while it is there, or can't be seen, that
 			// waits for the next run, which knows it by the note
 			settle := func() {
-				if fi, err := os.Lstat(p.Path); err == nil && fi.Mode().IsRegular() && (!was || absent(m.To)) {
+				if fi, err := os.Lstat(p.Path); err == nil && fi.Mode().IsRegular() && (!was || knownGone(m)) {
 					st.EndMove(p.ID)
 				}
 			}
@@ -637,22 +642,18 @@ func undoStoppedMoves(st *store.Store, ms []store.MoveStarted, roots []string, a
 		if still {
 			continue
 		}
-		if exists(m.From) {
-			// where the catalogue has it. What the stopped run left at
-			// its destination goes: the second name it gave the file,
-			// or its copy of it, the original being still as catalogued
-			switch {
-			case absent(m.To):
-			case !exists(m.To):
-				// can't be seen now (no access, an I/O error): the note
-				// stays until it can
-				_, err := lstatFile(m.To)
-				why := err.Error()
-				if os.IsNotExist(err) {
-					why = "nothing is there, but nor is the marker file of the location it is in: a drive not mounted?"
-				}
-				a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be checked now (%s): it is looked at again next time", m.To, why)})
+		if fi, err := lstatFile(m.From); err == nil && fi.Mode().IsRegular() {
+			// where the catalogue has it (a file, not a folder or a link
+			// in its place). What the stopped run left at its destination
+			// goes: the second name it gave the file, or its copy of it,
+			// the original being still as catalogued
+			switch there, unknown := leftAt(m); {
+			case unknown != "":
+				// can't be told now (no access, an I/O error, a drive not
+				// mounted): the note stays until it can
+				a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be checked now (%s): it is looked at again next time", m.To, unknown)})
 				continue
+			case !there:
 			case sameFile(m.From, m.To), stoppedCopy(m.From, m.To, p.Size, p.MTime, p.Fingerprint):
 				if err := removeLeft(m.To); err != nil {
 					a.Failed = append(a.Failed, SkippedMove{m.From, fmt.Sprintf("its flag changed after an earlier run was stopped while moving it; what that run left at %s can't be removed: %v", m.To, err)})
@@ -708,26 +709,44 @@ func lostMove(m store.MoveStarted, roots []string) string {
 
 func exists(path string) bool { _, err := lstatFile(path); return err == nil }
 
-// absent reports whether nothing is at path, a place in a location files
-// are moved to, known so: a lookup that fails otherwise (no access, an I/O
-// error) tells nothing, and nor does "not there" unless the location is:
-// with its drive not mounted, the folder it is mounted on is there, empty.
-// A location holds its marker file whenever anything is moved to it, so
-// the marker found in a folder above path shows the drive is there.
-func absent(path string) bool {
-	if _, err := lstatFile(path); !os.IsNotExist(err) {
-		return false
+// leftAt looks for what a stopped move left where it was going, and
+// reports whether something is there, or why that can't be told: a lookup
+// that fails otherwise than "not there" (no access, an I/O error) tells
+// nothing, and nor does "not there" unless the location is there. With its
+// drive not mounted, the folder it is mounted on is there, empty; another
+// drive may be in its place; and a link in the way leads elsewhere. The
+// location's marker file, in a folder above, shows which it is: one is
+// there whenever anything is moved to it. (A folder missing on the way is
+// no doubt: a run stopped before it made it.)
+func leftAt(m store.MoveStarted) (there bool, unknown string) {
+	if _, err := lstatFile(m.To); err == nil {
+		return true, ""
+	} else if !os.IsNotExist(err) {
+		return false, err.Error()
 	}
-	for d := filepath.Dir(path); ; {
-		if _, err := markerToken(d); err == nil {
-			return true
+	dir := filepath.Dir(m.To)
+	for d := dir; ; {
+		if token, err := markerToken(d); err == nil {
+			if m.Token != "" && token != m.Token {
+				return false, "another location is at " + d + " now: another drive in its place?"
+			}
+			if err := folderUnder(d, dir, false); err != nil {
+				return false, err.Error()
+			}
+			return false, ""
 		}
 		up := filepath.Dir(d)
 		if up == d {
-			return false
+			return false, "nothing is there, but nor is the marker file of the location it is in: a drive not mounted?"
 		}
 		d = up
 	}
+}
+
+// knownGone reports whether nothing is left where a stopped move was going.
+func knownGone(m store.MoveStarted) bool {
+	there, unknown := leftAt(m)
+	return !there && unknown == ""
 }
 
 // lstatFile is os.Lstat (a variable so tests can make a lookup fail as one

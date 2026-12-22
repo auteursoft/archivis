@@ -1228,7 +1228,7 @@ func TestApplyFlagsNotesTheMoveFirst(t *testing.T) {
 	if exists(src) || !exists(dst) || f.path(f.ids["a.jpg"]) != src {
 		t.Fatal("the run was not cut short where the test means it to be")
 	}
-	if ms := f.movesStarted(); len(ms) != 1 || ms[0] != (store.MoveStarted{Photo: f.ids["a.jpg"], Kind: store.FlagSlow, From: src, To: dst}) {
+	if ms := f.movesStarted(); len(ms) != 1 || ms[0] != (store.MoveStarted{Photo: f.ids["a.jpg"], Kind: store.FlagSlow, From: src, To: dst, Token: f.st.FlagLocation(store.FlagSlow).Token}) {
 		t.Fatalf("moves noted: %+v", ms)
 	}
 	a := f.apply(FlagApplyOptions{})
@@ -1892,5 +1892,103 @@ func TestApplyFlagsKeepsTheNoteWhileItsDestinationCantBeSeen(t *testing.T) {
 		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || len(a.Slow) != 0 {
 			t.Fatalf("the note went while %s's drive was not mounted: %+v; %+v", left, ms, a)
 		}
+	})
+}
+
+// What a stopped move left is known gone only where the location it was
+// going to is the one there now, reached through real folders; and the
+// photo counts as back in its place only as a file.
+func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
+	// a.jpg was being moved to slow storage when the run was stopped,
+	// having copied it (left); it has been flagged for deletion since
+	setup := func(t *testing.T) (*flagMoveFixture, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "b"})
+		f.flag("a.jpg", store.FlagSlow)
+		_, left := f.stoppedCopy("a.jpg", store.FlagSlow)
+		f.flag("a.jpg", store.FlagDelete)
+		return f, left
+	}
+	stays := func(t *testing.T, f *flagMoveFixture, left, why string) {
+		t.Helper()
+		a := f.apply(FlagApplyOptions{})
+		if ms := f.movesStarted(); len(ms) != 1 || ms[0].To != left || len(a.Deleted) != 0 {
+			t.Fatalf("the note went, or the photo: %+v; %+v", ms, a)
+		}
+		if len(a.Failed) == 0 || !strings.Contains(a.Failed[0].Why, why) {
+			t.Fatalf("not said (%q): %+v", why, a)
+		}
+	}
+	goes := func(t *testing.T, f *flagMoveFixture) {
+		t.Helper()
+		if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 1 || len(a.Failed) != 0 || len(f.movesStarted()) != 0 {
+			t.Fatalf("not settled: %+v; noted %+v", a, f.movesStarted())
+		}
+	}
+	t.Run("a folder where the photo was", func(t *testing.T) {
+		f, left := setup(t)
+		os.Remove(left)
+		os.Remove(f.src("a.jpg"))
+		os.Mkdir(f.src("a.jpg"), 0o755)
+		stays(t, f, left, "neither in its folder nor")
+	})
+	t.Run("another drive in the location's place", func(t *testing.T) {
+		f, left := setup(t)
+		os.Rename(f.cold, f.cold+".drive") // taken away, and a new one set
+		os.Mkdir(f.cold, 0o755)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+			t.Fatal(err)
+		}
+		stays(t, f, left, "another location is at")
+		// the first drive back: what is on it is dealt with
+		os.Rename(f.cold, f.cold+".new")
+		os.Rename(f.cold+".drive", f.cold)
+		goes(t, f)
+		if exists(left) {
+			t.Fatal("the copy stayed")
+		}
+	})
+	t.Run("the same location set again", func(t *testing.T) {
+		f, left := setup(t)
+		os.Remove(left)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+			t.Fatal(err)
+		}
+		goes(t, f) // the same storage, though its marker is new
+	})
+	t.Run("a link in the way", func(t *testing.T) {
+		f, left := setup(t)
+		dir, elsewhere := filepath.Dir(left), filepath.Join(filepath.Dir(f.cold), "elsewhere")
+		os.Mkdir(elsewhere, 0o755)
+		os.Rename(dir, dir+".kept")
+		if err := os.Symlink(elsewhere, dir); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+		stays(t, f, left, "is a link")
+	})
+	t.Run("stopped before its folder was made", func(t *testing.T) {
+		f, left := setup(t)
+		os.RemoveAll(filepath.Dir(left))
+		goes(t, f)
+	})
+	t.Run("noted before notes had the location's token", func(t *testing.T) {
+		f, left := setup(t)
+		os.Remove(left)
+		f.st.DB.Exec(`UPDATE flag_moving SET token = ''`)
+		goes(t, f)
+	})
+	t.Run("there again between two looks", func(t *testing.T) {
+		f, left := setup(t)
+		old := lstatFile
+		t.Cleanup(func() { lstatFile = old })
+		n := 0
+		lstatFile = func(p string) (os.FileInfo, error) {
+			if p == left {
+				if n++; n <= 2 {
+					return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.EIO}
+				}
+			}
+			return old(p)
+		}
+		stays(t, f, left, "can't be checked now")
 	})
 }

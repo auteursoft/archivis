@@ -449,13 +449,26 @@ type MoveStarted struct {
 	Photo    int64
 	Kind     int // FlagSlow or FlagDelete
 	From, To string
+	Token    string // of the location To is in ("" if noted before this was)
 }
 
 // StartMove notes that the photo's file is about to be moved from from to
-// to for flag kind.
+// to, in the current location for flag kind.
 func (s *Store) StartMove(photo int64, kind int, from, to string) error {
-	_, err := s.DB.Exec(`INSERT OR REPLACE INTO flag_moving (photo_id, kind, from_path, to_path, at) VALUES (?, ?, ?, ?, ?)`,
-		photo, kind, from, to, time.Now().Unix())
+	token := ""
+	if l := s.FlagLocation(kind); l.Dir != "" && InDir(to, l.Dir) {
+		token = l.Token
+	}
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO flag_moving (photo_id, kind, from_path, to_path, at, token) VALUES (?, ?, ?, ?, ?, ?)`,
+		photo, kind, from, to, time.Now().Unix(), token)
+	return err
+}
+
+// RetokenMoves has the moves noted to the location with the token old be
+// to the one with the token now: the same storage, its marker written
+// again.
+func (s *Store) RetokenMoves(old, now string) error {
+	_, err := s.DB.Exec(`UPDATE flag_moving SET token = ? WHERE token = ? AND token <> ''`, now, old)
 	return err
 }
 
@@ -467,7 +480,7 @@ func (s *Store) EndMove(photo int64) error {
 
 // MovesStarted lists the moves noted and not finished, by photo.
 func (s *Store) MovesStarted() ([]MoveStarted, error) {
-	rows, err := s.DB.Query(`SELECT photo_id, kind, from_path, to_path FROM flag_moving ORDER BY photo_id`)
+	rows, err := s.DB.Query(`SELECT photo_id, kind, from_path, to_path, token FROM flag_moving ORDER BY photo_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +488,7 @@ func (s *Store) MovesStarted() ([]MoveStarted, error) {
 	var out []MoveStarted
 	for rows.Next() {
 		var m MoveStarted
-		if err := rows.Scan(&m.Photo, &m.Kind, &m.From, &m.To); err != nil {
+		if err := rows.Scan(&m.Photo, &m.Kind, &m.From, &m.To, &m.Token); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
