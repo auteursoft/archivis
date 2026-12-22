@@ -1,16 +1,20 @@
 package indexer
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/auteursoft/archivis/internal/store"
 )
 
 // Storage (collections relocated, locations set again where their drive is
-// now) and restore together: what a relocation re-points, the records of
-// deleted photos and of the moves made must follow.
+// now) with restore and verify: what a relocation re-points, the records
+// of deleted photos and of the moves made must follow, and a file that is
+// not the photo relocated onto it is verify's to report.
 
 // movedRows checks that every delete in the Moved list still stands for its
 // deleted photo, as the Flags page looks each up, and returns the rows.
@@ -295,5 +299,154 @@ func TestDeleteLocationTakenOverElsewhereThenRestore(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(f.src("2024/a.jpg")); string(b) != "aaaa" || exists(kept) {
 		t.Fatalf("the file is not back (%q there)", b)
+	}
+}
+
+// A collection relocated to a copy in which one file is damaged (other
+// content, same size): the photo keeps its record where it was, and the
+// damaged file, catalogued as it is, is what verify reports: it is not
+// the content of the photo relocated there. Accepted, it is checked
+// against what it holds.
+func TestRelocatedCopyDamagedIsFoundByVerify(t *testing.T) {
+	r := newRelocated(t)
+	r.index(Config{})
+	damaged := filepath.Join(r.to, "b.jpg")
+	if log := r.log.String(); !strings.Contains(log, "archivis verify") {
+		t.Fatalf("the index does not say that verify reports the file:\n%s", log)
+	}
+	res, err := Verify(context.Background(), r.st, VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Corrupt) != 1 || res.Corrupt[0].Path != damaged {
+		t.Fatalf("verify after a relocation onto a damaged copy: corrupt %+v (%+v)", res.Corrupt, res)
+	}
+	k, _ := r.st.Lookup(damaged)
+	if at, ok, err := r.st.FixityOf(k.ID); err != nil || at == 0 || ok {
+		t.Fatalf("the damaged copy's check: at %d ok %v %v", at, ok, err)
+	}
+	// a and c, the same in the copy, are sound, and so is b where it was
+	for _, n := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		if at, ok, err := r.st.FixityOf(r.ids[n]); err != nil || at == 0 || !ok {
+			t.Fatalf("%s: at %d ok %v %v", n, at, ok, err)
+		}
+	}
+	// a later index leaves it reported
+	r.index(Config{})
+	if res, err := Verify(context.Background(), r.st, VerifyOptions{}); err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != damaged {
+		t.Fatalf("after another index: %+v %v", res, err)
+	}
+	// it is as the owner wants it: accepted, it is sound from here on
+	if err := Accept(r.st, damaged); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Verify(context.Background(), r.st, VerifyOptions{}); err != nil || len(res.Corrupt) != 0 {
+		t.Fatalf("after accepting it: %+v %v", res, err)
+	}
+}
+
+// A photo verify found corrupted, its collection's drive mounted elsewhere
+// since and the collection relocated there: the damaged file is not the
+// photo catalogued, so it is catalogued anew, and verify goes on reporting
+// it where it is now.
+func TestCorruptPhotoStillReportedAfterItsCollectionMoved(t *testing.T) {
+	base := realTempDir(t)
+	old, to := filepath.Join(base, "Drive1", "Archive"), filepath.Join(base, "Drive2", "Archive")
+	jpg, err := os.ReadFile("../imageio/testdata/coffee.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{old, filepath.Dir(to)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		if err := os.WriteFile(filepath.Join(old, n), append(bytes.Clone(jpg), n[0]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(filepath.Join(base, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.RecordRoots([]string{old}); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	index := func() {
+		t.Helper()
+		roots, err := st.Roots()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ix := New(Config{Roots: roots, Workers: 1, Progress: &log}, st, &Engines{}, Layout{Dir: t.TempDir()})
+		if err := ix.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index()
+	// a.jpg is damaged, its size and date kept, and verify finds it
+	p := filepath.Join(old, "a.jpg")
+	fi, _ := os.Stat(p)
+	if err := os.WriteFile(p, append(bytes.Clone(jpg), 'X'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	if res, err := Verify(context.Background(), st, VerifyOptions{}); err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != p {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// the drive is mounted elsewhere
+	if err := os.Rename(old, to); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RelocateCollection(st, old, to, "", true); err != nil || n != 3 {
+		t.Fatalf("relocating: %d %v", n, err)
+	}
+	index()
+	now := filepath.Join(to, "a.jpg")
+	res, err := Verify(context.Background(), st, VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Corrupt) != 1 || res.Corrupt[0].Path != now {
+		t.Fatalf("the damaged file is no longer reported where it is now: corrupt %+v (%+v)\n%s", res.Corrupt, res, log.String())
+	}
+}
+
+// The file found in a relocated photo's place is another catalogued photo,
+// moved there (its own file gone from where it was): that content is the
+// other photo's, not damage, and verify does not report it.
+func TestRelocatedOntoAPhotoMovedThereIsNotCorruption(t *testing.T) {
+	r := newRelocated(t)
+	found := filepath.Join(r.to, "b.jpg")
+	fi, err := os.Stat(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := Fingerprint(found, fi.Size())
+	was := filepath.Join(filepath.Dir(r.old), "Elsewhere", "x.jpg")
+	q := &store.Result{Photo: store.Photo{Path: was, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := r.st.Save([]*store.Result{q}); err != nil {
+		t.Fatal(err)
+	}
+	if ix := r.index(Config{}); ix.Stats.Moved.Load() != 1 {
+		t.Fatalf("moved %d\n%s", ix.Stats.Moved.Load(), r.log.String())
+	}
+	if p := r.photo(q.Photo.ID); p.Path != found {
+		t.Fatalf("the photo moved there is catalogued at %s", p.Path)
+	}
+	if b := r.photo(r.ids["b.jpg"]); b.Path != filepath.Join(r.old, "b.jpg") {
+		t.Fatalf("the relocated photo is catalogued at %s", b.Path)
+	}
+	if log := r.log.String(); strings.Contains(log, "archivis verify") {
+		t.Fatalf("the index says verify reports a photo that is as catalogued:\n%s", log)
+	}
+	if res, err := Verify(context.Background(), r.st, VerifyOptions{}); err != nil || len(res.Corrupt) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, ok, err := r.st.FixityOf(q.Photo.ID); err != nil || at == 0 || !ok {
+		t.Fatalf("the photo moved there: checked at %d, ok %v %v", at, ok, err)
 	}
 }

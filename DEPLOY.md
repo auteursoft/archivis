@@ -1210,7 +1210,11 @@ how many photos it holds, and whether it is there now.
   the old photo goes back to its old path in the catalogue with all of
   them. It is then outside any collection, as after **Stop indexing**. The
   index log names both paths, and `index --prune` removes nothing on that
-  run. So moving a collection anyway, onto files that differ, loses
+  run. A relocated collection holds the same files, so the file found was
+  damaged on the way or changed since: `archivis verify` reports it as
+  corrupted until you put it right from a backup or accept it
+  (`archivis verify accept`), unless it is another catalogued photo, moved
+  or copied there. So moving a collection anyway, onto files that differ, loses
   nothing and hands nothing to another picture. Until a photo is
   confirmed, no flagged file is moved for it, and no prune removes it: if
   its file was not copied to the new path, it may still be at the old

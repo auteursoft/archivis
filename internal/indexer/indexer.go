@@ -94,6 +94,10 @@ type outcome struct {
 	// the relocated photo catalogued at path, still to be confirmed, when
 	// the file is its content (confirm) or is not (other): see relocatedDone
 	confirm, other int64
+	// with other, for a file whose content the catalogue does not know
+	// (no photo's moved or copied there): what it holds, and what the
+	// relocated photo was catalogued with, for verify
+	otherGot, otherWas string
 }
 
 type moveOp struct {
@@ -407,6 +411,11 @@ func (ix *Indexer) process(j job) (o outcome) {
 			}
 		}
 	}
+	if o.other != 0 {
+		// not the relocated photo, nor any other the catalogue knows by
+		// this content: the photo's own file, damaged or changed
+		o.otherGot, o.otherWas = fp, k.Fingerprint
+	}
 	a, err := AnalyzeFile(j.path, j.info, fp, ix.eng, ix.layout)
 	if err != nil {
 		o.err = err
@@ -427,8 +436,10 @@ func (ix *Indexer) process(j job) (o outcome) {
 // it goes back to where it was relocated from, with everything people gave
 // it, and the file is then catalogued as any new one; if it can't go back
 // it stays, without its flags, and the file is not catalogued. Either way
-// that is a gap: a photo is not where the relocation said. What waits to
-// be saved is saved first, so the path it goes back to is seen as it is.
+// that is a gap: a photo is not where the relocation said. A file
+// catalogued so with content of its own is noted for verify (o.otherGot):
+// the collection's file, no longer what it was. What waits to be saved is
+// saved first, so the path it goes back to is seen as it is.
 func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
 	if o.confirm != 0 {
 		if o.move != nil {
@@ -449,7 +460,17 @@ func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
 	case err != nil:
 		ix.logf("\nerror: %s %s, and that photo's record could not be put back: %v (tried again next run; the file is not catalogued)\n", o.path, not, err)
 	case r.Back != "":
-		ix.logf("\nwarning: %s %s: that photo is catalogued at %s again, where it was relocated from, with everything it was given, outside any collection (as after Stop indexing); the file found is catalogued as a new photo\n", o.path, not, r.Back)
+		// content no photo is catalogued with, found in place of the
+		// photo's: the file, catalogued with it, is a failure for verify
+		// until it is put right or accepted
+		verify := ""
+		if o.otherGot != "" {
+			verify = ", which archivis verify reports until it is put right or accepted (archivis verify accept): a relocated collection holds the same files, so this one was damaged on the way or changed since"
+			if err := ix.store.NoteRot(o.otherGot, o.otherWas, o.path, o.info.ModTime().Unix()); err != nil {
+				verify = fmt.Sprintf(" (it could not be noted for archivis verify: %v)", err)
+			}
+		}
+		ix.logf("\nwarning: %s %s: that photo is catalogued at %s again, where it was relocated from, with everything it was given, outside any collection (as after Stop indexing); the file found is catalogued as a new photo%s\n", o.path, not, r.Back, verify)
 		return true
 	case r.Taken != "":
 		ix.logf("\nwarning: %s %s, and another photo is now catalogued at %s, where it was relocated from: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not, r.Taken)
