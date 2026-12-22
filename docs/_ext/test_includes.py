@@ -379,6 +379,13 @@ class AssembleTest(unittest.TestCase):
         self.assertIn(f'![a shot]({REPO}/raw/main/docs/img/shot.png "Shot") and '
                       f"[![small]({REPO}/raw/main/docs/img/shot.png)]({REPO}/blob/main/docs/img/shot.png) and "
                       "![far](https://example.com/far.png)", out)
+        # code before it on the line is no reason to leave the image in a link's text alone,
+        # and code in a link's text stays code
+        repo = Repo(self, {"docs/img/shot.png": "", "G.md": "# G\n\n`some code` [![small](docs/img/shot.png)](docs) "
+                                                             "[`![no](none.png)` in](docs)\n"})
+        out = repo.build({"g.md": page("G.md")}).render("g.md")
+        self.assertIn(f"`some code` [![small]({REPO}/raw/main/docs/img/shot.png)]({REPO}/blob/main/docs) "
+                      f"[`![no](none.png)` in]({REPO}/blob/main/docs)", out)
 
     def test_the_guides_are_the_ones_named(self):
         files = {"GUIDE.md": GUIDE, "OTHER.md": OTHER, "tools/x.sh": "", "SECURITY.md": "# Not ours yet\n",

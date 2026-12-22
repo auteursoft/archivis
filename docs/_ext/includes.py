@@ -442,7 +442,7 @@ class Site:
             if any(a <= m.start() < b for a, b in code):
                 return m.group(0)
             bang, label, target, title = m.groups()
-            label = LINK.sub(sub, label)  # an image that is a link's text
+            label = self.relink(label, source, page)  # an image that is a link's text
             href = None if bang else self.html_anchor(target, source, page)
             if href:
                 title = f" title={title.strip()}" if title else ""
