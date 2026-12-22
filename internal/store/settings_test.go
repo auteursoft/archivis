@@ -25,9 +25,23 @@ func TestSettings(t *testing.T) {
 	if got := st.GetSettings(); got.BurstGap != 5 {
 		t.Fatalf("round trip: %+v", got)
 	}
-	if names := strings.Join(SettingNames(), " "); names != "burst_gap scene_gap similar_clip stack_bursts stack_hamming" {
+	if names := strings.Join(SettingNames(), " "); names != "burst_gap scene_gap sidecars similar_clip stack_bursts stack_hamming" {
 		t.Fatalf("settings offered: %v", names)
 	}
+	// sidecars are written only once turned on
+	if DefaultSettings.WriteSidecars || st.GetSettings().WriteSidecars {
+		t.Fatal("sidecars written by default")
+	}
+	if err := v.Set("sidecars", "on"); err != nil || !v.WriteSidecars || v.Get("sidecars") != "on" {
+		t.Fatalf("sidecars on: %v %+v", err, v)
+	}
+	if err := v.Set("sidecars", "maybe"); err == nil || !v.WriteSidecars {
+		t.Fatalf("sidecars maybe: %v", err)
+	}
+	if err := st.SetSettings(v); err != nil || !st.GetSettings().WriteSidecars || st.GetSettings().StackBursts != v.StackBursts {
+		t.Fatalf("sidecars round trip: %v %+v", err, st.GetSettings())
+	}
+	v.Set("sidecars", "off")
 	// stacking settings round-trip too
 	v.StackBursts, v.StackHamming, v.SceneGap = false, 9, 0
 	if err := st.SetSettings(v); err != nil {

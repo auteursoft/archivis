@@ -1153,9 +1153,11 @@ them on the photo's page under **From the file**:
   them).
 - **From where:** XMP embedded in the file (JPEG, TIFF and raw files such
   as CR2, NEF, ARW and DNG, HEIC, PNG); IPTC in JPEGs, for what the XMP
-  lacks; and an XMP sidecar, `NAME.EXT.xmp` (darktable, digiKam) or else
-  `NAME.xmp` (Lightroom, Capture One, Photo Mechanic). Where they differ,
-  the sidecar wins. The page says which of them it read.
+  lacks; and XMP sidecars: `NAME.xmp` (Lightroom, Capture One, Photo
+  Mechanic keep it for a raw file, and the JPEG shot with it shares it),
+  then the photo's own `NAME.EXT.xmp` (darktable, digiKam) over it. Where
+  they differ, a sidecar wins over what is in the file, and the photo's
+  own over the shared one. The page says which of them it read.
 - **When:** each index reads them for new, changed, copied and moved photos,
   and again for an unchanged photo whose sidecar appeared, changed or went.
   A sidecar read within two seconds of being saved is read once more by the
@@ -1186,8 +1188,85 @@ archivis meta keywords            # every keyword, with how many photos carry it
 archivis meta show IMG_0001.jpg   # what one file says, read now
 ```
 
-Archivis never writes to your files or sidecars. Named faces in the files
-are shown, but not yet used to name faces in Archivis.
+Archivis never changes your photos, or what their files say. Named faces in
+the files are shown, but not yet used to name faces in Archivis.
+
+#### Writing the names given here into sidecars
+
+Off unless you turn it on. Then the people you name in Archivis go into the
+photos' XMP sidecars, so that Lightroom, digiKam, Photo Mechanic, and
+whoever has the photos after Archivis, see who is in them:
+
+```sh
+archivis settings set sidecars on   # or Settings, on the web interface
+archivis sidecars write --dry-run   # what would be written
+```
+
+- **What:** each name given to a face by hand (not automatic matches,
+  which are guesses), as a face region (the Metadata Working Group's,
+  which Lightroom and digiKam read) and as a keyword (which nearly every
+  tool shows).
+- **Where:** the sidecar a photo already has; else `NAME.xmp` beside a raw
+  file (as Lightroom, Capture One and Photo Mechanic name it) and
+  `NAME.EXT.xmp` beside others (as digiKam and darktable do). A JPEG
+  shot alongside a raw file leaves `NAME.xmp` to the raw file. One
+  sidecar is never written for two photos: where two photos of one name
+  (`a.jpg` and `a.png`) would both have `NAME.xmp`, or it is another
+  photo's own (`X.NEF.xmp`, beside `X.NEF` and its export `X.NEF.jpg`),
+  each one's names go into its own `NAME.EXT.xmp`. Names written into
+  such a `NAME.xmp` before, while the photo was the only one of its name,
+  move to the photo's own sidecar at the next index; a name that two
+  photos are both recorded as having written there is left in it, and
+  listed. Nothing is written inside a photo app's library.
+- **When:** each index writes the sidecars whose names changed since it
+  last wrote them; `archivis sidecars write` does it now. A sidecar that
+  another program has saved since (its size or date are no longer those
+  Archivis left) is looked into as well: if Archivis's names are no
+  longer in it they are written again, and if they are it is left as
+  that program saved it. The photo's page says what was written, and
+  when.
+- **What is kept:** the photos are never changed, and the rest of a
+  sidecar is kept as it is. Where a sidecar names a face, or a person,
+  already, its name stands and Archivis's is not written (the index log
+  lists those). Face areas are written on the photo as stored, as the
+  MWG guidelines say, with its Exif orientation undone.
+- **Taking them out again:** turn the setting off, then run `archivis
+  sidecars remove`. Archivis takes out only what it wrote, and deletes a
+  sidecar it made that then holds nothing (and nothing anyone else added:
+  a comment, say). A name it wrote that you corrected in another program
+  since (Ada to Ada Lovelace) is the file's own from then on: it is kept,
+  by a remove and by the next write.
+
+**Another program's sidecar is never written over.** A new sidecar is put
+in place only where none is (an empty one is not none: another program
+may be writing it just then, so it is left alone and listed as not
+written now). One that is there is moved aside to a hidden
+name beside it, checked to be the file read, and only then replaced (or,
+emptied, removed). If another program saved it meanwhile, its file is put
+back, or, if its place was taken again in the meantime, kept beside it
+under that hidden name, and the index log says where. Nothing is written
+that time, and it is tried again at the next index. Two things can't be
+avoided: for a moment while a sidecar is replaced, it isn't there (a
+program reading it just then finds none), and power lost at that moment
+leaves it aside (as `.NAME.xmp.archivis-old-NNN`), which the next index
+puts back before writing, and says so in its log. The new sidecar is put
+in place whole: as a hard link, or, on a disk without hard links (exFAT),
+by a rename that never replaces a file. Only where the system has no such
+rename either is it written at its name, and power lost just then leaves
+an empty file, or half of one, there: the next index puts your sidecar
+back in its place all the same, and keeps half a file beside it as
+`.NAME.xmp.archivis-cut-short-NNN`. Only a file that can be read as XMP is
+put back as the sidecar; any other hidden file that holds something stays
+where it is, and the log names it. What a run cut short left behind and
+nothing needs (the temporary file a new sidecar was written to,
+`.NAME.xmp.archivis-NNN`, and empty files under the hidden names above)
+is removed once it is a day old, when an index next comes to a photo
+with names in that folder, and the log says what was removed.
+
+**Who can read them:** a new sidecar gets its photo's permissions, so the
+names written beside a photo are no more readable than the photo itself;
+its owner can always write it, also beside a read-only photo. A sidecar
+that is read-only is not changed: it is listed as not written now.
 
 ### Flags and slow storage
 

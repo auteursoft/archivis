@@ -3,7 +3,9 @@
 // It reads what Lightroom, Capture One, Photo Mechanic, digiKam, darktable
 // and Apple Photos write: title, caption, headline, keywords, rating,
 // colour label, creator, place, and named face regions (the Metadata
-// Working Group's region schema). It never writes.
+// Working Group's region schema). It writes only Archivis's own names, and
+// only into sidecars (write.go), and reads past them: they are not what
+// the file says.
 package xmp
 
 import (
@@ -290,7 +292,14 @@ func ParsePacket(b []byte) (Meta, error) {
 	m.Title = first(nsDC, "title")
 	m.Caption = first(nsDC, "description")
 	m.Headline = first(nsPhotoshop, "Headline")
-	m.Keywords = dedupe(p[xml.Name{Space: nsDC, Local: "subject"}])
+	// keywords Archivis added (write.go) are its own, not the file's
+	var kw []string
+	for _, k := range p[xml.Name{Space: nsDC, Local: "subject"}] {
+		if !containsFold(p[xml.Name{Space: nsArchivis, Local: "Keywords"}], k) {
+			kw = append(kw, k)
+		}
+	}
+	m.Keywords = dedupe(kw)
 	m.Creator = p[xml.Name{Space: nsDC, Local: "creator"}]
 	m.Label = first(nsXMP, "Label")
 	if r := first(nsXMP, "Rating"); r != "" {
@@ -331,7 +340,7 @@ func regions(root *node) []Region {
 				if !li.is(nsRDF, "li") {
 					continue
 				}
-				if r, ok := region(li); ok {
+				if r, ok := readRegionItem(li); ok {
 					out = append(out, r)
 				}
 			}
@@ -341,9 +350,9 @@ func regions(root *node) []Region {
 	return out
 }
 
-// region reads one item of a RegionList: its name, type and area, as
+// readRegionItem reads one item of a RegionList: its name, type and area, as
 // attributes or as elements, wherever in the item its writer put them.
-func region(li *node) (Region, bool) {
+func readRegionItem(li *node) (Region, bool) {
 	f := map[xml.Name]string{}
 	var gather func(x *node)
 	gather = func(x *node) {
@@ -365,8 +374,8 @@ func region(li *node) (Region, bool) {
 	gather(li)
 	name := f[xml.Name{Space: nsMWGRS, Local: "Name"}]
 	typ := f[xml.Name{Space: nsMWGRS, Local: "Type"}]
-	if name == "" || (typ != "" && typ != "Face") {
-		return Region{}, false
+	if name == "" || (typ != "" && typ != "Face") || f[xml.Name{Space: nsArchivis, Local: "Written"}] == "True" {
+		return Region{}, false // not a named face, or one Archivis wrote
 	}
 	num := func(k string) float64 {
 		v, _ := strconv.ParseFloat(f[xml.Name{Space: nsArea, Local: k}], 64)
@@ -442,21 +451,81 @@ func Sidecars(path string) []string {
 // a larger one is an error, not taken for no sidecar.
 const MaxSidecar = 16 << 20
 
-// Sidecar is the sidecar a photo has now ("" for none), with its file info.
-// A lookup that fails otherwise than "not there" (no access, a link loop, an
-// I/O error) is an error: it is not known to have none. A name too long to
+// SidecarFile is a sidecar beside a photo.
+type SidecarFile struct {
+	Path string
+	Info os.FileInfo
+}
+
+// sidecarFile is the first of names that is a sidecar (nil for none). A
+// lookup that fails otherwise than "not there" (no access, a link loop, an
+// I/O error) is an error: it is not known to be none. A name too long to
 // be a file's (a long photo name with .xmp added) is not there.
-func Sidecar(path string) (string, os.FileInfo, error) {
-	for _, s := range Sidecars(path) {
+func sidecarFile(names ...string) (*SidecarFile, error) {
+	for _, s := range names {
 		fi, err := os.Stat(s)
 		switch {
 		case err == nil && fi.Mode().IsRegular():
-			return s, fi, nil
+			return &SidecarFile{s, fi}, nil
 		case err != nil && !os.IsNotExist(err) && !nameTooLong(err):
-			return "", nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
+			return nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
 		}
 	}
-	return "", nil, nil
+	return nil, nil
+}
+
+// SidecarFiles are the sidecars a photo has, in the order they are read:
+// the one shared by every photo of its name (NAME.xmp, which Lightroom,
+// Capture One and Photo Mechanic keep for a raw file, and the JPEG shot
+// with it shares), then the photo's own (NAME.EXT.xmp, as digiKam,
+// darktable and Archivis write it), which says what it says over it.
+func SidecarFiles(path string) ([]SidecarFile, error) {
+	stem := strings.TrimSuffix(path, filepath.Ext(path))
+	shared, err := sidecarFile(stem+".xmp", stem+".XMP")
+	if err != nil {
+		return nil, err
+	}
+	own, err := sidecarFile(path+".xmp", path+".XMP")
+	if err != nil {
+		return nil, err
+	}
+	var out []SidecarFile
+	if shared != nil && (own == nil || !os.SameFile(shared.Info, own.Info)) {
+		out = append(out, *shared)
+	}
+	if own != nil {
+		out = append(out, *own)
+	}
+	return out, nil
+}
+
+// Signature is what changes when any of a photo's sidecars does, or one
+// comes or goes: each one's name, size and date (to the nanosecond: a
+// sidecar can be saved twice, the same size, within a second). "" for
+// none.
+func Signature(fs []SidecarFile) string {
+	return SignatureDated(fs, func(f SidecarFile) int64 { return f.Info.ModTime().UnixNano() })
+}
+
+// SignatureDated is Signature with each sidecar's date as date gives it
+// (0 for one whose date can't yet be trusted: it then looks changed, and
+// is read again).
+func SignatureDated(fs []SidecarFile, date func(SidecarFile) int64) string {
+	var b strings.Builder
+	for _, f := range fs {
+		fmt.Fprintf(&b, "%s\t%d\t%d\n", f.Path, f.Info.Size(), date(f))
+	}
+	return b.String()
+}
+
+// Sidecar is the sidecar a photo has now, its own before the shared one
+// ("" for none), with its file info (see SidecarFiles for the error).
+func Sidecar(path string) (string, os.FileInfo, error) {
+	fs, err := SidecarFiles(path)
+	if err != nil || len(fs) == 0 {
+		return "", nil, err
+	}
+	return fs[len(fs)-1].Path, fs[len(fs)-1].Info, nil
 }
 
 // SidecarRead, if set, is called once a sidecar's bytes are read (tests use
@@ -487,13 +556,17 @@ func readSidecar(side string) ([]byte, os.FileInfo, error) {
 }
 
 // Read reads a photo's metadata: its embedded XMP, its IPTC-IIM (JPEG) to
-// fill what XMP lacks, then its sidecar over both, as the Metadata Working
+// fill what XMP lacks, then its sidecars over both (SidecarFiles), as the Metadata Working
 // Group's guidelines order them for sidecars written by raw editors. It
-// returns the sidecar used ("" for none). A photo with none of these has
+// returns the photo's sidecar (its own, else the shared one; "" for none).
+// A photo with none of these has
 // empty metadata, not an error.
 func Read(path string) (Meta, string, error) {
-	m, side, _, err := ReadInfo(path)
-	return m, side, err
+	m, fs, err := ReadFiles(path)
+	if len(fs) == 0 {
+		return m, "", err
+	}
+	return m, fs[len(fs)-1].Path, err
 }
 
 // source is a photo file being read.
@@ -538,39 +611,45 @@ func embedded(f source, jpeg bool) (Meta, error) {
 	return m, nil
 }
 
-// ReadInfo is Read, with the file info of the sidecar as it was read (nil
-// for none).
-func ReadInfo(path string) (Meta, string, os.FileInfo, error) {
+// ReadFiles is Read, with the sidecars it read (SidecarFiles: the shared
+// one first), so that a change to any of them can be told (Signature).
+func ReadFiles(path string) (Meta, []SidecarFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return Meta{}, "", nil, err
+		return Meta{}, nil, err
 	}
 	defer f.Close()
 	m, err := embedded(f, isJPEG(path))
 	if err != nil {
-		return m, "", nil, err
+		return m, nil, err
 	}
-	// a sidecar that is there but can't be read as XMP (being written, or
-	// damaged) is an error, so that what was read before is kept
-	side, _, err := Sidecar(path)
+	// its sidecars: the shared one, then its own over it. One that is there
+	// but can't be read as XMP (being written, or damaged, or too large),
+	// or whose lookup fails, is an error, so that what was read before is
+	// kept. Each is returned as the very file read (its file info taken
+	// from the file opened), so one saved over it since looks changed
+	fs, err := SidecarFiles(path)
 	if err != nil {
-		return m, "", nil, err
+		return m, nil, err
 	}
-	var info os.FileInfo
-	if side != "" {
-		var b []byte
-		b, info, err = readSidecar(side)
+	for i, sf := range fs {
+		b, info, err := readSidecar(sf.Path)
 		if err != nil {
-			return m, side, nil, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(side), err)
+			return m, fs, fmt.Errorf("its sidecar %s can't be read: %w", filepath.Base(sf.Path), err)
 		}
+		fs[i].Info = info
 		sm, err := ParsePacket(b)
 		if err != nil {
-			return m, side, nil, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(side), err)
+			return m, fs, fmt.Errorf("its sidecar %s can't be read as XMP: %w", filepath.Base(sf.Path), err)
 		}
-		m.over(sm, false)
-		m.Sources = append(m.Sources, filepath.Base(side))
+		// one holding Archivis's own names alone is not where anything
+		// the file says came from
+		if !sm.Empty() {
+			m.over(sm, false)
+			m.Sources = append(m.Sources, filepath.Base(sf.Path))
+		}
 	}
-	return m, side, info, nil
+	return m, fs, nil
 }
 
 func isJPEG(path string) bool {
