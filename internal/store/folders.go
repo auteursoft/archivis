@@ -111,6 +111,17 @@ func InDir(p, dir string) bool {
 	return p == dir || (len(p) > len(dir) && strings.HasPrefix(p, dir) && strings.IndexByte(seps(dir), p[len(dir)]) >= 0)
 }
 
+// PhotosUnder reports whether any photo is catalogued below dir.
+func (s *Store) PhotosUnder(dir string) (bool, error) {
+	for _, r := range dirRanges(dir) {
+		var held bool
+		if err := s.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM photos WHERE path >= ? AND path < ?)`, r[0], r[1]).Scan(&held); err != nil || held {
+			return held, err
+		}
+	}
+	return false, nil
+}
+
 // RecordRoots notes folders as indexed roots (absolute paths), shown as
 // the top of Albums.
 func (s *Store) RecordRoots(paths []string) error {

@@ -1,0 +1,11 @@
+# What the documentation site is built with. Read the Docs and CI install
+# docs/requirements.txt, which is made from this file: every package these
+# four pull in, at one version, with the hashes of its files, so that
+# nothing else is ever installed. After a change here, make it again:
+#
+#   uv pip compile docs/requirements.in --generate-hashes --universal \
+#     --python-version 3.13 --no-header -o docs/requirements.txt
+sphinx==9.2.0
+myst-parser[linkify]==5.2.1
+furo==2025.12.19
+sphinx-copybutton==0.5.2
