@@ -471,3 +471,63 @@ func TestRestoreOldFingerprintNeedsTheDate(t *testing.T) {
 		}
 	})
 }
+
+// A deleted photo's sidecars went to the delete location with it, and come
+// back with it: when the server moves it back, and when it is found put
+// back by hand. A dry run moves none.
+func TestRestoreBringsSidecarsBack(t *testing.T) {
+	files := map[string]string{"2024/a.jpg": "aaaa", "2024/a.xmp": "x1", "2024/a.jpg.xmp": "x2", "2024/a.AAE": "x3", "b.jpg": "bb"}
+	sidecars := []string{"2024/a.xmp", "2024/a.jpg.xmp", "2024/a.AAE"}
+	check := func(t *testing.T, f *flagMoveFixture, gone string, back bool) {
+		t.Helper()
+		for _, rel := range sidecars {
+			there := filepath.Join(filepath.Dir(gone), filepath.Base(rel))
+			if exists(f.src(rel)) != back || exists(there) == back {
+				t.Errorf("%s: back in the collection: %v; in the delete location: %v", rel, exists(f.src(rel)), exists(there))
+			}
+		}
+	}
+	t.Run("moved back", func(t *testing.T) {
+		f := newFlagMoveFixture(t, files)
+		_, gone := f.deleteAndAsk("2024/a.jpg")
+		check(t, f, gone, false)
+		if dry := f.apply(FlagApplyOptions{DryRun: true}); len(dry.Restores.Restored) != 1 || dry.Restores.Sidecars != 0 {
+			t.Fatalf("dry run: %+v", dry.Restores)
+		}
+		check(t, f, gone, false)
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 1 || a.Restores.Sidecars != 3 {
+			t.Fatalf("%+v", a.Restores)
+		}
+		check(t, f, gone, true)
+		if b, _ := os.ReadFile(f.src("2024/a.jpg.xmp")); string(b) != "x2" {
+			t.Fatalf("a.jpg.xmp holds %q", b)
+		}
+	})
+	t.Run("put back by hand", func(t *testing.T) {
+		f := newFlagMoveFixture(t, files)
+		_, gone := f.deleteAndAsk("2024/a.jpg")
+		if err := os.Rename(gone, f.src("2024/a.jpg")); err != nil {
+			t.Fatal(err)
+		}
+		if dry := f.apply(FlagApplyOptions{DryRun: true}); len(dry.Restores.Restored) != 1 || dry.Restores.Sidecars != 0 {
+			t.Fatalf("dry run: %+v", dry.Restores)
+		}
+		check(t, f, gone, false)
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 1 || a.Restores.Sidecars != 3 {
+			t.Fatalf("%+v", a.Restores)
+		}
+		check(t, f, gone, true)
+	})
+	// a sidecar is never put onto one that is there
+	f := newFlagMoveFixture(t, files)
+	_, gone := f.deleteAndAsk("2024/a.jpg")
+	os.WriteFile(f.src("2024/a.xmp"), []byte("newer"), 0o644)
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || a.Restores.Sidecars != 2 {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if b, _ := os.ReadFile(f.src("2024/a.xmp")); string(b) != "newer" || !exists(filepath.Join(filepath.Dir(gone), "a.xmp")) {
+		t.Fatalf("a.xmp holds %q; the deleted one still in the delete location: %v", b, exists(filepath.Join(filepath.Dir(gone), "a.xmp")))
+	}
+}

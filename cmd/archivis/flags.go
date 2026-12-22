@@ -179,7 +179,11 @@ func flagsStatus(st *store.Store, w io.Writer) error {
 // reportRestores says what moving photos back from the delete location did.
 func reportRestores(w io.Writer, r indexer.RestoreResult) {
 	if len(r.Restored) > 0 {
-		fmt.Fprintf(w, "flags: moved %d photos back from the delete location (the index catalogues them with what they had been given)\n", len(r.Restored))
+		fmt.Fprintf(w, "flags: moved %d photos back from the delete location", len(r.Restored))
+		if r.Sidecars > 0 {
+			fmt.Fprintf(w, ", with %d sidecar files", r.Sidecars)
+		}
+		fmt.Fprintln(w, " (the index catalogues them with what they had been given)")
 	}
 	for _, x := range r.Waiting {
 		fmt.Fprintf(w, "flags: restore of %s waits: %s\n", x.Path, x.Why)

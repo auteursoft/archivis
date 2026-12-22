@@ -1145,10 +1145,10 @@ archivis flags apply               # move it
   identical copy, if one is still catalogued, and are kept for a restore.
 - **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
   deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
-  lists them). The server moves the file back where it was on its next run.
-  That is `archivis flags apply`, or the nightly index with
-  `--apply-flags`, which does it before indexing, so the photo is back that
-  night.
+  lists them). The server moves the file back where it was on its next run,
+  with the sidecars that went with it. That is `archivis flags apply`, or
+  the nightly index with `--apply-flags`, which does it before indexing, so
+  the photo is back that night.
   - Once it is catalogued again, its named faces (found again by their
     place in the photo), ratings and stars come back.
   - A file you copy back yourself, anywhere, gets them too: it is known by

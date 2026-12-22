@@ -76,3 +76,17 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	os.Stdout = old
 	return <-done, err
 }
+
+// The report of restores says how many sidecars came back with the photos.
+func TestReportRestoresCountsSidecars(t *testing.T) {
+	var b strings.Builder
+	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}, Sidecars: 2})
+	if !strings.Contains(b.String(), "moved 1 photos back from the delete location, with 2 sidecar files (") {
+		t.Fatal(b.String())
+	}
+	b.Reset()
+	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}})
+	if strings.Contains(b.String(), "sidecar") {
+		t.Fatal(b.String())
+	}
+}

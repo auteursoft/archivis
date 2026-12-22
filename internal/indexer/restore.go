@@ -13,22 +13,24 @@ import (
 // Restoring photos from the delete location: a restore is asked for in the
 // web interface (Flags, Moved) or with archivis flags restore; the server
 // moves the file back to where it was catalogued, checked as every flagged
-// move is, and the next index run catalogues it again with what people had
-// given it (store.DeletedPhoto).
+// move is, with the sidecars that went with it, and the next index run
+// catalogues it again with what people had given it (store.DeletedPhoto).
 
 // RestoreResult says what ApplyRestores did.
 type RestoreResult struct {
 	Restored []string      // files moved back, by their path
 	Failed   []SkippedMove // restores that could not be done (still asked for)
 	Waiting  []SkippedMove // restores waiting for a drive (still asked for)
+	Sidecars int           // sidecar files moved back with them
 }
 
 // ApplyRestores moves back the files of the restores asked for. A file goes
 // back only to where it was catalogued, inside a collection that is there
 // now (not the empty mount point of a drive that is not), and never onto
 // anything; a file found back there already (moved by hand) counts as
-// moved back. Restores that can't be done stay asked for. Callers hold the
-// index lock.
+// moved back. Its sidecars in the delete location go back beside it, as
+// they went (moveSidecars: none onto one that is there). Restores that
+// can't be done stay asked for. Callers hold the index lock.
 func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (RestoreResult, error) {
 	var res RestoreResult
 	pending, err := st.PendingRestores()
@@ -39,6 +41,7 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 	if err != nil {
 		return res, err
 	}
+	dirs := map[string]*dirNames{}
 	for _, d := range pending {
 		root := ""
 		for _, r := range roots {
@@ -87,6 +90,7 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 					if err := st.MovedBack(d.ID, d.RestoreRequestedBy); err != nil {
 						return res, err
 					}
+					res.Sidecars += moveSidecars(d.DeletedPath, d.Path, dirs, logf)
 				}
 				res.Restored = append(res.Restored, d.Path)
 				continue
@@ -126,6 +130,7 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		if err := st.MovedBack(d.ID, d.RestoreRequestedBy); err != nil {
 			return res, err
 		}
+		res.Sidecars += moveSidecars(d.DeletedPath, d.Path, dirs, logf)
 		logf("moved back %s -> %s\n", d.DeletedPath, d.Path)
 		res.Restored = append(res.Restored, d.Path)
 	}
