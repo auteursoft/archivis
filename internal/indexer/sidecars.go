@@ -254,11 +254,30 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	// first, whichever of its sidecars it was: the choice of the one to
 	// write follows from what is there. A dry run changes nothing: it sees
 	// it where it would be, and reads it where it is
-	f.back = leftAside(c.Path, c.Sidecar, f)
+	var cut map[string]cutShort
+	f.back, cut = leftAside(c.Path, c.Sidecar, f)
 	for _, side := range slices.Sorted(maps.Keys(f.back)) {
-		if aside := f.back[side]; !dry && putAside(aside, side) {
+		aside := f.back[side]
+		if dry {
+			logf("would put %s back: a write cut short had left it as %s\n", side, filepath.Base(aside))
+			continue
+		}
+		said := ""
+		if c, there := cut[side]; there {
+			// what the write cut short left at its name goes out of the way
 			f.forget()
-			logf("put %s back: a write cut short had left it as %s\n", side, filepath.Base(aside))
+			kept, err := clearCutShort(side, c)
+			if err != nil {
+				note(&res.Failed, "%s, left aside as %s by a write cut short, is not put back now: what is at its name can't be moved out of its way (%v)", side, filepath.Base(aside), err)
+				return nil
+			}
+			if said = "; the empty file left at its name is gone"; kept != "" {
+				said = fmt.Sprintf("; what was left at its name, which can't be read as XMP, is kept as %s", filepath.Base(kept))
+			}
+		}
+		if putAside(aside, side) {
+			f.forget()
+			logf("put %s back: a write cut short had left it as %s%s\n", side, filepath.Base(aside), said)
 		}
 	}
 	if !dry {
@@ -315,6 +334,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			}
 			return nil
 		}
+		f.forget() // whatever comes of it, the folder may not be as listed
 		if gone {
 			if err := removeAsRead(side, was, before); err != nil {
 				note(&res.Failed, "%s, which Archivis made and now holds nothing, can't be removed: %v", side, err)
@@ -324,7 +344,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		} else if err := writeOver(side, after, was, before, photoMode(c.Path)); err != nil {
 			note(&res.Failed, "%s can't be written: %v", side, err)
 			return nil
-		} else if f.forget(); len(w.Faces) == 0 {
+		} else if len(w.Faces) == 0 {
 			logf("took Archivis's names out of %s\n", side)
 		} else {
 			logf("wrote %s: %s\n", side, strings.Join(w.Faces, ", "))
@@ -454,13 +474,28 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte, mode fs.File
 	return os.Remove(aside)
 }
 
+// renameExcl renames a file only if nothing has its new name, and
+// writeInPlace makes a file holding b only where nothing is (variables so
+// tests can make the first fail as a disk without it does, and see when the
+// second is used).
+var (
+	renameExcl   = renameNoReplace
+	writeInPlace = createExcl
+)
+
 // publish puts the file written at tmp (holding b) in place at path, only
-// if nothing is there: as a hard link (made at once, never over a file),
-// or, on a disk without hard links, as a file made there anew.
+// if nothing is there: as a hard link (made at once, never over a file);
+// or, on a disk without hard links, by a rename that never replaces a file
+// (the file itself, whole, so power lost then leaves no half of it at the
+// sidecar's name); or, where there is no such rename either, as a file made
+// there anew.
 func publish(tmp, path string, b []byte, mode fs.FileMode) error {
 	err := linkFile(tmp, path)
 	if err != nil && !os.IsExist(err) {
-		err = createExcl(path, b, mode) // no hard links there
+		// no hard links there
+		if err = renameExcl(tmp, path); errors.Is(err, errNoRenameExcl) {
+			err = writeInPlace(path, b, mode)
+		}
 	}
 	if os.IsExist(err) {
 		return errAppeared
@@ -492,8 +527,11 @@ func createExcl(path string, b []byte, mode fs.FileMode) error {
 }
 
 // moveAside moves path to a hidden name beside it, and returns that name.
-func moveAside(path string) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+asideMark+"*")
+func moveAside(path string) (string, error) { return moveAsideAs(path, asideMark) }
+
+// moveAsideAs moves path to a hidden name beside it with mark in it.
+func moveAsideAs(path, mark string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+mark+"*")
 	if err != nil {
 		return "", err
 	}
@@ -509,6 +547,10 @@ func moveAside(path string) (string, error) {
 // asideMark is in the name a sidecar is moved aside to while it is
 // replaced or removed.
 const asideMark = ".archivis-old-"
+
+// cutMark is in the name given to what a write cut short left at a
+// sidecar's name (half a file), when the sidecar is put back there.
+const cutMark = ".archivis-cut-short-"
 
 // keepAside puts a file moved aside back at path, as it was, only if
 // nothing has been put there since; otherwise it stays aside, and the error
@@ -532,10 +574,16 @@ func putAside(aside, path string) bool {
 	if os.IsExist(err) {
 		return false
 	}
-	// no hard links: a copy made anew, with the date it had
+	// no hard links: renamed back, by a rename that never replaces a file
+	if err = renameExcl(aside, path); err == nil {
+		return true
+	} else if !errors.Is(err, errNoRenameExcl) {
+		return false
+	}
+	// nor such a rename: a copy made anew, with the date it had
 	fi, ferr := os.Stat(aside)
 	b, rerr := os.ReadFile(aside)
-	if ferr != nil || rerr != nil || createExcl(path, b, fi.Mode().Perm()) != nil {
+	if ferr != nil || rerr != nil || writeInPlace(path, b, fi.Mode().Perm()) != nil {
 		return false
 	}
 	os.Chtimes(path, fi.ModTime(), fi.ModTime())
@@ -557,15 +605,24 @@ func asideOf(name string) string {
 	return name[1:i]
 }
 
+// cutShort is what a write cut short left at a sidecar's name, as read.
+type cutShort struct {
+	was  os.FileInfo
+	read []byte
+}
+
 // leftAside finds the sidecars of the photo at path that a write cut short
 // (power lost between moving a sidecar aside and putting the new one in
 // place) left aside: each with where it is now. They are looked for in the
 // folder's listing, by name (a pattern would be broken by brackets in the
 // folder's or the photo's name), under every name a sidecar of the photo
 // has (xmp.Sidecars, and the one recorded as written), not only the one a
-// new sidecar would get. One is left out if there is something at its
-// name, or more than one such file, so that it can't be told which it was.
-func leftAside(path, recorded string, f *folder) map[string]string {
+// new sidecar would get. One is left out if there is more than one such
+// file, so that it can't be told which it was, or if there is something at
+// its name: unless that is what the write cut short left there, on a disk
+// where the new sidecar is written at its name (cut), an empty file or one
+// that can't be read as XMP, while the one aside can.
+func leftAside(path, recorded string, f *folder) (back map[string]string, cut map[string]cutShort) {
 	dir := filepath.Dir(path)
 	fold := foldsCase(path)
 	wanted := xmp.Sidecars(path)
@@ -585,18 +642,52 @@ func leftAside(path, recorded string, f *folder) map[string]string {
 			}
 		}
 	}
-	var back map[string]string
+	back, cut = map[string]string{}, map[string]cutShort{}
 	for of, asides := range found {
-		side := filepath.Join(dir, of)
-		if _, err := os.Lstat(side); !os.IsNotExist(err) || len(asides) != 1 {
+		if len(asides) != 1 {
 			continue
 		}
-		if back == nil {
-			back = map[string]string{}
+		side, aside := filepath.Join(dir, of), filepath.Join(dir, asides[0])
+		fi, err := os.Lstat(side)
+		if os.IsNotExist(err) {
+			back[side] = aside
+			continue
 		}
-		back[side] = filepath.Join(dir, asides[0])
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() > xmp.MaxSidecar {
+			continue
+		}
+		b, err := os.ReadFile(side)
+		if err != nil || xmp.Check(b) == nil {
+			continue // a sidecar: the one aside is an older one
+		}
+		if a, err := os.ReadFile(aside); err != nil || xmp.Check(a) != nil {
+			continue // no better
+		}
+		back[side], cut[side] = aside, cutShort{fi, b}
 	}
-	return back
+	return back, cut
+}
+
+// clearCutShort moves what a write cut short left at a sidecar's name
+// (c, as read) out of the way of the sidecar to put back: to another hidden
+// name, which it returns, or, empty, away (""). If it is not the file read
+// (another program saved a sidecar there just then), it is put back.
+func clearCutShort(side string, c cutShort) (string, error) {
+	if err := asRead(side, c.was, c.read); err != nil {
+		return "", err
+	}
+	replacing(side)
+	moved, err := moveAsideAs(side, cutMark)
+	if err != nil {
+		return "", errChangedMeanwhile
+	}
+	if err := asRead(moved, c.was, c.read); err != nil {
+		return "", keepAside(moved, side)
+	}
+	if len(c.read) == 0 {
+		return "", os.Remove(moved)
+	}
+	return moved, nil
 }
 
 // foldsCase reports whether the disk finds the file at path under its name

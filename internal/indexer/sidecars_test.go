@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -774,4 +775,185 @@ func TestWriteSidecarsFindsTheOneLeftAside(t *testing.T) {
 			}
 		})
 	}
+}
+
+// renameNoReplace never renames over a file.
+func TestRenameNoReplace(t *testing.T) {
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	os.WriteFile(a, []byte("a"), 0o644)
+	os.WriteFile(b, []byte("b"), 0o644)
+	err := renameNoReplace(a, b)
+	if err == errNoRenameExcl {
+		t.Skip("no rename that never replaces here")
+	}
+	if !os.IsExist(err) || read(t, a) != "a" || read(t, b) != "b" {
+		t.Fatalf("over a file: %v", err)
+	}
+	if err := renameNoReplace(a, c); err != nil || read(t, c) != "a" || regular(a) {
+		t.Fatalf("to a free name: %v", err)
+	}
+}
+
+// On a disk without hard links, a sidecar is put in place whole, by a
+// rename that never replaces a file: it is not written at its name, where
+// power lost would leave half of it and the owner's hidden beside it. Only
+// where there is no such rename is it written there.
+func TestWriteSidecarsNoHardLinks(t *testing.T) {
+	inPlace := func(t *testing.T) *int {
+		n := new(int)
+		old := writeInPlace
+		t.Cleanup(func() { writeInPlace = old })
+		writeInPlace = func(p string, b []byte, m os.FileMode) error { *n++; return old(p, b, m) }
+		return n
+	}
+	t.Run("renamed into place", func(t *testing.T) {
+		probe := t.TempDir()
+		os.WriteFile(filepath.Join(probe, "a"), nil, 0o644)
+		if renameNoReplace(filepath.Join(probe, "a"), filepath.Join(probe, "b")) == errNoRenameExcl {
+			t.Skip("no rename that never replaces here")
+		}
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		noHardLinks(t)
+		n := inPlace(t)
+		side := r.path("a.jpg.xmp")
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "Ada") {
+			t.Fatalf("a new one: %+v", res)
+		}
+		r.label("a.jpg", "Bob", 1)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "Bob") {
+			t.Fatalf("one there: %+v", res)
+		}
+		// one left aside is put back the same way
+		r.label("a.jpg", "Bob", 0)
+		left := filepath.Join(filepath.Dir(side), ".a.jpg.xmp"+asideMark+"12345")
+		if err := os.Rename(side, left); err != nil {
+			t.Fatal(err)
+		}
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || strings.Contains(read(t, side), "Ada") {
+			t.Fatalf("one left aside: %+v", res)
+		}
+		if *n != 0 {
+			t.Fatalf("written in place %d times", *n)
+		}
+		if h := hidden(t, filepath.Dir(side)); len(h) != 0 {
+			t.Fatalf("left behind: %v", h)
+		}
+	})
+	t.Run("no such rename either", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		noHardLinks(t)
+		old := renameExcl
+		t.Cleanup(func() { renameExcl = old })
+		renameExcl = func(a, b string) error { return errNoRenameExcl }
+		n := inPlace(t)
+		side := r.path("a.jpg.xmp")
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "Ada") || *n != 1 {
+			t.Fatalf("%+v, written in place %d times", res, *n)
+		}
+		// and never over what another program saved meanwhile
+		r.label("a.jpg", "Bob", 1)
+		t.Cleanup(func() { sidecarReplacing = nil })
+		sidecarReplacing = func(p string) {
+			sidecarReplacing = nil
+			os.WriteFile(p+".editor", []byte(theirSidecar), 0o644)
+			os.Rename(p+".editor", p)
+		}
+		if res := r.write(SidecarOptions{}); len(res.Failed) != 1 || read(t, side) != theirSidecar {
+			t.Fatalf("%+v\n%s", res, read(t, side))
+		}
+	})
+}
+
+// A write cut short on a disk without hard links (the new sidecar was
+// written at its name) leaves an empty file, or half of one, at the
+// sidecar's name, and the owner's sidecar aside. The next write puts the
+// owner's back first, and writes into it; half a file is kept under another
+// hidden name, an empty one goes; and the log says so.
+func TestWriteSidecarsAfterAWriteCutShortInPlace(t *testing.T) {
+	rig := func(t *testing.T, wreck, aside string) (r *sidecarRig, side, left string) {
+		r = newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		side = r.path("a.jpg.xmp")
+		left = filepath.Join(filepath.Dir(side), ".a.jpg.xmp"+asideMark+"12345")
+		if err := os.WriteFile(left, []byte(aside), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(side, []byte(wreck), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	half := theirSidecar[:len(theirSidecar)/2]
+	logged := func(log *strings.Builder) SidecarOptions {
+		return SidecarOptions{Logf: func(f string, a ...any) { fmt.Fprintf(log, f, a...) }}
+	}
+	t.Run("an empty file at its name", func(t *testing.T) {
+		r, side, left := rig(t, "", theirSidecar)
+		if res := r.write(SidecarOptions{DryRun: true}); len(res.Written) != 1 || read(t, side) != "" || read(t, left) != theirSidecar {
+			t.Fatalf("dry: %+v", res)
+		}
+		var log strings.Builder
+		res := r.write(logged(&log))
+		got := read(t, side)
+		if len(res.Written) != 1 || len(res.Failed) != 0 || !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("%+v\n%s", res, got)
+		}
+		if h := hidden(t, filepath.Dir(side)); len(h) != 0 {
+			t.Fatalf("left behind: %v", h)
+		}
+		if !strings.Contains(log.String(), "put "+side+" back") {
+			t.Fatalf("not said:\n%s", log.String())
+		}
+	})
+	t.Run("half a file at its name", func(t *testing.T) {
+		r, side, left := rig(t, half, theirSidecar)
+		if res := r.write(SidecarOptions{DryRun: true}); len(res.Written) != 1 || read(t, side) != half || read(t, left) != theirSidecar {
+			t.Fatalf("dry: %+v", res)
+		}
+		var log strings.Builder
+		res := r.write(logged(&log))
+		got := read(t, side)
+		if len(res.Written) != 1 || len(res.Failed) != 0 || !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("%+v\n%s", res, got)
+		}
+		h := hidden(t, filepath.Dir(side))
+		if len(h) != 1 || !strings.HasPrefix(h[0], ".a.jpg.xmp"+cutMark) || read(t, filepath.Join(filepath.Dir(side), h[0])) != half {
+			t.Fatalf("the half file is not kept aside: %v", h)
+		}
+		if !strings.Contains(log.String(), "put "+side+" back") || !strings.Contains(log.String(), h[0]) {
+			t.Fatalf("not said:\n%s", log.String())
+		}
+	})
+	t.Run("the one aside can't be read either", func(t *testing.T) {
+		r, side, left := rig(t, half, "<not xml")
+		res := r.write(SidecarOptions{})
+		if len(res.Failed) != 1 || !strings.Contains(res.Failed[0].Why, "can't be read as XMP") || read(t, side) != half || read(t, left) != "<not xml" {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("a sidecar that can be read is not taken for one cut short", func(t *testing.T) {
+		newer := strings.Replace(theirSidecar, `"5"`, `"3"`, 1)
+		r, side, left := rig(t, newer, theirSidecar)
+		res := r.write(SidecarOptions{})
+		if got := read(t, side); len(res.Written) != 1 || !strings.Contains(got, `xmp:Rating="3"`) || read(t, left) != theirSidecar {
+			t.Fatalf("%+v\n%s", res, got)
+		}
+	})
+	t.Run("saved by another program just then", func(t *testing.T) {
+		r, side, left := rig(t, half, theirSidecar)
+		newer := strings.Replace(theirSidecar, `"5"`, `"3"`, 1)
+		t.Cleanup(func() { sidecarReplacing = nil })
+		sidecarReplacing = func(p string) {
+			sidecarReplacing = nil
+			os.WriteFile(p+".editor", []byte(newer), 0o644)
+			os.Rename(p+".editor", p)
+		}
+		res := r.write(SidecarOptions{})
+		if len(res.Failed) != 1 || read(t, side) != newer || read(t, left) != theirSidecar {
+			t.Fatalf("what another program saved is not at its name: %+v", res)
+		}
+	})
 }

@@ -1158,7 +1158,14 @@ under that hidden name, and the index log says where. Nothing is written
 that time, and it is tried again at the next index. Two things can't be
 avoided: for a moment while a sidecar is replaced, it isn't there (a
 program reading it just then finds none), and power lost at that moment
-leaves it aside, which the next index puts back before writing.
+leaves it aside (as `.NAME.xmp.archivis-old-NNN`), which the next index
+puts back before writing, and says so in its log. The new sidecar is put
+in place whole: as a hard link, or, on a disk without hard links (exFAT),
+by a rename that never replaces a file. Only where the system has no such
+rename either is it written at its name, and power lost just then leaves
+an empty file, or half of one, there: the next index puts your sidecar
+back in its place all the same, and keeps half a file beside it as
+`.NAME.xmp.archivis-cut-short-NNN`.
 
 **Who can read them:** a new sidecar gets its photo's permissions, so the
 names written beside a photo are no more readable than the photo itself.

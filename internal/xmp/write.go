@@ -58,19 +58,38 @@ const NewSidecar = "<?xpacket begin=\"\ufeff\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>
 	"</x:xmpmeta>\n" +
 	"<?xpacket end=\"w\"?>\n"
 
+// parseSidecar parses a sidecar Merge can write into: XML it can keep as it
+// is, with an rdf:RDF in it.
+func parseSidecar(sidecar []byte) (doc, rdf *xel, err error) {
+	if doc, err = parseDoc(sidecar); err != nil {
+		return nil, nil, err
+	}
+	if rdf = doc.find(func(e *xel) bool { return e.is(nsRDF, "RDF") }); rdf == nil {
+		return nil, nil, errors.New("no rdf:RDF in it")
+	}
+	return doc, rdf, nil
+}
+
+// Check says why a sidecar can't be read as XMP, as Merge reads it (nil:
+// it can). An empty one can't: it is no sidecar, though Merge starts a new
+// one from nothing.
+func Check(sidecar []byte) error {
+	if len(strings.TrimSpace(string(sidecar))) == 0 {
+		return errors.New("it is empty")
+	}
+	_, _, err := parseSidecar(sidecar)
+	return err
+}
+
 // Merge writes n into a sidecar (nil or empty: a new one) and returns it.
 func Merge(sidecar []byte, n Names) ([]byte, Wrote, error) {
 	var w Wrote
 	if len(strings.TrimSpace(string(sidecar))) == 0 {
 		sidecar = []byte(NewSidecar)
 	}
-	doc, err := parseDoc(sidecar)
+	doc, rdf, err := parseSidecar(sidecar)
 	if err != nil {
 		return nil, w, err
-	}
-	rdf := doc.find(func(e *xel) bool { return e.is(nsRDF, "RDF") })
-	if rdf == nil {
-		return nil, w, errors.New("no rdf:RDF in it")
 	}
 	var descs []*xel
 	for _, c := range rdf.elems() {
