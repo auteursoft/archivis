@@ -466,14 +466,6 @@ func (s *Store) StartMove(photo int64, kind int, from, to string) error {
 	return err
 }
 
-// RetokenMoves changes the token recorded with moves under way from old to
-// now. Setting a location again writes a new marker file in it, with a new
-// token; the storage is the same, so moves noted to it still are.
-func (s *Store) RetokenMoves(old, now string) error {
-	_, err := s.DB.Exec(`UPDATE flag_moving SET token = ? WHERE token = ? AND token <> ''`, now, old)
-	return err
-}
-
 // EndMove takes the note away: the file was not moved, or was put back.
 func (s *Store) EndMove(photo int64) error {
 	_, err := s.DB.Exec(`DELETE FROM flag_moving WHERE photo_id = ?`, photo)

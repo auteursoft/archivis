@@ -212,32 +212,62 @@ func SetFlagDir(st *store.Store, flag int, dir string, systemDisk bool) (string,
 	if sys, on := onSystemDisk(st, abs); on && !systemDisk {
 		return "", fmt.Errorf("%s is on the same disk as %s. If it is meant to be a folder on another drive, that drive is not mounted; if it belongs on this disk, say so with --on-system-disk", is, sys)
 	}
+	token, err := markLocation(st, flag, abs)
+	if err != nil {
+		return "", err
+	}
+	return abs, st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk})
+}
+
+// markLocation leaves the marker file in dir, a location for flag being
+// set, and returns the token in it. A marker the catalogue knows is kept:
+// that of the location for flag now, or of one a stopped move was to (for
+// either flag). It is the same storage, and what the move left there can
+// still be told. Any other is replaced by one with a new token, a copy of
+// the other location's among them.
+func markLocation(st *store.Store, flag int, dir string) (string, error) {
+	ms, err := st.MovesStarted()
+	if err != nil {
+		return "", err
+	}
+	if token, err := markerToken(dir); err == nil && token != "" {
+		known := token == st.FlagLocation(flag).Token
+		for _, m := range ms {
+			known = known || m.Token == token
+		}
+		for _, other := range []int{store.FlagSlow, store.FlagDelete} {
+			known = known && (other == flag || token != st.FlagLocation(other).Token)
+		}
+		if known {
+			probe, err := os.CreateTemp(dir, ".archivis-*") // still writable?
+			if err != nil {
+				return "", fmt.Errorf("%s is not writable: %w", dir, err)
+			}
+			probe.Close()
+			return token, os.Remove(probe.Name())
+		}
+	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(raw[:])
-	marker := filepath.Join(abs, StorageMarker)
-	// set here before: moves noted to it are still to it
-	before, _ := markerToken(abs)
+	marker := filepath.Join(dir, StorageMarker)
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) { // an earlier one (never written through: it may be a link)
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return "", fmt.Errorf("%s is not writable: %w", dir, err)
 	}
 	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return "", fmt.Errorf("%s is not writable: %w", dir, err)
 	}
 	_, err = f.WriteString(markerText + "token: " + token + "\n")
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s is not writable: %w", abs, err)
+		return "", fmt.Errorf("%s is not writable: %w", dir, err)
 	}
-	if err := st.SetFlagLocation(flag, store.FlagLocation{Dir: abs, Token: token, SystemDisk: systemDisk}); err != nil {
-		return abs, err
-	}
-	return abs, st.RetokenMoves(before, token)
+	return token, nil
 }
 
 // FlagDest is where a photo at path goes under location loc: below the

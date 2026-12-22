@@ -527,8 +527,7 @@ func TestSetFlagDir(t *testing.T) {
 		t.Fatal("no location checked out")
 	}
 	// the marker must be the one left when the location was set: one from
-	// another location (another drive at the same mount point), or one
-	// set again since, is not
+	// another location (another drive at the same mount point) is not
 	other := st.FlagLocation(store.FlagDelete)
 	if err := FlagDirProblem(st, store.FlagLocation{Dir: other.Dir, Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), "not the one left") {
 		t.Fatalf("another location's marker: %v", err)
@@ -536,8 +535,23 @@ func TestSetFlagDir(t *testing.T) {
 	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
 		t.Fatal(err)
 	}
-	if again := st.FlagLocation(store.FlagSlow); again.Token == loc.Token || FlagDirProblem(st, again) != nil || FlagDirProblem(st, loc) == nil {
-		t.Fatalf("set again: %+v %v %v", again, FlagDirProblem(st, again), FlagDirProblem(st, loc))
+	// set again, it is the same storage, and keeps its marker
+	if again := st.FlagLocation(store.FlagSlow); again != loc || FlagDirProblem(st, again) != nil {
+		t.Fatalf("set again: %+v, was %+v; %v", again, loc, FlagDirProblem(st, again))
+	}
+	if ms, _ := filepath.Glob(filepath.Join(got, ".archivis-*")); len(ms) != 1 {
+		t.Fatalf("setting it again left files there: %v", ms)
+	}
+	// a marker the catalogue doesn't know (from another catalogue, or the
+	// other location's) is replaced
+	for _, token := range []string{strings.Repeat("0", 32), other.Token} {
+		os.WriteFile(filepath.Join(got, StorageMarker), []byte(markerText+"token: "+token+"\n"), 0o644)
+		if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
+			t.Fatal(err)
+		}
+		if now := st.FlagLocation(store.FlagSlow); now.Token == token || now.Token == loc.Token || FlagDirProblem(st, now) != nil {
+			t.Fatalf("an unknown marker kept: %+v; %v", now, FlagDirProblem(st, now))
+		}
 	}
 }
 
@@ -1954,6 +1968,55 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		goes(t, f) // the same storage, though its marker is new
+	})
+	for _, table := range []string{"meta", "flag_moving"} {
+		t.Run("the same location set again, after a try that failed to save to "+table, func(t *testing.T) {
+			f, left := setup(t)
+			os.Remove(left)
+			for _, on := range []string{"INSERT", "UPDATE"} {
+				if _, err := f.st.DB.Exec(`CREATE TRIGGER full_` + on + ` BEFORE ` + on + ` ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true)
+			if table == "meta" && err == nil {
+				t.Fatal("the save did not fail: the test tests nothing")
+			}
+			f.st.DB.Exec(`DROP TRIGGER full_INSERT`)
+			f.st.DB.Exec(`DROP TRIGGER full_UPDATE`)
+			if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+				t.Fatal(err)
+			}
+			goes(t, f)
+		})
+	}
+	t.Run("its location set for the other kind of move", func(t *testing.T) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "b"})
+		f.flag("a.jpg", store.FlagDelete)
+		_, left := f.stoppedCopy("a.jpg", store.FlagDelete)
+		f.flag("a.jpg", store.FlagSlow)
+		trash := f.st.FlagLocation(store.FlagDelete)
+		// a copy of its marker elsewhere is not it, while it is in use
+		dir := filepath.Dir(f.cold)
+		for _, d := range []string{"cold2", "trash2"} {
+			os.Mkdir(filepath.Join(dir, d), 0o755)
+		}
+		b, _ := os.ReadFile(filepath.Join(f.trash, StorageMarker))
+		os.WriteFile(filepath.Join(dir, "cold2", StorageMarker), b, 0o644)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, filepath.Join(dir, "cold2"), true); err != nil || f.st.FlagLocation(store.FlagSlow).Token == trash.Token {
+			t.Fatalf("two locations with one marker: %v", err)
+		}
+		// deleted files go elsewhere now, and it is for slow storage: the
+		// same folder, so what is in it can still be told
+		if _, err := SetFlagDir(f.st, store.FlagDelete, filepath.Join(dir, "trash2"), true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetFlagDir(f.st, store.FlagSlow, f.trash, true); err != nil {
+			t.Fatal(err)
+		}
+		if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.Failed) != 0 || len(f.movesStarted()) != 0 || f.path(f.ids["a.jpg"]) != left {
+			t.Fatalf("not settled and moved: %+v; noted %+v", a, f.movesStarted())
+		}
 	})
 	t.Run("a link in the way", func(t *testing.T) {
 		f, left := setup(t)
