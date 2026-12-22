@@ -154,9 +154,6 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 					}
 					m, _ := r.RowsAffected()
 					res.FeedbackMoved += int(m)
-					if err := moveSetPlaces(tx, c.id, twin); err != nil {
-						return err
-					}
 					// a hand-given name that found no face on the twin (none
 					// overlapping, or faces not detected there) would be lost
 					// with the copy: keep it
@@ -169,6 +166,11 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 					if lost > 0 {
 						res.Kept++
 						continue
+					}
+					// the copy goes: its places in sets are its twin's now (not
+					// before, or a set would hold a kept copy and its twin both)
+					if err := moveSetPlaces(tx, c.id, twin); err != nil {
+						return err
 					}
 				}
 				if _, err := tx.Exec(`DELETE FROM photos WHERE id = ?`, c.id); err != nil {
