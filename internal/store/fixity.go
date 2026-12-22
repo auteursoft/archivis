@@ -80,6 +80,18 @@ func noteRot(tx *sql.Tx, got, fingerprint string, at int64, id int64, path strin
 	return err
 }
 
+// A failed check that found other content, of a photo with no marker that
+// is its own: none made for its record, and none from before records were
+// kept (which stands for any file). Another photo's marker for the same
+// two contents is not this one's. fixityCarry gives each such photo its
+// marker, as far as the check tells: its record, and its date as catalogued.
+const (
+	fixityUncarried = ` FROM fixity x WHERE x.ok = 0 AND length(x.got) = 32 AND x.got != x.fingerprint
+		AND NOT EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = x.got AND r.fingerprint = x.fingerprint AND r.photo_id IN (0, x.photo_id))`
+	fixityCarry = `INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime, photo_id)
+		SELECT x.got, x.fingerprint, x.checked_at, COALESCE((SELECT p.mtime FROM photos p WHERE p.id = x.photo_id), 0), x.photo_id` + fixityUncarried
+)
+
 // ToVerify is a photo to check, with its place in the queue (Key: when it
 // was last checked with its content, or tried and could not be, whichever
 // is later; 0 for never, and for one whose check failed; then ID).
@@ -338,6 +350,12 @@ func (s *Store) AcceptFixity(id int64, fingerprint string) error {
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, fingerprint, ?, 1, '' FROM photos WHERE id = ? AND fingerprint = ?`,
 		time.Now().Unix(), id, fingerprint); err != nil {
+		return err
+	}
+	// a marker from before records were kept stood for every file failed
+	// that way, and went with this one: the others, whose own checks still
+	// say so, get markers of their own
+	if _, err := tx.Exec(fixityCarry); err != nil {
 		return err
 	}
 	return tx.Commit()

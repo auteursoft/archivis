@@ -1016,3 +1016,96 @@ func TestFixityMarkerIsNoCheckOfAnotherPhoto(t *testing.T) {
 		t.Fatalf("then the edited photo reads checked at %d, ok %v (%v)", at, ok, err)
 	}
 }
+
+// An earlier failure is carried over for its own photo: another photo's
+// marker for the same two contents does not stand in for it. A photo
+// failed before markers were kept, and indexed again as it is, is a
+// failure once the catalogue is opened, whatever other markers there are.
+func TestOpenCarriesEachPhotosFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('a'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('a'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	one, two := rs[0].Photo.ID, rs[1].Photo.ID
+	for _, id := range []int64{one, two} {
+		if err := st.RecordFixity(id, full('a'), full('x')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the second's failure as an earlier catalogue held it: its check
+	// alone, no marker
+	if _, err := st.DB.Exec(`DELETE FROM fixity_rot WHERE photo_id = ?`, two); err != nil {
+		t.Fatal(err)
+	}
+	st.Save([]*Result{{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('x'), Version: SchemaVersion}}})
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if at, ok, err := st.FixityOf(two); err != nil || at == 0 || ok {
+		t.Fatalf("the photo failed earlier, indexed again as it is, reads checked at %d, ok %v (%v): want a failure", at, ok, err)
+	}
+	if at, ok, err := st.FixityOf(one); err != nil || at == 0 || ok {
+		t.Fatalf("the other: %d %v %v", at, ok, err)
+	}
+	var n int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM fixity_rot`).Scan(&n)
+	if n != 2 {
+		t.Fatalf("%d markers, want one for each photo", n)
+	}
+}
+
+// Accepting one photo whose failure is known only by a marker from before
+// files were kept (it stands for any file) leaves the other photos failed
+// the same way failed: each keeps a marker of its own.
+func TestAcceptFixityKeepsOthersOfAnEarlierMarker(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('a'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('a'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	one, two := rs[0].Photo.ID, rs[1].Photo.ID
+	for _, id := range []int64{one, two} {
+		if err := st.RecordFixity(id, full('a'), full('x')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{`DELETE FROM fixity_rot`,
+		`INSERT INTO fixity_rot (got, fingerprint, found_at) VALUES ('` + full('x') + `', '` + full('a') + `', 5)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Save([]*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('x'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('x'), Version: SchemaVersion}},
+	})
+	if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 2 {
+		t.Fatalf("before: %+v %v", s, err)
+	}
+	if err := st.AcceptFixity(one, full('x')); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, err := st.FixityOf(one); err != nil || at == 0 || !ok {
+		t.Fatalf("the accepted one: %d %v %v", at, ok, err)
+	}
+	if at, ok, err := st.FixityOf(two); err != nil || at == 0 || ok {
+		t.Fatalf("the other, not accepted, reads checked at %d, ok %v (%v): want still a failure", at, ok, err)
+	}
+}

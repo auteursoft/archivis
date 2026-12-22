@@ -449,15 +449,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
 	}
-	// failures recorded before fixity_rot was kept. Looked for first: an
-	// open with nothing to carry over writes nothing, so it doesn't wait
-	// for (or fail on) another process that is writing
-	const earlier = ` FROM fixity x WHERE x.ok = 0 AND length(x.got) = 32 AND x.got != x.fingerprint
-		AND NOT EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = x.got AND r.fingerprint = x.fingerprint)`
+	// failures recorded before fixity_rot was kept, each for its own photo.
+	// Looked for first: an open with nothing to carry over writes nothing,
+	// so it doesn't wait for (or fail on) another process that is writing
 	var one int
-	if db.QueryRow(`SELECT 1`+earlier+` LIMIT 1`).Scan(&one) == nil {
-		if _, err := db.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime, photo_id)
-			SELECT x.got, x.fingerprint, x.checked_at, COALESCE((SELECT p.mtime FROM photos p WHERE p.id = x.photo_id), 0), x.photo_id` + earlier); err != nil {
+	if db.QueryRow(`SELECT 1`+fixityUncarried+` LIMIT 1`).Scan(&one) == nil {
+		if _, err := db.Exec(fixityCarry); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrating catalogue: %w", err)
 		}
