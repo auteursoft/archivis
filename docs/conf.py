@@ -31,7 +31,7 @@ smartquotes = False
 
 # The navigation (left sidebar), added to the home page by _ext/includes.py.
 archivis_nav = [
-    ("Getting started", ["getting-started/install", "First steps <getting-started/first-steps>",
+    ("Getting started", ["Install <getting-started/install>", "First steps <getting-started/first-steps>",
                          "getting-started/hardware"]),
     ("Setting it up for good", ["Overview <deploy/index>", "deploy/macos", "deploy/ubuntu",
                                 "deploy/other-devices", "deploy/backups", "deploy/updating",

@@ -10,5 +10,8 @@ See the [README](../README.md).
 - **Every command and flag:** the [command reference](reference/commands.md).
 - **How well it works,** measured against ground truth: the [validation report](about/validation.md).
 
-Archivis runs on your own computer. Your photos are only ever read, never
-changed, and nothing leaves your machine.
+Archivis runs on your own computer, and nothing leaves your machine. It
+never alters your photos. It moves one only if it is
+[flagged for slow storage or for deletion](using/settings.md#flags-and-slow-storage),
+and then only once an admin has decided (where there are accounts) and you
+have set where such photos go.

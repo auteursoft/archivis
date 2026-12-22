@@ -485,13 +485,35 @@ class ConfTest(unittest.TestCase):
         # the real pages from the real guides, as a build starts: every section on one page, every
         # link to something that is there, and every Markdown file at the top a guide or left out
         conf = self.conf
-        root = os.path.abspath(os.path.join(DOCS, conf["archivis_root"]))
-        site, pages = assemble(DOCS, root, conf["archivis_repo"], conf["archivis_branch"],
-                               conf["archivis_guides"], conf["archivis_left_out"])
+        site, pages = self.real()
         self.assertEqual(sorted(site.sources), sorted(conf["archivis_guides"]))
         self.assertIn("SECURITY.md", conf["archivis_left_out"])  # another project's policy still
         nav = [d.split("<")[-1].rstrip(">").strip() + ".md" for _, docs in conf["archivis_nav"] for d in docs]
         self.assertEqual(sorted(set(pages) - {"index.md"} - set(nav)), [])  # each assembled page is in the menu
+
+    def real(self):
+        conf = self.conf
+        return assemble(DOCS, os.path.abspath(os.path.join(DOCS, conf["archivis_root"])), conf["archivis_repo"],
+                        conf["archivis_branch"], conf["archivis_guides"], conf["archivis_left_out"])
+
+    def test_the_install_page_starts_with_the_clone(self):
+        # README.md's Install is read on GitHub, in the clone; the site's reader has none yet
+        _, pages = self.real()
+        install = pages["getting-started/install.md"]
+        clone = install.find(f"git clone {self.conf['archivis_repo']}.git\n")
+        self.assertNotEqual(clone, -1, install[:400])
+        for later in ["go build -o archivis ./cmd/archivis", "from this folder", "skip the clone"]:
+            self.assertLess(clone, install.index(later), later)
+
+    def test_the_home_page_says_when_a_photo_is_moved(self):
+        site, _ = self.real()
+        own = " ".join(" ".join(l.text for l in site.pages["index.md"].lines if not l.source).split())
+        self.assertNotIn("only ever read", own)  # flagged photos are moved (flags apply, index --apply-flags)
+        self.assertIn("moves one only", own)
+        # and its link to how lands on the section
+        self.assertIn("(using/settings.md#flags-and-slow-storage)", own)
+        self.assertEqual(site.where[("DEPLOY.md", "flags-and-slow-storage")],
+                         ("using/settings.md", "flags-and-slow-storage"))
 
     def test_dashes_stay_as_written(self):
         # a command's summary is prose: "--face IMAGE" must not become an en dash
