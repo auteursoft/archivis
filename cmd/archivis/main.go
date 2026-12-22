@@ -40,6 +40,7 @@ Commands:
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
   people       list | add NAME FACE_ID... | match | rename | merge | delete
+  verify       read photos again and check their content against the catalogue
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist
@@ -258,7 +259,7 @@ func commands() map[string]func(*globals, []string) error {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots,
+		"roots": runRoots, "verify": runVerify,
 	}
 }
 
@@ -373,6 +374,7 @@ func runIndex(g *globals, args []string) error {
 	noMatch := fs.Bool("no-match", false, "don't auto-label people after indexing")
 	minBytes := fs.Int64("min-bytes", 4096, "skip files smaller than this many bytes (icons, tiny thumbnails)")
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
+	verify := fs.Duration("verify", 0, "afterwards, spend up to this long (e.g. 30m) reading photos again and comparing their content with the catalogue, the ones checked longest ago first; the run ends with an error if a photo is found corrupted or can't be read (archivis verify does it on demand)")
 	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)
@@ -463,12 +465,16 @@ func runIndex(g *globals, args []string) error {
 	if *backfill > 0 && ctx.Err() == nil {
 		backfillMUSIQ(ctx, cat.Store, eng.MUSIQ, time.Now().Add(*backfill), max(1, *workers/2), os.Stderr)
 	}
-	if ctx.Err() == nil {
-		release() // indexing is done: another index run may start while this regroups
-		regroupAndMark(ctx, g.data, cat.Store)
+	var check func() error
+	if *verify > 0 {
+		check = func() error { return verifyAfterIndex(ctx, cat.Store, *verify, os.Stderr) }
 	}
+	verifyErr := checkThenRegroup(ctx, release, check, func() { regroupAndMark(ctx, g.data, cat.Store) })
 	st, _ := cat.Store.Stats()
 	fmt.Fprintf(os.Stderr, "catalogue: %d photos, %d faces, %d people\n", st.Photos, st.Faces, st.People)
+	if verifyErr != nil {
+		return fmt.Errorf("indexing finished, but checking files (--verify) failed: %w", verifyErr)
+	}
 	return nil
 }
 
@@ -576,6 +582,7 @@ func filterFlags(fs *flag.FlagSet) *store.Filter {
 	fs.StringVar(&f.Faces, "faces", "", "any | none | 1 | group")
 	fs.StringVar(&f.Mono, "mono", "", "only | exclude black & white")
 	fs.StringVar(&f.Source, "source", "", "photos (no memes or screenshots) | camera | saved | memes")
+	fs.StringVar(&f.Copies, "copies", "", "one (no other copy of its content catalogued) | many")
 	fs.IntVar(&f.Year, "year", 0, "year taken")
 	fs.IntVar(&f.YearFrom, "year-from", 0, "taken in this year or later")
 	fs.IntVar(&f.YearTo, "year-to", 0, "taken in this year or earlier")
@@ -964,6 +971,27 @@ func markScreenshots(ctx context.Context, st *store.Store) int {
 		fmt.Fprintf(os.Stderr, "sources: %d photos are screenshots by Apple Photos\n", n)
 	}
 	return n
+}
+
+// checkThenRegroup ends an index run that was not stopped. Its index lock
+// goes first: indexing is done, and another index run may start while
+// this one checks files (check, index --verify; nil for none), which can
+// take as long as it was given, and works out the groups. A check is
+// recorded only for a photo still catalogued as it was listed, so it needs
+// no lock (see Verify). A run that was stopped does neither, and keeps its
+// lock until it ends.
+func checkThenRegroup(ctx context.Context, release func(), check func() error, regroup func()) (checkErr error) {
+	if ctx.Err() != nil {
+		return nil
+	}
+	release()
+	if check != nil {
+		checkErr = check()
+	}
+	if ctx.Err() == nil {
+		regroup()
+	}
+	return checkErr
 }
 
 // regroupAndMark works out the groups and folders, then marks Apple
