@@ -1992,3 +1992,79 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 		stays(t, f, left, "can't be checked now")
 	})
 }
+
+// A file like the photo's, at the same place in another location (another
+// drive where the first one was), is not what the stopped run left: it is
+// not removed, not put back in the photo's place, not taken for the photo
+// moved.
+func TestApplyFlagsStoppedMoveNotAnotherDrivesFile(t *testing.T) {
+	// a.jpg was being moved to slow storage; its drive was then swapped
+	// for another, set in its place, with a copy of a.jpg of its own
+	setup := func(t *testing.T) (*flagMoveFixture, string) {
+		f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "b.jpg": "b"})
+		f.flag("a.jpg", store.FlagSlow)
+		_, left := f.stoppedCopy("a.jpg", store.FlagSlow)
+		fi, _ := os.Stat(f.src("a.jpg"))
+		os.Rename(f.cold, f.cold+".drive")
+		os.MkdirAll(filepath.Dir(left), 0o755)
+		os.WriteFile(left, []byte("aaa"), 0o644)
+		os.Chtimes(left, fi.ModTime(), fi.ModTime())
+		if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+			t.Fatal(err)
+		}
+		return f, left
+	}
+	kept := func(t *testing.T, f *flagMoveFixture, left string, a FlagApply) {
+		t.Helper()
+		if ms := f.movesStarted(); !exists(left) || len(ms) != 1 || ms[0].To != left || f.path(f.ids["a.jpg"]) != f.src("a.jpg") {
+			t.Fatalf("its file there: %v; noted %+v; catalogued at %s; %+v", exists(left), ms, f.path(f.ids["a.jpg"]), a)
+		}
+	}
+	t.Run("flagged the other way, the photo in its place", func(t *testing.T) {
+		f, left := setup(t)
+		f.flag("a.jpg", store.FlagDelete)
+		a := f.apply(FlagApplyOptions{})
+		kept(t, f, left, a)
+		if !exists(f.src("a.jpg")) || len(a.Failed) == 0 || !strings.Contains(a.Failed[0].Why, "another location is at") {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("flagged the other way, the photo gone from its place", func(t *testing.T) {
+		f, left := setup(t)
+		f.flag("a.jpg", store.FlagDelete)
+		os.Remove(f.src("a.jpg"))
+		a := f.apply(FlagApplyOptions{})
+		kept(t, f, left, a)
+		if exists(f.src("a.jpg")) || len(a.Failed) == 0 || !strings.Contains(a.Failed[0].Why, "another location is at") {
+			t.Fatalf("the other drive's file put in its place: %+v", a)
+		}
+	})
+	t.Run("still flagged, the photo gone from its place", func(t *testing.T) {
+		f, left := setup(t)
+		os.Remove(f.src("a.jpg"))
+		a := f.apply(FlagApplyOptions{})
+		kept(t, f, left, a)
+		if a.Finished != 0 || len(a.Failed) != 1 || !strings.Contains(a.Failed[0].Why, "another location is at") || strings.Contains(a.Failed[0].Why, "prune") {
+			t.Fatalf("the other drive's file taken for the photo: %+v", a)
+		}
+		// the first drive back: the move is finished
+		os.Rename(f.cold, f.cold+".new")
+		os.Rename(f.cold+".drive", f.cold)
+		if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+			t.Fatal(err)
+		}
+		if a := f.apply(FlagApplyOptions{}); a.Finished != 1 || f.path(f.ids["a.jpg"]) != left {
+			t.Fatalf("not finished: %+v", a)
+		}
+	})
+	t.Run("still flagged, the photo in its place", func(t *testing.T) {
+		f, left := setup(t)
+		a := f.apply(FlagApplyOptions{})
+		kept(t, f, left, a)
+		// with nothing at its place there, it moves to the new drive
+		os.Remove(left)
+		if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || f.path(f.ids["a.jpg"]) != left || len(f.movesStarted()) != 0 {
+			t.Fatalf("not moved to the new drive: %+v", a)
+		}
+	})
+}

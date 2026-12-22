@@ -449,7 +449,9 @@ type MoveStarted struct {
 	Photo    int64
 	Kind     int // FlagSlow or FlagDelete
 	From, To string
-	Token    string // of the location To is in ("" if noted before this was)
+	// Token is that of the location To is in, or "" for a move noted by a
+	// version of Archivis that did not record it.
+	Token string
 }
 
 // StartMove notes that the photo's file is about to be moved from from to
@@ -464,9 +466,9 @@ func (s *Store) StartMove(photo int64, kind int, from, to string) error {
 	return err
 }
 
-// RetokenMoves has the moves noted to the location with the token old be
-// to the one with the token now: the same storage, its marker written
-// again.
+// RetokenMoves changes the token recorded with moves under way from old to
+// now. Setting a location again writes a new marker file in it, with a new
+// token; the storage is the same, so moves noted to it still are.
 func (s *Store) RetokenMoves(old, now string) error {
 	_, err := s.DB.Exec(`UPDATE flag_moving SET token = ? WHERE token = ? AND token <> ''`, now, old)
 	return err
