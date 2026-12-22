@@ -350,3 +350,31 @@ func TestParsePacketLimits(t *testing.T) {
 		t.Fatalf("%q %v", side, err)
 	}
 }
+
+// A photo whose name is so long that NAME.EXT.xmp can be no file's name has
+// no such sidecar: looking for one fails, but not as a lookup that could
+// not be made, so the photo's metadata is read, and its NAME.xmp found.
+func TestSidecarOfALongName(t *testing.T) {
+	dir := t.TempDir()
+	stem := filepath.Join(dir, strings.Repeat("n", 248))
+	photo := stem + ".jpg" // 252 long: with .xmp, longer than the 255 a name may be
+	if err := os.WriteFile(photo, jpegWith(darktable, nil), 0o644); err != nil {
+		t.Skipf("no names this long here: %v", err)
+	}
+	if _, err := os.Stat(photo + ".xmp"); err == nil || os.IsNotExist(err) {
+		t.Skipf("a name of 256 is not too long here: %v", err)
+	}
+	if side, fi, err := Sidecar(photo); side != "" || fi != nil || err != nil {
+		t.Fatalf("no sidecar: %q %v", side, err)
+	}
+	m, side, err := Read(photo)
+	if err != nil || side != "" || m.Rating == nil || *m.Rating != -1 {
+		t.Fatalf("%+v %q %v", m, side, err)
+	}
+	if err := os.WriteFile(stem+".xmp", []byte(lightroom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, side, err := Read(photo); err != nil || side != stem+".xmp" || m.Title != "Place de la République" {
+		t.Fatalf("with its NAME.xmp: %+v %q %v", m, side, err)
+	}
+}

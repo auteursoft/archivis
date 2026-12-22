@@ -402,14 +402,15 @@ const MaxSidecar = 16 << 20
 
 // Sidecar is the sidecar a photo has now ("" for none), with its file info.
 // A lookup that fails otherwise than "not there" (no access, a link loop, an
-// I/O error) is an error: it is not known to have none.
+// I/O error) is an error: it is not known to have none. A name too long to
+// be a file's (a long photo name with .xmp added) is not there.
 func Sidecar(path string) (string, os.FileInfo, error) {
 	for _, s := range Sidecars(path) {
 		fi, err := os.Stat(s)
 		switch {
 		case err == nil && fi.Mode().IsRegular():
 			return s, fi, nil
-		case err != nil && !os.IsNotExist(err):
+		case err != nil && !os.IsNotExist(err) && !nameTooLong(err):
 			return "", nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
 		}
 	}
