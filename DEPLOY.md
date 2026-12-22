@@ -880,6 +880,11 @@ archivis verify status       # how much is checked, what failed, photos with onl
   `--force`, then say so: `archivis verify accept /path/to/photo.jpg`. The
   file is read once more, and from then on is checked against what it
   holds now.
+- A photo that is there, with its size and date as catalogued, and can't
+  be read (a failing drive, usually) is a failure as well: the command
+  fails, and `verify status` and the photo's page say that it could not be
+  read, and why. Check the drive, and restore the photo from a backup if
+  it stays so. It is tried again first in every run.
 - A photo edited since it was indexed (its size or date changed) is not a
   failure: the next index reads it again.
 - A missing photo, or one on a drive that isn't plugged in, is skipped and

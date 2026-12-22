@@ -15,7 +15,7 @@ import (
 // date changed) is the next index's to read again, not a failure; a file
 // whose size and date are as catalogued but whose content is not has been
 // corrupted (or altered without its date changing), and only a backup can
-// bring it back. It stays corrupted when the index reads it again and
+// bring it back; so has one that is there and can't be read. It stays corrupted when the index reads it again and
 // catalogues what it holds now: until its content is back, or its owner
 // accepts what it holds (Accept).
 
@@ -40,8 +40,14 @@ type VerifyResult struct {
 	Corrupt    []VerifyProblem // content changed with size and date as catalogued
 	Changed    int             // edited since indexed (the next index reads them)
 	Missing    int             // not there (deleted, or a drive not mounted)
-	Unreadable []VerifyProblem
+	Unreadable []VerifyProblem // could not be looked at (tried again another time)
+	// ReadErrors: there, with size and date as catalogued, and could not be
+	// read (a failing drive): failures, recorded
+	ReadErrors []VerifyProblem
 }
+
+// Failed says how many photos the run found corrupted or could not read.
+func (r VerifyResult) Failed() int { return len(r.Corrupt) + len(r.ReadErrors) }
 
 // Verify checks the photos checked longest ago (or never), oldest first,
 // recording each result. Photos below a folder that is not there (a drive
@@ -105,17 +111,25 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 			}
 			ok := false
 			var got, want string
+			var readErr error
 			if absentDir(v.Path, absent) {
 				res.Missing++
 			} else if _, ok = same(); ok {
-				var err error
-				got, want, err = contentOf(v, was)
-				if err != nil {
-					res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
-					ok = false
-				} else {
-					_, ok = same()
+				got, want, readErr = contentOf(v, was)
+				// still there and as catalogued, after reading or failing
+				// to: else it is gone or edited meanwhile (a drive
+				// unplugged, say), not a file that can't be read
+				if _, ok = same(); !ok {
+					readErr = nil
 				}
+			}
+			if readErr != nil {
+				res.ReadErrors = append(res.ReadErrors, VerifyProblem{v.Path, readErr.Error()})
+				logf("CAN'T BE READ: %s: %v\n", v.Path, readErr)
+				if err := st.RecordUnreadable(v.ID, v.Fingerprint, readErr.Error()); err != nil {
+					return res, err
+				}
+				continue
 			}
 			if !ok {
 				if err := st.TriedFixity(v.ID); err != nil {

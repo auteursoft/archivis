@@ -154,3 +154,59 @@ func TestVerifyCommandEdgesOnly(t *testing.T) {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
 }
+
+// A photo that is there and can't be read is an error in what verify
+// prints, fails the command, and is listed by verify status as its own
+// kind of failure.
+func TestVerifyCommandReadError(t *testing.T) {
+	g, root, ids := flagsCatalogue(t)
+	p := filepath.Join(root, "a.jpg")
+	res := indexer.VerifyResult{Checked: 1, OK: 1, ReadErrors: []indexer.VerifyProblem{{Path: p, Why: "input/output error"}}}
+	var out strings.Builder
+	reportVerify(&out, res, nil)
+	if !strings.Contains(out.String(), "error: verify: "+p) || !strings.Contains(out.String(), "input/output error") || strings.Contains(out.String(), "warning") {
+		t.Fatalf("reported:\n%s", out.String())
+	}
+	if err := verifyFailed(res); err == nil || !strings.Contains(err.Error(), "1 photo could not be read") {
+		t.Fatalf("a run with a photo not read ends with %v", err)
+	}
+	res.Corrupt = []indexer.VerifyProblem{{Path: p, Why: "changed"}, {Path: p, Why: "changed"}}
+	if err := verifyFailed(res); err == nil || !strings.Contains(err.Error(), "2 photos are corrupted") || !strings.Contains(err.Error(), "1 photo could not be read") {
+		t.Fatalf("a run with both ends with %v", err)
+	}
+	if err := verifyFailed(indexer.VerifyResult{Checked: 1, OK: 1, Changed: 1, Missing: 1, Unreadable: res.ReadErrors}); err != nil {
+		t.Fatalf("a run with nothing wrong ends with %v", err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		ph, _ := st.Photo(ids["a.jpg"])
+		if err := st.RecordUnreadable(ph.ID, ph.Fingerprint, "input/output error"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	status, err := verifyOut(t, func() error { return runVerify(g, []string{"status"}) })
+	if err != nil || !strings.Contains(status, "2 photos; 0 checked") || !strings.Contains(status, "no photo's content was found changed") ||
+		!strings.Contains(status, "1 photo was there and could not be read") || !strings.Contains(status, "UNREADABLE  "+p) || !strings.Contains(status, "input/output error") || strings.Contains(status, "CORRUPT") {
+		t.Fatalf("status: %v\n%s", err, status)
+	}
+}
+
+// End to end, where a file can be made unreadable (not as root, nor on
+// Windows): verify fails, and says which photo.
+func TestVerifyCommandUnreadableFile(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	p := filepath.Join(root, "a.jpg")
+	fi, _ := os.Stat(p)
+	if err := os.Chmod(p, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o644) })
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	if f, err := os.Open(p); err == nil {
+		f.Close()
+		t.Skip("files can't be made unreadable here (running as root, or on Windows)")
+	}
+	out, err := verifyOut(t, func() error { return runVerify(g, nil) })
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || !strings.Contains(out, "error: verify: "+p) {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

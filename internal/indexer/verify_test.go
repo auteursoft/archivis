@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -406,5 +407,62 @@ func TestVerifyLegacyMatchIsEdgesOnly(t *testing.T) {
 	}
 	if s, _ := f.st.FixityStatusOf(""); s.Failed != 1 || s.Edges != 0 || s.Checked != 2 {
 		t.Fatalf("status with the failure: %+v", s)
+	}
+}
+
+// A file that is there, with its size and date as catalogued, and can't be
+// read (a failing drive) is a failure, recorded: not a photo passed over.
+func TestVerifyReadErrorIsAFailure(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "bad.jpg": "bbbb", "went.jpg": "cccc"})
+	bad, went := f.src("bad.jpg"), f.src("went.jpg")
+	old := fingerprintOf
+	t.Cleanup(func() { fingerprintOf = old })
+	fingerprintOf = func(path string, size int64, want string) (string, error) {
+		switch path {
+		case bad:
+			return "", errors.New("read " + path + ": input/output error")
+		case went: // its drive unplugged while it was read
+			os.Remove(path)
+			return "", errors.New("read " + path + ": input/output error")
+		}
+		return old(path, size, want)
+	}
+	res, err := Verify(context.Background(), f.st, VerifyOptions{})
+	if at, ok, _ := f.st.FixityOf(f.ids["bad.jpg"]); at == 0 || ok {
+		t.Fatalf("the file that can't be read: recorded %d %v, want a failure", at, ok)
+	}
+	if err != nil || res.Checked != 1 || res.OK != 1 || res.Missing != 1 || len(res.ReadErrors) != 1 || res.ReadErrors[0].Path != bad || res.Failed() != 1 || len(res.Unreadable) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, _, _ := f.st.FixityOf(f.ids["went.jpg"]); at != 0 {
+		t.Fatal("a file gone while it was read is recorded as checked")
+	}
+	if x, err := f.st.Fixity(f.ids["bad.jpg"]); err != nil || x.OK || !strings.Contains(x.Error, "input/output error") {
+		t.Fatalf("recorded %+v %v", x, err)
+	}
+	if x, _ := f.st.Fixity(f.ids["a.jpg"]); !x.OK || x.Error != "" {
+		t.Fatalf("the photo read: %+v", x)
+	}
+	// not a photo checked, nor one whose content changed
+	s, err := f.st.FixityStatusOf("")
+	if err != nil || s.Checked != 1 || s.Unread != 1 || s.Failed != 0 || s.Checked7 != 1 {
+		t.Fatalf("status %+v %v", s, err)
+	}
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 1 || fs[0].Path != bad || !strings.Contains(fs[0].Error, "input/output error") {
+		t.Fatalf("failures: %+v", fs)
+	}
+	// tried again first in the next run; read, it is a photo checked
+	if q, _ := f.st.VerifyQueue("", 1<<40, store.ToVerify{}, 10); len(q) != 3 || q[0].ID != f.ids["bad.jpg"] || q[0].Key != 0 {
+		t.Fatalf("queue: %+v", q)
+	}
+	fingerprintOf = old
+	if res, err := verifyLater(t, f.st); err != nil || res.OK != 2 || res.Failed() != 0 {
+		t.Fatalf("readable again: %+v %v", res, err)
+	}
+	if x, _ := f.st.Fixity(f.ids["bad.jpg"]); !x.OK || x.Error != "" {
+		t.Fatalf("readable again: %+v", x)
+	}
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 0 {
+		t.Fatalf("failures left: %+v", fs)
 	}
 }

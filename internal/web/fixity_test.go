@@ -54,3 +54,22 @@ func TestPhotoPageEdgesOnlyCheck(t *testing.T) {
 		t.Fatal("shown as a check of its content")
 	}
 }
+
+// A photo whose file was there and could not be read says so on its page.
+func TestPhotoPageUnreadable(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	fp := strings.Repeat("7", 32)
+	r := &store.Result{Photo: store.Photo{Path: "/fx/bad.jpg", Size: 1, MTime: 1, Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := cat.Store.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.Store.RecordUnreadable(r.Photo.ID, fp, "input/output error"); err != nil {
+		t.Fatal(err)
+	}
+	b := &browser{t: t, h: s.Handler()}
+	page := b.do("GET", fmt.Sprintf("/photo/%d", r.Photo.ID), nil).Body.String()
+	mustContain(t, "a photo that could not be read", page, "could not be read", "input/output error")
+	if strings.Contains(page, "its content changed on disk") || strings.Contains(page, "content as catalogued") {
+		t.Fatal("shown as checked, or as changed")
+	}
+}

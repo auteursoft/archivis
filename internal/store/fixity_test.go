@@ -400,3 +400,43 @@ func TestFixityQueueFailedFirst(t *testing.T) {
 		t.Fatalf("once good: %+v", q)
 	}
 }
+
+// A catalogue made before a check recorded why a file could not be read
+// gains the column when it is opened.
+func TestFixityUnreadableInEarlierCatalogue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "e.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	st.RecordFixity(r.Photo.ID, full('1'), "")
+	if _, err := st.DB.Exec(`ALTER TABLE fixity DROP COLUMN error`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if x, err := st.Fixity(r.Photo.ID); err != nil || !x.OK || x.Error != "" {
+		t.Fatalf("the check recorded before: %+v %v", x, err)
+	}
+	if err := st.RecordUnreadable(r.Photo.ID, full('1'), "input/output error"); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := st.Fixity(r.Photo.ID); err != nil || x.At == 0 || x.OK || x.Error != "input/output error" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	// its content found changed is not that kind
+	st.RecordFixity(r.Photo.ID, full('1'), full('x'))
+	if x, _ := st.Fixity(r.Photo.ID); x.OK || x.Error != "" {
+		t.Fatalf("a content failure: %+v", x)
+	}
+	if s, _ := st.FixityStatusOf(""); s.Failed != 1 || s.Unread != 0 || s.Checked != 1 {
+		t.Fatalf("status: %+v", s)
+	}
+}

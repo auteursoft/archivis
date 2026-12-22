@@ -760,6 +760,8 @@ type photoData struct {
 	// CheckedEdges: only its size and edges were compared (it is catalogued
 	// with an earlier, partial fingerprint)
 	CheckedEdges bool
+	// CheckedError: its file was there and could not be read (why)
+	CheckedError string
 }
 
 type metricRow struct {
@@ -787,7 +789,7 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 	errs.note("copies", err)
 	fx, err := s.cat.Store.Fixity(id)
 	errs.note("content check", err)
-	d.CheckedAt, d.CheckedOK, d.CheckedEdges = fx.At, fx.OK, fx.Edges
+	d.CheckedAt, d.CheckedOK, d.CheckedEdges, d.CheckedError = fx.At, fx.OK, fx.Edges, fx.Error
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

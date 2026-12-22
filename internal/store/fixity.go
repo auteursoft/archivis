@@ -32,6 +32,9 @@ const (
 	// the check that passed compared size and edges only: p is catalogued
 	// with the earlier fingerprint (24 digits), which is of no more
 	fixityEdges = `COALESCE(` + fixityMine + ` AND x.ok AND length(x.fingerprint) = 24, 0)`
+	// the check that failed could not read the file (it found no other
+	// content): no check of its content either
+	fixityUnread = `COALESCE(` + fixityMine + ` AND x.ok = 0 AND x.error != '', 0)`
 	// when (NULL: never)
 	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE r.got = p.fingerprint) END)`
 )
@@ -116,6 +119,18 @@ func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
 	return tx.Commit()
 }
 
+// RecordUnreadable records a check of the photo id, catalogued with
+// fingerprint, that could not read its file though it was there with its
+// size and date as catalogued (why: the error): a failure of its own kind.
+func (s *Store) RecordUnreadable(id int64, fingerprint, why string) error {
+	if why == "" {
+		why = "it can't be read"
+	}
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got, error) SELECT id, ?, ?, 0, '', ? FROM photos WHERE id = ?`,
+		fingerprint, time.Now().Unix(), why, id)
+	return err
+}
+
 // RotOf lists what the content got was found in place of: the fingerprints
 // photos were catalogued with when a check found got in their files.
 func (s *Store) RotOf(got string) ([]string, error) {
@@ -171,13 +186,17 @@ type Fixity struct {
 	// catalogued with the earlier fingerprint, which is of no more): damage
 	// elsewhere in the file would not show, so this is no check of its content
 	Edges bool
+	// Error: the file was there and could not be read (why): a failure,
+	// with nothing compared
+	Error string
 }
 
 // Fixity is the photo id's last check.
 func (s *Store) Fixity(id int64) (Fixity, error) {
 	var f Fixity
-	err := s.DB.QueryRow(`SELECT COALESCE(`+fixityAt+`, 0), COALESCE(`+fixityChecked+` AND NOT `+fixityFailed+`, 0), `+fixityEdges+`
-		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id WHERE p.id = ?`, id).Scan(&f.At, &f.OK, &f.Edges)
+	err := s.DB.QueryRow(`SELECT COALESCE(`+fixityAt+`, 0), COALESCE(`+fixityChecked+` AND NOT `+fixityFailed+`, 0), `+fixityEdges+`,
+		CASE WHEN `+fixityUnread+` THEN x.error ELSE '' END
+		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id WHERE p.id = ?`, id).Scan(&f.At, &f.OK, &f.Edges, &f.Error)
 	if err != nil && strings.Contains(err.Error(), "no rows") {
 		return Fixity{}, nil
 	}
@@ -192,15 +211,17 @@ func (s *Store) FixityOf(id int64) (checked int64, ok bool, err error) {
 	return f.At, f.OK, err
 }
 
-// FixityFailure is a photo whose content no longer matches.
+// FixityFailure is a photo whose content no longer matches, or whose file
+// could not be read (Error: why).
 type FixityFailure struct {
 	ID        int64
 	Path      string
 	CheckedAt int64
+	Error     string
 }
 
 // FixityFailures lists the photos whose last check found their content
-// changed (with size and date as catalogued).
+// changed (with size and date as catalogued), or could not read them.
 func (s *Store) FixityFailures(limit int) ([]FixityFailure, error) {
 	return s.FixityFailuresUnder("", limit)
 }
@@ -217,7 +238,7 @@ func (s *Store) FixityFailuresUnder(dir string, limit int) ([]FixityFailure, err
 		}
 		where = " AND (" + strings.Join(parts, " OR ") + ")"
 	}
-	rows, err := s.DB.Query(`SELECT p.id, p.path, `+fixityAt+` FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id
+	rows, err := s.DB.Query(`SELECT p.id, p.path, `+fixityAt+`, CASE WHEN `+fixityUnread+` THEN x.error ELSE '' END FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id
 		WHERE `+fixityFailed+where+` ORDER BY 3 DESC, p.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -226,7 +247,7 @@ func (s *Store) FixityFailuresUnder(dir string, limit int) ([]FixityFailure, err
 	var out []FixityFailure
 	for rows.Next() {
 		var f FixityFailure
-		if err := rows.Scan(&f.ID, &f.Path, &f.CheckedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.Path, &f.CheckedAt, &f.Error); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -242,6 +263,7 @@ type FixityStatus struct {
 	Edges    int   // compared by size and edges only (Fixity.Edges): not in Checked
 	Since    int64 // the oldest of those checks (0: none)
 	Failed   int   // whose content no longer matches
+	Unread   int   // whose file was there and could not be read: not in Checked or Failed
 	OneCopy  int   // with no other copy of their content catalogued (as CopiesOf)
 	Checked7 int   // checked in the last 7 days
 }
@@ -259,14 +281,15 @@ func (s *Store) FixityStatusOf(dir string) (FixityStatus, error) {
 		where = "WHERE " + strings.Join(parts, " OR ")
 	}
 	err := s.DB.QueryRow(`SELECT COUNT(*),
-		COALESCE(SUM(`+fixityChecked+` AND NOT `+fixityEdges+`), 0),
+		COALESCE(SUM(`+fixityChecked+` AND NOT `+fixityEdges+` AND NOT `+fixityUnread+`), 0),
 		COALESCE(SUM(`+fixityEdges+`), 0),
-		COALESCE(MIN(CASE WHEN NOT `+fixityEdges+` THEN `+fixityAt+` END), 0),
-		COALESCE(SUM(`+fixityFailed+`), 0),
+		COALESCE(MIN(CASE WHEN NOT `+fixityEdges+` AND NOT `+fixityUnread+` THEN `+fixityAt+` END), 0),
+		COALESCE(SUM(`+fixityFailed+` AND NOT `+fixityUnread+`), 0),
+		COALESCE(SUM(`+fixityUnread+`), 0),
 		COALESCE(SUM(length(p.fingerprint) != 32 OR NOT EXISTS (SELECT 1 FROM photos q WHERE q.fingerprint = p.fingerprint AND q.id != p.id)), 0),
-		COALESCE(SUM(NOT `+fixityEdges+` AND `+fixityAt+` >= ?1), 0)
+		COALESCE(SUM(NOT `+fixityEdges+` AND NOT `+fixityUnread+` AND `+fixityAt+` >= ?1), 0)
 		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id `+where, args...).
-		Scan(&st.Photos, &st.Checked, &st.Edges, &st.Since, &st.Failed, &st.OneCopy, &st.Checked7)
+		Scan(&st.Photos, &st.Checked, &st.Edges, &st.Since, &st.Failed, &st.Unread, &st.OneCopy, &st.Checked7)
 	return st, err
 }
 
