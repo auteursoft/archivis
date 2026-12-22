@@ -449,7 +449,7 @@ func (s *Store) FeedbackSummary() (FeedbackSummary, error) {
 	if err != nil {
 		return out, err
 	}
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT photo_id, rater FROM aesthetic_feedback WHERE excluded_at > 0)`).Scan(&out.Excluded); err != nil {
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.photo_id, f.rater FROM aesthetic_feedback f WHERE ` + leftOutSQL + `)`).Scan(&out.Excluded); err != nil {
 		return out, err
 	}
 	s.DB.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM aesthetic_feedback`).Scan(&out.LastAt)

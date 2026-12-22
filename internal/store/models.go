@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 )
 
@@ -10,19 +12,59 @@ import (
 // judgement of a rater, out of training (kept on record, and restorable);
 // keep a named face that looked unlike the person's others.
 
+// ErrFeedbackChanged is returned when a judgement to leave out is no longer
+// the one that counts for its rater and photo.
+var ErrFeedbackChanged = errors.New("judged again since")
+
 // ExcludeFeedback leaves the judgements ids (each, its rater's every
-// judgement of that photo) out of training, as decided by by. It returns
-// how many judgements (rater and photo) it left out.
+// judgement of that photo so far) out of training, as decided by by. It
+// returns how many judgements (rater and photo) it left out; ids that are
+// left out already, or are no judgement, count for nothing.
+//
+// Each id must be the judgement that counts for its rater and photo now
+// (as LatestFeedback takes it). The list it was picked from may be hours
+// old: if the rater has judged the photo again since, the new judgement is
+// not the one that was looked at. Then nothing is left out, of any id, and
+// the error is an ErrFeedbackChanged.
 func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
-	return s.markFeedback(ids, time.Now().Unix(), by)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	at := time.Now().Unix()
+	n := 0
+	for _, id := range ids {
+		var photo, excluded int64
+		var rater string
+		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && excluded > 0) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		var counts int64
+		if err := tx.QueryRow(`SELECT COALESCE(
+			(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND rating IS NOT NULL AND excluded_at = 0),
+			(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND excluded_at = 0))`,
+			photo, rater, photo, rater).Scan(&counts); err != nil {
+			return 0, err
+		}
+		if counts != id {
+			return 0, fmt.Errorf("%w: judgement %d is no longer the one that counts for %s and photo %d (that is %d)", ErrFeedbackChanged, id, rater, photo, counts)
+		}
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = ?, excluded_by = ? WHERE photo_id = ? AND rater = ?`, at, by, photo, rater); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, tx.Commit()
 }
 
-// IncludeFeedback takes those judgements back into training.
+// IncludeFeedback takes those judgements (each, its rater's every
+// judgement of that photo) back into training.
 func (s *Store) IncludeFeedback(ids []int64) (int, error) {
-	return s.markFeedback(ids, 0, "")
-}
-
-func (s *Store) markFeedback(ids []int64, at int64, by string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -39,9 +81,9 @@ func (s *Store) markFeedback(ids []int64, at int64, by string) (int, error) {
 			int64sToAny(chunk)...).Scan(&pairs); err != nil {
 			return 0, err
 		}
-		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = ?, excluded_by = ?
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = 0, excluded_by = ''
 			WHERE (photo_id, rater) IN (SELECT photo_id, rater FROM aesthetic_feedback WHERE id IN (`+placeholders(len(chunk))+`))`,
-			append([]any{at, by}, int64sToAny(chunk)...)...); err != nil {
+			int64sToAny(chunk)...); err != nil {
 			return 0, err
 		}
 		n += pairs
@@ -49,13 +91,25 @@ func (s *Store) markFeedback(ids []int64, at int64, by string) (int, error) {
 	return n, tx.Commit()
 }
 
+// leftOutSQL is true of a judgement f left out of training whose rater has
+// not judged the photo again since: a judgement given after one was left
+// out counts in training, and the pair is then not left out any more.
+const leftOutSQL = `f.excluded_at > 0 AND NOT EXISTS (SELECT 1 FROM aesthetic_feedback g
+	WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at = 0)`
+
 // ExcludedFeedback lists the judgements left out of training: each
-// rater's latest of each photo, newest left out first.
+// rater's judgement of each photo that counted when it was left out
+// (their latest rating, or without one their latest verdict), newest left
+// out first. A photo its rater has judged again since is not listed: that
+// judgement counts.
 func (s *Store) ExcludedFeedback(limit int) ([]Feedback, error) {
 	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
 		COALESCE(f.models, ''), f.created_at, f.excluded_at, f.excluded_by
-		FROM aesthetic_feedback f WHERE f.excluded_at > 0 AND f.id = (SELECT MAX(g.id) FROM aesthetic_feedback g
-			WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at > 0)
+		FROM aesthetic_feedback f WHERE `+leftOutSQL+` AND f.id = COALESCE(
+			(SELECT MAX(g.id) FROM aesthetic_feedback g
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL),
+			(SELECT MAX(g.id) FROM aesthetic_feedback g
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater))
 		ORDER BY f.excluded_at DESC, f.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

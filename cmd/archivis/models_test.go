@@ -201,3 +201,33 @@ func TestSuspectsDoesNotRecommendLeavingOutTheMajority(t *testing.T) {
 		t.Errorf("a rater hurts, yet:\n%s", out)
 	}
 }
+
+// aesthetic exclude refuses a judgement whose rater has judged the photo
+// again since, and says so; the new judgement stays in training.
+func TestExcludeRefusesAJudgementReplacedSince(t *testing.T) {
+	g, _, ids := flagsCatalogue(t)
+	var shown, again int64
+	withStore(t, g, func(st *store.Store) {
+		if _, err := st.DB.Exec(`INSERT OR REPLACE INTO photo_clip (photo_id, clip) VALUES (?, ?)`, ids["a.jpg"], make([]byte, 1024)); err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []*int64{&shown, &again} {
+			var err error
+			if *id, err = st.AddFeedback(store.Feedback{PhotoID: ids["a.jpg"], Rater: "ann", Rating: sql.NullFloat64{Float64: float64(2 + 7*i), Valid: true}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	_, err := stdout(t, func() error { return runAesthetic(g, []string{"exclude", fmt.Sprint(shown)}) })
+	if !errors.Is(err, store.ErrFeedbackChanged) || !strings.Contains(err.Error(), "nothing was left out") {
+		t.Fatalf("exclude a judgement replaced since: %v", err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if fb, _, err := st.LatestFeedback("ann"); err != nil || len(fb) != 1 || fb[0].ID != again {
+			t.Fatalf("in training: %+v %v", fb, err)
+		}
+	})
+	if out, err := stdout(t, func() error { return runAesthetic(g, []string{"exclude", fmt.Sprint(again)}) }); err != nil || !strings.Contains(out, "excluded 1 judgements") {
+		t.Fatalf("exclude the judgement that counts: %q %v", out, err)
+	}
+}

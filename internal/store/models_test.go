@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"testing"
 )
 
@@ -195,5 +196,116 @@ func TestExcludedRaterCanTrainTheirOwn(t *testing.T) {
 		if f.Rater != "zed" || f.ID == zed[0] {
 			t.Fatalf("zed's own: %+v", f)
 		}
+	}
+}
+
+// feedbackFixture is n photos that can be trained on, and a way to add a
+// judgement of one (a rating, or with rating < 0 the verdict "high").
+func feedbackFixture(t *testing.T, n int) (*Store, []Photo, func(photo int64, rater string, rating float64) int64) {
+	t.Helper()
+	st, ps := flagFixture(t, n)
+	for _, p := range ps {
+		if _, err := st.DB.Exec(`INSERT INTO photo_clip (photo_id, clip) VALUES (?, ?)`, p.ID, make([]byte, 1024)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st, ps, func(photo int64, rater string, rating float64) int64 {
+		t.Helper()
+		f := Feedback{PhotoID: photo, Rater: rater, Rating: sql.NullFloat64{Float64: rating, Valid: true}}
+		if rating < 0 {
+			f = Feedback{PhotoID: photo, Rater: rater, Verdict: "high", Shown: 6}
+		}
+		id, err := st.AddFeedback(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+}
+
+// A judgement is left out as the admin saw it. The list it was picked from
+// may be hours old: if its rater has judged the photo again since, so that
+// another judgement counts now, nothing is left out (the new judgement is
+// not the one the admin looked at), and the caller is told.
+func TestExcludeFeedbackOnlyTheJudgementShown(t *testing.T) {
+	st, ps, add := feedbackFixture(t, 3)
+	inTraining := func(rater string) map[int64]int64 { // photo -> judgement
+		t.Helper()
+		fb, _, err := st.LatestFeedback(rater)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[int64]int64{}
+		for _, f := range fb {
+			out[f.PhotoID] = f.ID
+		}
+		return out
+	}
+	shown := add(ps[0].ID, "ann", 2) // the check lists it
+	again := add(ps[0].ID, "ann", 9) // then ann rates the photo again
+	n, err := st.ExcludeFeedback([]int64{shown}, "root")
+	if !errors.Is(err, ErrFeedbackChanged) || n != 0 {
+		t.Errorf("left out %d by a judgement replaced since: %v", n, err)
+	}
+	if got := inTraining("ann")[ps[0].ID]; got != again {
+		t.Fatalf("ann's new rating was left out with the one the admin saw: in training %d, not %d", got, again)
+	}
+	if ex, _ := st.ExcludedFeedback(10); len(ex) != 0 {
+		t.Fatalf("left out: %+v", ex)
+	}
+	// one of several refused: none is left out
+	other := add(ps[1].ID, "ann", 4)
+	if n, err := st.ExcludeFeedback([]int64{other, shown}, "root"); !errors.Is(err, ErrFeedbackChanged) || n != 0 || len(inTraining("ann")) != 2 {
+		t.Fatalf("one of two replaced since: left out %d, %v; in training %v", n, err, inTraining("ann"))
+	}
+	// the one that counts now can be left out; again changes nothing
+	if n, err := st.ExcludeFeedback([]int64{again}, "root"); err != nil || n != 1 {
+		t.Fatalf("the judgement that counts: %d %v", n, err)
+	}
+	if _, ok := inTraining("ann")[ps[0].ID]; ok {
+		t.Fatal("still in training")
+	}
+	if n, err := st.ExcludeFeedback([]int64{again, 99999}, "root"); err != nil || n != 0 {
+		t.Fatalf("left out already, and no such judgement: %d %v", n, err)
+	}
+	// a verdict after a rating never counted beside it, and does not come
+	// in its place: the rating is still the judgement that counts
+	rated := add(ps[2].ID, "bob", 8)
+	add(ps[2].ID, "bob", -1)
+	if n, err := st.ExcludeFeedback([]int64{rated}, "root"); err != nil || n != 1 || len(inTraining("bob")) != 0 {
+		t.Fatalf("a rating with a later verdict: %d %v; in training %v", n, err, inTraining("bob"))
+	}
+	// a verdict replaced by a newer verdict
+	v1 := add(ps[1].ID, "cy", -1)
+	v2 := add(ps[1].ID, "cy", -1)
+	if _, err := st.ExcludeFeedback([]int64{v1}, "root"); !errors.Is(err, ErrFeedbackChanged) || inTraining("cy")[ps[1].ID] != v2 {
+		t.Fatalf("a verdict replaced since: %v; in training %v", err, inTraining("cy"))
+	}
+}
+
+// What is listed (and counted) as left out is what is left out: once the
+// rater judges the photo again, that judgement counts in training, and
+// the pair is no longer listed with its old value.
+func TestExcludedFeedbackListsWhatIsLeftOut(t *testing.T) {
+	st, ps, add := feedbackFixture(t, 2)
+	a := add(ps[0].ID, "ann", 2)
+	b := add(ps[1].ID, "ann", 3)
+	if n, err := st.ExcludeFeedback([]int64{a, b}, "root"); err != nil || n != 2 {
+		t.Fatalf("left out %d: %v", n, err)
+	}
+	if ex, _ := st.ExcludedFeedback(10); len(ex) != 2 {
+		t.Fatalf("listed: %+v", ex)
+	}
+	again := add(ps[0].ID, "ann", 7)
+	fb, _, _ := st.LatestFeedback("ann")
+	if len(fb) != 1 || fb[0].ID != again {
+		t.Fatalf("in training: %+v", fb)
+	}
+	ex, err := st.ExcludedFeedback(10)
+	if err != nil || len(ex) != 1 || ex[0].ID != b {
+		t.Fatalf("listed as left out, though ann's new rating of the photo counts: %+v %v", ex, err)
+	}
+	if sum, _ := st.FeedbackSummary(); sum.Excluded != 1 {
+		t.Fatalf("%d judgements counted as left out, 1 is", sum.Excluded)
 	}
 }

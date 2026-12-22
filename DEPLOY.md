@@ -1311,8 +1311,12 @@ page lists:
     the numbers, and recommend nothing.
 
   **Leave it out** takes a judgement (that rater's every judgement of that
-  photo) or a rater out of training. It stays on record under *Left out
-  of training*, with who left it out, and **Take back** restores it.
+  photo so far) or a rater out of training. It stays on record under *Left
+  out of training*, with who left it out, and **Take back** restores it.
+  If the rater has judged the photo again since the check, nothing is
+  left out and the page says so (as `aesthetic exclude` does): check
+  again. A judgement the rater gives after one was left out counts, and
+  the photo is then no longer listed as left out.
   Train again afterwards. On the server: `archivis aesthetic suspects`,
   `aesthetic exclude ID... | --rater NAME`, `aesthetic include …`,
   `aesthetic excluded`.

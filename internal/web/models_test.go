@@ -537,3 +537,53 @@ func TestModelsStaleFaceForm(t *testing.T) {
 		t.Fatalf("still named: %+v", fs[0])
 	}
 }
+
+// Leave it out acts on the judgement the page showed. If its rater has
+// judged the photo again since the check, nothing is left out and the page
+// says so; and a judgement left out whose rater judges the photo again is
+// no longer listed as left out, since the new judgement counts.
+func TestModelsStaleExclusion(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	zed := judgedPhotos(t, cat, 30)
+	b := &browser{t: t, h: s.Handler()}
+	shown, _, err := cat.Store.LatestFeedback("zed")
+	if err != nil || len(shown) == 0 || shown[0].ID != zed[0] {
+		t.Fatalf("zed's judgements: %v %v", shown, err)
+	}
+	inTraining := func() int {
+		t.Helper()
+		fb, _, err := cat.Store.LatestFeedback("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(fb)
+	}
+	// zed rates the photo again after the page listed the first rating
+	again, err := cat.Store.AddFeedback(store.Feedback{PhotoID: shown[0].PhotoID, Rater: "zed", Rating: sql.NullFloat64{Float64: 5, Valid: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := b.do("POST", "/admin/models/exclude", url.Values{"id": {fmt.Sprint(zed[0])}})
+	if inTraining() != 30 {
+		t.Fatalf("zed's new rating was left out with the one the page showed: %d in training", inTraining())
+	}
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "done=judged-again") {
+		t.Fatalf("a stale exclusion: %d to %q", rec.Code, rec.Header().Get("Location"))
+	}
+	mustContain(t, "the notice", b.do("GET", "/admin/models?done=judged-again", nil).Body.String(), "Nothing was left out", "Check the feedback again")
+	// the rating that counts now is left out, and listed with its value
+	if rec := b.do("POST", "/admin/models/exclude", url.Values{"id": {fmt.Sprint(again)}}); rec.Code != http.StatusSeeOther ||
+		!strings.Contains(rec.Header().Get("Location"), "done=excluded") || inTraining() != 29 {
+		t.Fatalf("exclude: %d to %q; %d in training", rec.Code, rec.Header().Get("Location"), inTraining())
+	}
+	mustContain(t, "left out", b.do("GET", "/admin/models", nil).Body.String(), "1 judgements left out", `<b>zed</b>: 5`,
+		`action="/admin/models/include"><input type="hidden" name="id" value="`+fmt.Sprint(again)+`"`)
+	// zed rates it once more: that counts, and nothing is listed as left out
+	if _, err := cat.Store.AddFeedback(store.Feedback{PhotoID: shown[0].PhotoID, Rater: "zed", Rating: sql.NullFloat64{Float64: 6, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	page := b.do("GET", "/admin/models", nil).Body.String()
+	if inTraining() != 30 || strings.Contains(page, "Left out of training") || strings.Contains(page, "judgements left out") {
+		t.Fatalf("%d in training; the page lists a judgement as left out: %v", inTraining(), strings.Contains(page, "Left out of training"))
+	}
+}

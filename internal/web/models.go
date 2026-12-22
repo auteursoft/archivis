@@ -406,6 +406,12 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 				_, err = st.ExcludeFeedback(ids, who)
 			}
 			done = "excluded"
+			if errors.Is(err, store.ErrFeedbackChanged) {
+				// the page showed another judgement than counts now
+				log.Printf("%s: aesthetic feedback not left out: %v", who, err)
+				modelsDone(w, r, "judged-again")
+				return
+			}
 		} else {
 			if raterName != "" {
 				err = st.IncludeRater(raterName)

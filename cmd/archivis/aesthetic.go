@@ -33,7 +33,9 @@ active models.
                                   rater out is recommended only when the others
                                   together have more judgements)
   aesthetic exclude ID...         leave judgements out of training (the IDs
-  aesthetic exclude --rater NAME  suspects lists), or every one of a rater
+  aesthetic exclude --rater NAME  suspects lists), or every one of a rater;
+                                  an ID whose rater has judged the photo
+                                  again since is refused
   aesthetic include ID...         take them back (or --rater NAME)
   aesthetic excluded              list what is left out
 Also on the web interface's Models page.`)
@@ -213,6 +215,9 @@ Also on the web interface's Models page.`)
 			n, err = st.ExcludeFeedback(ids, who)
 		} else {
 			n, err = st.IncludeFeedback(ids)
+		}
+		if errors.Is(err, store.ErrFeedbackChanged) {
+			return fmt.Errorf("%w: nothing was left out (archivis aesthetic suspects lists the judgements as they are now)", err)
 		}
 		if err != nil {
 			return err
