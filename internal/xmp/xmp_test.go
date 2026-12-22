@@ -3,11 +3,14 @@ package xmp
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/xml"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Lightroom-style sidecar: properties as attributes and as elements, an
@@ -244,6 +247,106 @@ func TestReadOversizedSidecar(t *testing.T) {
 		t.Fatalf("not found: %q", s)
 	}
 	if _, side, err := Read(photo); err == nil || side != big || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("%q %v", side, err)
+	}
+}
+
+// within fails the test if fn takes longer than d (fn is then left running:
+// the test says so at once rather than hang).
+func within(t *testing.T, d time.Duration, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { fn(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s took more than %v", what, d)
+	}
+}
+
+// Region lists nested in the regions of region lists are not walked again
+// for every list and every region above them (which took the cube of their
+// number: minutes for a packet of a few hundred kilobytes): a list's regions
+// are the items of its own Bag or Seq, and a list within a region is no
+// part of that region.
+func TestRegionsNestedLists(t *testing.T) {
+	const n = 3000
+	root := &node{}
+	at := root
+	for i := 0; i < n; i++ {
+		list := &node{name: xml.Name{Space: nsMWGRS, Local: "RegionList"}}
+		bag := &node{name: xml.Name{Space: nsRDF, Local: "Bag"}}
+		li := &node{name: xml.Name{Space: nsRDF, Local: "li"}, attrs: []xml.Attr{{Name: xml.Name{Space: nsMWGRS, Local: "Name"}, Value: fmt.Sprint("person ", i)}}}
+		at.children = append(at.children, list)
+		list.children = append(list.children, bag)
+		bag.children = append(bag.children, li)
+		at = li
+	}
+	var got []Region
+	within(t, 10*time.Second, fmt.Sprint("reading ", n, " nested region lists"), func() { got = regions(root) })
+	if len(got) != 1 || got[0] != (Region{Name: "person 0"}) {
+		t.Fatalf("%d regions, the first %+v", len(got), got[:min(len(got), 1)])
+	}
+
+	// as a packet: one nested deeper than any real packet is refused
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/">` +
+		strings.Repeat(`<mwg-rs:RegionList><rdf:Bag><rdf:li mwg-rs:Name="x">`, n) + strings.Repeat(`</rdf:li></rdf:Bag></mwg-rs:RegionList>`, n) + `</rdf:Description></rdf:RDF></x:xmpmeta>`
+	var err error
+	within(t, 10*time.Second, fmt.Sprint("reading a packet of ", n, " nested region lists"), func() { _, err = ParsePacket([]byte(p)) })
+	if err == nil || !strings.Contains(err.Error(), "nested") {
+		t.Fatalf("a packet nested %d deep: %v", 3*n, err)
+	}
+}
+
+// A region's list is read where the schema puts it: the items of the
+// RegionList's Bag or Seq. A list in a region (or an item deeper in) names
+// nobody.
+func TestRegionsOfTheListOnly(t *testing.T) {
+	inner := `<mwg-rs:Extensions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>
+	   <rdf:li rdf:parseType="Resource"><mwg-rs:Name>Nested Person</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>
+	  </rdf:Bag></mwg-rs:RegionList></mwg-rs:Extensions>`
+	p := strings.Replace(lightroom, `<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>`, `<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>`+inner, 1)
+	m, err := ParsePacket([]byte(p))
+	if err != nil || len(m.People) != 1 || m.People[0].Name != "Ada Lovelace" || !near(m.People[0].X, 0.4) || !near(m.People[0].W, 0.2) {
+		t.Fatalf("%+v %v", m.People, err)
+	}
+	// a Seq is a list as a Bag is
+	seq := strings.NewReplacer(`<mwg-rs:RegionList><rdf:Bag>`, `<mwg-rs:RegionList><rdf:Seq>`, `</rdf:Bag></mwg-rs:RegionList>`, `</rdf:Seq></mwg-rs:RegionList>`).Replace(lightroom)
+	if m, err := ParsePacket([]byte(seq)); err != nil || len(m.People) != 1 || m.People[0].Name != "Ada Lovelace" {
+		t.Fatalf("a Seq: %+v %v", m.People, err)
+	}
+}
+
+// A packet of more elements than any real one has, or nested deeper, is an
+// error rather than memory without end (a 15 MB sidecar of empty elements
+// took 1.4 GB): at the limits it is read.
+func TestParsePacketLimits(t *testing.T) {
+	head := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:format="kept">`
+	tail := `</rdf:Description></rdf:RDF></x:xmpmeta>`
+	const wrap = 3 // the elements of head
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a/>", maxNodes-wrap) + tail)); err != nil {
+		t.Fatalf("%d elements: %v", maxNodes, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a/>", maxNodes-wrap+1) + tail)); err == nil || !strings.Contains(err.Error(), "elements") {
+		t.Fatalf("%d elements: %v", maxNodes+1, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a>", maxDepth-wrap) + strings.Repeat("</a>", maxDepth-wrap) + tail)); err != nil {
+		t.Fatalf("nested %d deep: %v", maxDepth, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a>", maxDepth-wrap+1) + strings.Repeat("</a>", maxDepth-wrap+1) + tail)); err == nil || !strings.Contains(err.Error(), "nested") {
+		t.Fatalf("nested %d deep: %v", maxDepth+1, err)
+	}
+	// never closed: as deep
+	if _, err := ParsePacket([]byte(strings.Repeat("<a>", maxDepth+1))); err == nil {
+		t.Fatal("elements never closed were read")
+	}
+
+	// such a sidecar is an error that names it, not a photo that says nothing
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	os.WriteFile(photo, jpegWith(darktable, nil), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.xmp"), []byte(strings.Repeat("<a/>", maxNodes+1)), 0o644)
+	if _, side, err := Read(photo); err == nil || side != filepath.Join(dir, "a.xmp") || !strings.Contains(err.Error(), "a.xmp") || !strings.Contains(err.Error(), "elements") {
 		t.Fatalf("%q %v", side, err)
 	}
 }
