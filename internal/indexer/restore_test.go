@@ -1218,3 +1218,62 @@ func TestRestoredPhotoIsNotDeletedAgain(t *testing.T) {
 		t.Fatalf("the restored photo was deleted again: %+v", a)
 	}
 }
+
+// A deleted photo's folder in the delete location replaced by a link: what
+// the link leads to says nothing of the deleted copy. It is not found gone
+// (the folder linked to does not hold it), one found gone before is not
+// found back (the folder linked to holds a file of its name), and nothing
+// is forgotten while that is so.
+func TestForgetGoneDeletedLooksThroughNoLink(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("2024/a.jpg")
+	f.st.CancelRestore(id)
+	folder := filepath.Dir(gone)
+	kept := folder + ".kept"
+	if err := os.Rename(folder, kept); err != nil {
+		t.Fatal(err)
+	}
+	outside := realTempDir(t)
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	now := time.Now()
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt != 0 {
+		t.Fatalf("found gone through a link: %+v", d)
+	}
+	later := now.Add(store.KeepDeleted + time.Hour)
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 0 {
+		t.Fatalf("forgotten on what a link leads to: %d %v", n, err)
+	}
+	// the real folder back, its file removed: found gone
+	os.Remove(folder)
+	os.Rename(kept, folder)
+	os.Remove(gone)
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt == 0 {
+		t.Fatalf("not found gone: %+v", d)
+	}
+	// the folder replaced by a link again, to one holding a file of its
+	// name: not found back, and held however long ago it was found gone
+	os.RemoveAll(folder)
+	os.WriteFile(filepath.Join(outside, filepath.Base(gone)), []byte("zzzz"), 0o644)
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 0 {
+		t.Fatalf("forgotten while its folder is a link: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt == 0 {
+		t.Fatalf("found back through a link, or forgotten: %+v", d)
+	}
+	// the link removed: gone, and long enough ago
+	os.Remove(folder)
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 1 {
+		t.Fatalf("with the link gone: %d %v", n, err)
+	}
+}

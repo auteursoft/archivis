@@ -624,7 +624,8 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 // location's can't be told, and none of its photos is forgotten while that
 // is so); a restore under way is never forgotten, nor a
 // photo whose file can't be looked for now (a lookup that fails otherwise
-// than "not there"), though it was found gone before. It returns how many
+// than "not there", or a link in the place of one of its folders), though
+// it was found gone before. It returns how many
 // were forgotten.
 func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 	loc := st.FlagLocation(store.FlagDelete)
@@ -647,15 +648,20 @@ func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 			}
 			continue
 		}
-		_, err := lstatDeleted(d.DeletedPath)
+		// looked for through real folders only: what a link put in a
+		// folder's place leads to says nothing of the deleted copy
+		err := folderUnder(loc.Dir, filepath.Dir(d.DeletedPath), false)
+		if err == nil {
+			_, err = lstatDeleted(d.DeletedPath)
+		}
 		switch {
 		case err == nil && d.GoneAt != 0:
 			err = st.SetDeletedGone(d.ID, 0) // back again
 		case os.IsNotExist(err) && d.GoneAt == 0:
 			err = st.SetDeletedGone(d.ID, now.Unix())
 		case err != nil && !os.IsNotExist(err):
-			// no access, an I/O error, a folder replaced by a file: the
-			// lookup tells nothing
+			// no access, an I/O error, a folder replaced by a file or a
+			// link: the lookup tells nothing
 			if d.GoneAt != 0 {
 				hold = append(hold, d.ID)
 			}

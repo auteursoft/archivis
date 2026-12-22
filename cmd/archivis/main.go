@@ -433,7 +433,7 @@ func runIndex(g *globals, args []string) error {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: restoring photos from the delete location: %v (retried on the next run)\n", err)
 		}
-		reportRestores(os.Stderr, res)
+		reportRestores(os.Stderr, res, false)
 	}
 	ctx, cancel := signalContext()
 	defer cancel()

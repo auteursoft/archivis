@@ -179,14 +179,19 @@ func flagsStatus(st *store.Store, w io.Writer) error {
 	return nil
 }
 
-// reportRestores says what moving photos back from the delete location did.
-func reportRestores(w io.Writer, r indexer.RestoreResult) {
+// reportRestores says what moving photos back from the delete location did
+// or, in a dry run, would do.
+func reportRestores(w io.Writer, r indexer.RestoreResult, dryRun bool) {
 	if len(r.Restored) > 0 {
-		fmt.Fprintf(w, "flags: moved %d photos back from the delete location", len(r.Restored))
+		verb, then := "moved", "the index catalogues them with what they had been given"
+		if dryRun {
+			verb, then = "would move", "the index would then catalogue them with what they had been given"
+		}
+		fmt.Fprintf(w, "flags: %s %d photos back from the delete location", verb, len(r.Restored))
 		if r.Sidecars > 0 {
 			fmt.Fprintf(w, ", with %d sidecar files", r.Sidecars)
 		}
-		fmt.Fprintln(w, " (the index catalogues them with what they had been given)")
+		fmt.Fprintf(w, " (%s)\n", then)
 	}
 	for _, x := range r.Waiting {
 		fmt.Fprintf(w, "flags: restore of %s waits: %s\n", x.Path, x.Why)
@@ -238,7 +243,7 @@ func applyFlags(ctx context.Context, st *store.Store, o indexer.FlagApplyOptions
 	}
 	list("flags: left", a.Skipped)
 	list("error: flags: could not move", a.Failed)
-	reportRestores(w, a.Restores)
+	reportRestores(w, a.Restores, o.DryRun)
 	if a.Forgotten > 0 {
 		fmt.Fprintf(w, "flags: forgot what was kept for %d deleted photos whose files left the delete location more than %d days ago\n", a.Forgotten, int(store.KeepDeleted.Hours()/24))
 	}

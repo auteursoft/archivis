@@ -80,14 +80,24 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 // The report of restores says how many sidecars came back with the photos.
 func TestReportRestoresCountsSidecars(t *testing.T) {
 	var b strings.Builder
-	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}, Sidecars: 2})
+	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}, Sidecars: 2}, false)
 	if !strings.Contains(b.String(), "moved 1 photos back from the delete location, with 2 sidecar files (") {
 		t.Fatal(b.String())
 	}
 	b.Reset()
-	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}})
+	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}}, false)
 	if strings.Contains(b.String(), "sidecar") {
 		t.Fatal(b.String())
+	}
+}
+
+// In a dry run nothing was moved back, and the report says what would be.
+func TestReportRestoresOfADryRun(t *testing.T) {
+	var b strings.Builder
+	reportRestores(&b, indexer.RestoreResult{Restored: []string{"/pics/a.jpg"}, Sidecars: 2}, true)
+	got := b.String()
+	if !strings.Contains(got, "flags: would move 1 photos back from the delete location") || strings.Contains(got, "flags: moved") {
+		t.Fatalf("a dry run reads as done: %s", got)
 	}
 }
 
