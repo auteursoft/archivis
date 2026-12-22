@@ -558,3 +558,38 @@ func TestBackfillMetaSaysWhatItLeft(t *testing.T) {
 		t.Fatalf("again: %d %v", n, err)
 	}
 }
+
+// A photo found unchanged whose sidecar changed has only its metadata read
+// again. If its file is replaced between the walk and that read, what is
+// read is the other file's: it is not recorded for this photo, whose record
+// the next index run replaces. Still the file the walk saw, it is recorded.
+func TestMetaOnlyNotForAFileReplacedMeanwhile(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	a := filepath.Join(r.root, "a.jpg")
+	write(t, a, withXMP(t, "../imageio/testdata/coffee.jpg", packet("Coffee", "drink")), day)
+	ix := r.run()
+	id := r.id(a)
+	seen, err := os.Stat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// still the file the walk saw: read
+	if o := ix.process(job{path: a, info: seen, metaOnly: true, id: id}); o.err != nil || o.metaFor != id || o.meta == nil || o.meta.Title != "Coffee" {
+		t.Fatalf("unchanged: %+v (meta %+v)", o, o.meta)
+	}
+	astro := withXMP(t, "../imageio/testdata/astronaut.jpg", packet("Moon walk", "space"))
+	for what, put := range map[string]func(){
+		"another picture, another date": func() { write(t, a, astro, day.Add(time.Hour)) },
+		"another picture, its date":     func() { write(t, a, astro, day) },
+		"gone":                          func() { os.Remove(a) },
+	} {
+		put()
+		if o := ix.process(job{path: a, info: seen, metaOnly: true, id: id}); o.err != nil || o.metaFor != id || o.meta != nil {
+			t.Fatalf("%s: metadata read for the photo: %+v (meta %+v)", what, o, o.meta)
+		}
+	}
+	if m := r.meta(a); m == nil || m.Title != "Coffee" {
+		t.Fatalf("the photo's recorded metadata: %+v", m)
+	}
+}

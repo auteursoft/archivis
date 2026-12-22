@@ -211,3 +211,4 @@ table.users form { margin: 0; display: inline; }
 .flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }
 .filemeta td.caption { white-space: pre-wrap; }
+.exif .warn { color: var(--ok); } .exif .bad { color: var(--bad); }
