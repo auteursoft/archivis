@@ -35,6 +35,12 @@ everything runs locally, nothing leaves your machine.
   as one "iPhone" album. Memes and screenshots (no camera in the metadata,
   and they look like one) are left out unless asked for. Each account stars the
   photos it likes and lists them under Starred.
+* **Reads what your files say about themselves.** Titles, captions,
+  headlines, keywords, ratings, colour labels, places, creators and named
+  faces written by Lightroom, Capture One, Photo Mechanic, digiKam or
+  darktable (embedded XMP, IPTC, and `.xmp` sidecars) show on each photo's
+  page, and the Words and Keyword filters find photos by them. A sidecar that
+  changes is read again by the next index; the files are never written.
 * **Built for scale.** Parallel, incremental and resumable indexing (Ctrl-C any
   time, rerun to continue). Moved/renamed files and byte-identical copies are
   recognised by content fingerprint and not re-analysed. RAW files are read via
@@ -121,6 +127,8 @@ archivis index --prune /Volumes/Archive1 /Volumes/Archive2   # index, then forge
 archivis quality backfill   # MUSIQ-score photos indexed before it was installed (or nightly: index --backfill 2h)
 archivis flags set-cold /Volumes/Cold/archivis   # where photos flagged "slow storage" go (set-delete: "delete")
 archivis flags apply --dry-run   # what the flags would move (apply moves it; nightly: index --apply-flags)
+archivis list --keyword protest --words "paris march"   # keywords and words the files carry
+archivis meta backfill --for 2h   # read them for photos catalogued before (meta show FILE: one file)
 archivis stats ; archivis errors
 archivis inspect --previews ~/Desktop/check /Volumes/Card/DCIM   # what Archivis reads from your camera's files
 ```

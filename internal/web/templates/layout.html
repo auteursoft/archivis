@@ -241,6 +241,9 @@
   </label>
   <label>Camera <input type="text" name="camera" value="{{$p.camera}}" size="8"></label>
   <label>Path <input type="text" name="path" value="{{$p.path}}" size="10"></label>
+  <label title="Words in what the files say about themselves: title, headline, caption, keywords, place (as Lightroom, Photo Mechanic and others wrote them)">Words <input type="text" name="words" value="{{$p.words}}" size="10"></label>
+  <label title="A keyword the file carries">Keyword <input type="text" name="keyword" value="{{$p.keyword}}" size="10" list="keywords"></label>
+  {{with .Keywords}}<datalist id="keywords">{{range .}}<option value="{{.Keyword}}">{{.Keyword}} ({{.Photos}})</option>{{end}}</datalist>{{end}}
   <button class="btn primary">Apply</button>
   <a class="btn ghost" href="{{with $p.reset}}{{.}}{{else}}{{$p.action}}{{if .Query}}?q={{q .Query}}{{end}}{{end}}">Reset</a>
 </form>
