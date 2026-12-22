@@ -56,6 +56,9 @@
 </form>
 {{end}}{{end}}
 
+{{/* setnotice: what the addtoset form just did, on the page it was on */}}
+{{define "setnotice"}}{{if eq . "added"}}<p class="newlink setnotice" role="status">Added the photos on this page to the set.</p>{{else if eq . "already"}}<p class="newlink setnotice" role="status">Those photos were in the set already.</p>{{end}}{{end}}
+
 {{define "photogrid"}}
 <div class="grid">
 {{range .}}

@@ -218,6 +218,7 @@ table.users form { margin: 0; display: inline; }
 .sethead details.change summary { cursor: pointer; color: var(--accent); }
 .sethead label.check { flex-direction: row; align-items: center; gap: 6px; }
 .addtoset { padding: 0 16px 24px; align-items: center; }
+.setnotice { margin: 0 0 12px; }
 .addtoset select { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; max-width: 100%; }
 .photosets { list-style: none; padding: 0; margin: 4px 0 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .photosets form { display: inline; }

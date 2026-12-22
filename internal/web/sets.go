@@ -83,7 +83,6 @@ type setData struct {
 	CanEdit bool
 	Mine    bool // the viewer's own
 	Edit    bool // choosing photos to take out
-	Notice  string
 }
 
 // setFor is the set named by the path, if the viewer may see it.
@@ -122,7 +121,7 @@ func (s *Server) handleSet(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Params["reset"] = path
 	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: !v.Accounts || x.Owner == v.User,
-		Edit: r.URL.Query().Get("edit") == "1", Notice: r.URL.Query().Get("done")}
+		Edit: r.URL.Query().Get("edit") == "1"}
 	d.browseData = s.browse(r, p, f, text, path, -1)
 	if !d.CanEdit {
 		d.Edit = false
@@ -177,6 +176,11 @@ func (s *Server) newSet(w http.ResponseWriter, r *http.Request) {
 	if !setForm(w, r) {
 		return
 	}
+	s.makeSet(w, r)
+}
+
+// makeSet is newSet, once the form is read.
+func (s *Server) makeSet(w http.ResponseWriter, r *http.Request) {
 	v := s.setViewer(r)
 	st := s.cat.Store
 	id, err := st.CreateSet(v.User, r.PostFormValue("name"))
@@ -256,9 +260,15 @@ func (s *Server) setChange(w http.ResponseWriter, r *http.Request) {
 }
 
 // addToChosenSet adds the posted photos to the set chosen in the form
-// (set=…), one the viewer may change.
+// (set=…), one the viewer may change. A name given for a new set makes
+// that set instead: Enter in the name field posts here, as the form's
+// first button does, with whichever set its list shows.
 func (s *Server) addToChosenSet(w http.ResponseWriter, r *http.Request) {
 	if !setForm(w, r) {
+		return
+	}
+	if len(strings.Fields(r.PostFormValue("name"))) > 0 {
+		s.makeSet(w, r)
 		return
 	}
 	v := s.setViewer(r)

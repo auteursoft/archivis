@@ -1077,7 +1077,9 @@ and screenshots put in a set show unless the filter hides them).
   each of your sets (lit when the photo is in it; click again to take it
   out) and a field to start a new one. Below any page of photos (Photos,
   an album, a search, Starred), **Add the photos on this page to** adds
-  them all to a set, or to a new one.
+  them all to a set, or to a new one: a name typed for a new set makes
+  that set, whichever button (or Enter) sends the form, and the page then
+  says what was done.
 - **Changing a set:** on its page, **Change this set…** renames it,
   shares it, takes photos out (tick them) or deletes it. Photos taken out,
   or in a deleted set, stay in the catalogue.

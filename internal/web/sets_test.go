@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -260,5 +261,66 @@ func TestSetStaleFormAfterDelete(t *testing.T) {
 	b.do("POST", stale+"/share", url.Values{"shared": {"1"}})
 	if x, _ := cat.Store.Set(next); x == nil || x.Shared {
 		t.Fatalf("a form for the deleted set shared the new one: %+v", x)
+	}
+}
+
+// Enter in the form's "a new set" field posts as its first button, Add,
+// does (to /sets/add, with the set the list happens to show): a name given
+// makes a new set of the page's photos, and the listed set stays as it was.
+// The page of photos, or the album, says what was done, once.
+func TestNewSetNameWinsOverTheChosenSet(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	ids := starPhotos(t, cat, 125)
+	b := &browser{t: t, h: s.Handler()}
+	book, err := cat.Store.CreateSet(0, "Book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"/", "/albums?dir=%2Fst"} {
+		name := "Rome from " + from
+		f := formIDs(ids[:3]...)
+		f.Set("set", fmt.Sprint(book))
+		f.Set("name", " "+name+" ")
+		f.Set("back", from)
+		rec := b.do("POST", "/sets/add", f)
+		to := rec.Header().Get("Location")
+		if rec.Code != http.StatusSeeOther || !strings.HasPrefix(to, from) {
+			t.Fatalf("from %s: %d %q", from, rec.Code, to)
+		}
+		if x, _ := cat.Store.Set(book); x.Count != 0 {
+			t.Fatalf("from %s: the photos went into the listed set (%d of them)", from, x.Count)
+		}
+		if x, _ := cat.Store.SetByName(0, name); x == nil || x.Count != 3 {
+			t.Fatalf("from %s: the new set: %+v", from, x)
+		}
+		page := b.do("GET", to, nil).Body.String()
+		mustContain(t, "after making a set from "+from, page, `role="status">Added the photos on this page to the set.`)
+		if next := regexp.MustCompile(`href="([^"]*)">Next →`).FindStringSubmatch(page); next == nil || strings.Contains(next[1], "done") {
+			t.Errorf("from %s: the link to the next page (it would say so again there): %q", from, next)
+		}
+	}
+	// no name: the chosen set, as before, and the page says so
+	f := formIDs(ids[0])
+	f.Set("set", fmt.Sprint(book))
+	f.Set("name", "  ")
+	f.Set("back", "/")
+	for _, want := range []string{"Added the photos on this page to the set.", "Those photos were in the set already."} {
+		rec := b.do("POST", "/sets/add", f)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("add to the chosen set: %d", rec.Code)
+		}
+		mustContain(t, "after adding to the chosen set", b.do("GET", rec.Header().Get("Location"), nil).Body.String(), `role="status">`+want)
+	}
+	if x, _ := cat.Store.Set(book); x.Count != 1 {
+		t.Fatalf("the chosen set holds %d", x.Count)
+	}
+	// a name one of their sets has: refused, nothing added anywhere
+	f.Set("name", "book")
+	f["id"] = []string{fmt.Sprint(ids[5])}
+	if rec := b.do("POST", "/sets/add", f); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a new set named as one they have: %d", rec.Code)
+	}
+	if x, _ := cat.Store.Set(book); x.Count != 1 {
+		t.Fatalf("after the refusal the set holds %d", x.Count)
 	}
 }

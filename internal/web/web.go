@@ -555,6 +555,7 @@ func (e pageErrs) String() string {
 
 type browseData struct {
 	AddTo    *addToSet // the form adding these photos to a set
+	Notice   string    // what that form just did (done=…)
 	Photos   []catalog.PhotoHit
 	Total    int
 	Page     int
@@ -642,6 +643,7 @@ func (s *Server) yearList() []int {
 // escaped into a single parameter, and the filters lost.
 func pageLink(r *http.Request, path string, n int) template.URL {
 	qs := r.URL.Query()
+	qs.Del("done") // what a form just did is said once, not on the next page too
 	qs.Set("page", strconv.Itoa(n))
 	return template.URL(path + "?" + qs.Encode()) // Encode escapes every key and value
 }
@@ -667,7 +669,7 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 // any), with stacking as set, for the Photos page and album pages at path.
 // total, if not -1, is the photos matching f, known without counting.
 func (s *Server) browse(r *http.Request, p *page, f store.Filter, text, path string, total int) *browseData {
-	d := &browseData{Page: f.Offset / f.Limit, NoMemes: f.Source == "photos"}
+	d := &browseData{Page: f.Offset / f.Limit, NoMemes: f.Source == "photos", Notice: r.URL.Query().Get("done")}
 	pageURL := func(n int) template.URL { return pageLink(r, path, n) }
 	// a set is photos picked one by one: each shows, stacked or not
 	stacking := s.cat.Store.GetSettings().StackBursts && f.Set == 0
