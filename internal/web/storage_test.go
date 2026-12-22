@@ -142,7 +142,7 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 	empty := filepath.Join(base, "Empty")
 	os.MkdirAll(empty, 0o755)
 	rec = local.do("POST", "/admin/storage/collection/relocate", url.Values{"dir": {moved}, "to": {empty}, "confirm": {"1"}})
-	mustContain(t, "short sample", rec.Body.String(), "only 0 of 2", `name="force"`)
+	mustContain(t, "short sample", rec.Body.String(), "only 0 of 2", `name="force"`, "catalogued as new photos", "do not take over")
 	if n, _ := cat.Store.CountUnder(moved); n != 2 {
 		t.Fatal("a refused relocation changed paths")
 	}

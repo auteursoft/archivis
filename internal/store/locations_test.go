@@ -328,3 +328,191 @@ func photoAt(t *testing.T, st *Store, path string) int64 {
 	}
 	return k.ID
 }
+
+// relocatedFrom is where a photo to be confirmed was relocated from, with
+// its date there (ok false: it is not waiting to be confirmed).
+func relocatedFrom(t *testing.T, st *Store, id int64) (old string, mtime int64, ok bool) {
+	t.Helper()
+	err := st.DB.QueryRow(`SELECT old_path, old_mtime FROM photo_relocated WHERE photo_id = ?`, id).Scan(&old, &mtime)
+	return old, mtime, err == nil
+}
+
+// A relocated photo is left to be confirmed, with where it was and its date
+// there noted; relocated again first, it keeps what was noted; relocated
+// back, it is as it was. Photos beside the folder are not touched.
+func TestRelocatePrefixNotesWhereFrom(t *testing.T) {
+	st := pathStore(t, "/vol/pics/a.jpg", "/vol/pics/2024/b.jpg", "/other/d.jpg")
+	st.DB.Exec(`UPDATE photos SET mtime = 100 + id`)
+	if _, err := st.RelocatePrefix("/vol/pics", "/mnt/new"); err != nil {
+		t.Fatal(err)
+	}
+	k, err := st.Lookup("/mnt/new/a.jpg")
+	if err != nil || k == nil || !k.Unconfirmed || k.MTime != 0 {
+		t.Fatalf("relocated: %+v %v", k, err)
+	}
+	if old, mtime, ok := relocatedFrom(t, st, k.ID); !ok || old != "/vol/pics/a.jpg" || mtime != 100+k.ID {
+		t.Fatalf("noted: %q %d %v", old, mtime, ok)
+	}
+	if d, _ := st.Lookup("/other/d.jpg"); d == nil || d.Unconfirmed || d.MTime != 100+d.ID {
+		t.Fatalf("a photo beside the folder: %+v", d)
+	}
+	if _, err := st.RelocatePrefix("/mnt/new", "/mnt/newer"); err != nil {
+		t.Fatal(err)
+	}
+	if old, mtime, ok := relocatedFrom(t, st, k.ID); !ok || old != "/vol/pics/a.jpg" || mtime != 100+k.ID {
+		t.Fatalf("relocated twice, noted: %q %d %v", old, mtime, ok)
+	}
+	if _, err := st.RelocatePrefix("/mnt/newer", "/vol/pics"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/vol/pics/a.jpg", "/vol/pics/2024/b.jpg"} {
+		if b, _ := st.Lookup(p); b == nil || b.Unconfirmed || b.MTime != 100+b.ID {
+			t.Fatalf("%s, relocated back, is not as it was: %+v", p, b)
+		}
+	}
+}
+
+// A relocated photo that is not the file at its new path goes back where
+// it was, as it was, with the note of a move; where another photo is
+// catalogued now, or where from was never noted, it stays to be confirmed,
+// without its flags or the note of a move.
+func TestReturnRelocated(t *testing.T) {
+	st := pathStore(t, "/vol/pics/a.jpg", "/vol/pics/b.jpg", "/vol/pics/c.jpg")
+	st.DB.Exec(`UPDATE photos SET mtime = 100 + id`)
+	id := map[string]int64{}
+	for _, n := range []string{"a", "b", "c"} {
+		k, _ := st.Lookup("/vol/pics/" + n + ".jpg")
+		id[n] = k.ID
+		if err := st.SetFlag(0, k.ID, FlagDelete); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetStar(0, k.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		st.StartMove(k.ID, FlagDelete, "/vol/pics/"+n+".jpg", "/trash/pics/"+n+".jpg")
+	}
+	if _, err := st.RelocatePrefix("/vol/pics", "/mnt/new"); err != nil {
+		t.Fatal(err)
+	}
+	// b's old path is catalogued again; where c was is not known
+	savePaths(t, st, map[string]float64{"/vol/pics/b.jpg": 1})
+	st.DB.Exec(`UPDATE photo_relocated SET old_path = '' WHERE photo_id = ?`, id["c"])
+	dirty := st.GetMeta("folders_dirty")
+
+	r, err := st.ReturnRelocated(id["a"])
+	if err != nil || r != (Returned{At: "/mnt/new/a.jpg", Back: "/vol/pics/a.jpg"}) {
+		t.Fatalf("a: %+v %v", r, err)
+	}
+	if k, _ := st.Lookup("/vol/pics/a.jpg"); k == nil || k.ID != id["a"] || k.Unconfirmed || k.MTime != 100+k.ID {
+		t.Fatalf("a is not back as it was: %+v", k)
+	}
+	if st.GetMeta("folders_dirty") == dirty {
+		t.Fatal("Albums was not marked for working out again")
+	}
+	r, err = st.ReturnRelocated(id["b"])
+	if err != nil || r != (Returned{At: "/mnt/new/b.jpg", Taken: "/vol/pics/b.jpg"}) {
+		t.Fatalf("b: %+v %v", r, err)
+	}
+	r, err = st.ReturnRelocated(id["c"])
+	if err != nil || r != (Returned{At: "/mnt/new/c.jpg"}) {
+		t.Fatalf("c: %+v %v", r, err)
+	}
+	for _, n := range []string{"b", "c"} {
+		if k, _ := st.Lookup("/mnt/new/" + n + ".jpg"); k == nil || k.ID != id[n] || !k.Unconfirmed {
+			t.Fatalf("%s did not stay, to be confirmed: %+v", n, k)
+		}
+	}
+	flags, _ := st.Flags(0, []int64{id["a"], id["b"], id["c"]})
+	if !reflect.DeepEqual(flags, map[int64]int{id["a"]: FlagDelete}) {
+		t.Fatalf("flags: %v, want only a's kept", flags)
+	}
+	if stars, _ := st.Starred(0, []int64{id["a"], id["b"], id["c"]}); len(stars) != 3 {
+		t.Fatalf("stars: %v, want all kept", stars)
+	}
+	ms, _ := st.MovesStarted()
+	if len(ms) != 1 || ms[0].Photo != id["a"] || ms[0].From != "/vol/pics/a.jpg" || ms[0].To != "/trash/pics/a.jpg" {
+		t.Fatalf("move notes: %+v, want a's alone, from where it is again", ms)
+	}
+	// one that is not waiting to be confirmed is left alone
+	if _, err := st.ReturnRelocated(id["a"]); err == nil {
+		t.Fatal("a photo not relocated was returned")
+	}
+}
+
+// Save never replaces a relocated photo still to be confirmed with other
+// content (nor passes its hand-named faces on to it); its own content
+// confirms it. A file found by its content at another path does too.
+func TestSaveNeverReplacesAnUnconfirmedPhoto(t *testing.T) {
+	st := pathStore(t, "/vol/pics/a.jpg", "/vol/pics/b.jpg")
+	a, _ := st.Lookup("/vol/pics/a.jpg")
+	who, err := st.EnsurePerson("Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, embedding, person_id, person_source) VALUES (?, 0, 0.1, 0.1, 0.5, 0.5, x'00', ?, 'manual')`, a.ID, who); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RelocatePrefix("/vol/pics", "/mnt/new"); err != nil {
+		t.Fatal(err)
+	}
+	other := &Result{Photo: Photo{Path: "/mnt/new/a.jpg", Size: a.Size, MTime: 5, Fingerprint: "another", Version: SchemaVersion},
+		Faces: []Face{{X1: 0.1, Y1: 0.1, X2: 0.5, Y2: 0.5, Embedding: []byte{0}}}}
+	if err := st.Save([]*Result{other}); !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("other content saved over a photo to be confirmed: %v", err)
+	}
+	if other.Faces[0].PersonID.Valid {
+		t.Fatal("the hand-given name passed to the other picture's face")
+	}
+	if k, _ := st.Lookup("/mnt/new/a.jpg"); k == nil || k.ID != a.ID || k.Fingerprint != a.Fingerprint || !k.Unconfirmed {
+		t.Fatalf("the photo changed: %+v", k)
+	}
+	same := &Result{Photo: Photo{Path: "/mnt/new/a.jpg", Size: a.Size, MTime: 5, Fingerprint: a.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{same}); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := st.Lookup("/mnt/new/a.jpg"); k == nil || k.ID != a.ID || k.Unconfirmed || k.MTime != 5 {
+		t.Fatalf("its own content did not confirm it: %+v", k)
+	}
+	b, _ := st.Lookup("/mnt/new/b.jpg")
+	if err := st.MovePath(b.ID, "/mnt/new/renamed.jpg", 7); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := st.Lookup("/mnt/new/renamed.jpg"); k == nil || k.ID != b.ID || k.Unconfirmed {
+		t.Fatalf("found by its content elsewhere, it is still to be confirmed: %+v", k)
+	}
+}
+
+// A catalogue in which an earlier version relocated photos (their date 0,
+// where from not kept) has them noted on opening, once: they are still to
+// be confirmed.
+func TestOpenNotesPhotosRelocatedBefore(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "old.db")
+	st, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savePaths(t, st, map[string]float64{"/mnt/new/a.jpg": 1, "/mnt/new/b.jpg": 1})
+	for _, q := range []string{`UPDATE photos SET mtime = 0 WHERE path = '/mnt/new/a.jpg'`, `DROP TABLE photo_relocated`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	for i := 0; i < 2; i++ {
+		st, err = Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, _ := st.Lookup("/mnt/new/a.jpg")
+		b, _ := st.Lookup("/mnt/new/b.jpg")
+		if a == nil || !a.Unconfirmed || b == nil || b.Unconfirmed {
+			t.Fatalf("open %d: a %+v, b %+v", i, a, b)
+		}
+		if old, _, ok := relocatedFrom(t, st, a.ID); !ok || old != "" {
+			t.Fatalf("open %d: noted %q %v", i, old, ok)
+		}
+		// only as a catalogue from before is opened: not later
+		st.DB.Exec(`UPDATE photos SET mtime = 0 WHERE path = '/mnt/new/b.jpg'`)
+		st.Close()
+	}
+}

@@ -471,8 +471,10 @@ func TestRunCountsSmallMoves(t *testing.T) {
 }
 
 // A file whose date changed but whose content is what is catalogued at its
-// path (a relocated photo, or one only touched) has its date noted, and is
-// not analysed again; one whose content differs is analysed again.
+// path (one only touched) has its date noted, and is not analysed again;
+// one whose content differs is analysed again. (A relocated photo is
+// confirmed the same way, but is never analysed again in place: see
+// TestRelocatedOntoOtherContentKeepsItsRecord.)
 func TestIndexConfirmsTheSameContent(t *testing.T) {
 	root := t.TempDir()
 	jpg, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
@@ -489,7 +491,7 @@ func TestIndexConfirmsTheSameContent(t *testing.T) {
 		return ix
 	}
 	run()
-	st.DB.Exec(`UPDATE photos SET mtime = 0`) // as a relocation leaves them
+	st.DB.Exec(`UPDATE photos SET mtime = 0`) // not their files' dates
 	later := time.Now().Add(time.Hour)
 	os.Chtimes(a, later, later)
 	other := append(bytes.Clone(jpg), 'B') // b replaced: its size kept, its content not

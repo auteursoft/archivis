@@ -44,7 +44,8 @@ type Stats struct {
 	// Gaps counts what the run could not read or record: folders and
 	// files it could not read (or that went between listing and reading),
 	// catalogue lookups that failed, failed files, moves or photos it could
-	// not save, and catalogued photos moved to a file under --min-bytes. A run with gaps cannot show which files were deleted (a
+	// not save, catalogued photos moved to a file under --min-bytes, and
+	// relocated photos that were not the files at their new paths. A run with gaps cannot show which files were deleted (a
 	// photo moved where it could not look still has its old path), so
 	// index --prune waits for one without.
 	Gaps     atomic.Int64
@@ -90,6 +91,9 @@ type outcome struct {
 	info  os.FileInfo
 	err   error
 	faces int
+	// the relocated photo catalogued at path, still to be confirmed, when
+	// the file is its content (confirm) or is not (other): see relocatedDone
+	confirm, other int64
 }
 
 type moveOp struct {
@@ -210,15 +214,19 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					return nil
 				}
 				ix.Stats.Seen.Add(1)
-				var known *store.Known // as catalogued at p, if it is
-				if !ix.cfg.Force {
-					k, err := ix.store.Lookup(p)
-					if err != nil { // analysed again; whether it moved is checked then
-						ix.logf("warning: looking up %s: %v\n", p, err)
-						ix.Stats.Gaps.Add(1)
-					} else {
-						known = k
-					}
+				// as catalogued at p, if it is; with --force, looked up only
+				// to know a relocated photo still to be confirmed
+				var known *store.Known
+				k, err := ix.store.Lookup(p)
+				if err != nil { // analysed again; whether it moved is checked then
+					ix.logf("warning: looking up %s: %v\n", p, err)
+					ix.Stats.Gaps.Add(1)
+				} else {
+					known = k
+				}
+				// a relocated photo is read, whatever its date and whatever
+				// failed there before, until its content confirms it
+				if !ix.cfg.Force && (known == nil || !known.Unconfirmed) {
 					if err == nil && k != nil && k.Size == info.Size() && k.MTime == info.ModTime().Unix() && k.Version >= store.SchemaVersion {
 						ix.Stats.Unchanged.Add(1)
 						return nil
@@ -308,6 +316,9 @@ loop:
 			if !ok {
 				break loop
 			}
+			if (o.confirm != 0 || o.other != 0) && !ix.relocatedDone(o, flush) {
+				continue
+			}
 			switch {
 			case o.err != nil:
 				ix.Stats.Errors.Add(1)
@@ -359,11 +370,25 @@ func (ix *Indexer) process(j job) (o outcome) {
 		o.err = err
 		return
 	}
+	// whether the file is the content catalogued at its path: asked of a
+	// relocated photo still to be confirmed, and of an analysis to keep
+	k := j.known
+	keep := k != nil && !ix.cfg.Force && k.Version >= store.SchemaVersion
+	same := k != nil && (k.Unconfirmed || keep) && k.Size == j.info.Size() && sameAsKnown(j, k, fp)
+	// a relocated photo is confirmed by its content, or found not to be
+	// the file at its new path, whatever is then done with the file
+	if k != nil && k.Unconfirmed {
+		if same {
+			o.confirm = k.ID
+		} else {
+			o.other = k.ID
+		}
+	}
 	if !ix.cfg.Force {
 		// the file catalogued at this path, its date changed (or left to
 		// be confirmed, as relocating leaves it) but its content the same:
 		// its date is noted, and its analysis kept
-		if k := j.known; k != nil && k.Size == j.info.Size() && k.Version >= store.SchemaVersion && sameAsKnown(j, k, fp) {
+		if same && keep {
 			o.move = &moveOp{k.ID, j.path, j.info.ModTime().Unix(), true}
 			return
 		}
@@ -389,6 +414,45 @@ func (ix *Indexer) process(j job) (o outcome) {
 	ix.Stats.Indexed.Add(1)
 	o.res, o.faces = a.Result, len(a.Faces)
 	return
+}
+
+// relocatedDone settles the relocated photo catalogued at o.path, which
+// was still to be confirmed, before anything is recorded for the file
+// found there, and reports whether that may go ahead. A photo the file is
+// (o.confirm) is confirmed. One it is not (o.other) is never saved over:
+// it goes back to where it was relocated from, with everything people gave
+// it, and the file is then catalogued as any new one; if it can't go back
+// it stays, without its flags, and the file is not catalogued. Either way
+// that is a gap: a photo is not where the relocation said. What waits to
+// be saved is saved first, so the path it goes back to is seen as it is.
+func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
+	if o.confirm != 0 {
+		if o.move != nil {
+			return true // recording its date confirms it (MovePath)
+		}
+		if err := ix.store.ConfirmRelocated(o.confirm); err != nil {
+			ix.Stats.Gaps.Add(1)
+			ix.logf("\nerror confirming the relocated photo at %s: %v (tried again next run)\n", o.path, err)
+			return false
+		}
+		return true
+	}
+	flush()
+	ix.Stats.Gaps.Add(1)
+	r, err := ix.store.ReturnRelocated(o.other)
+	const not = "is not the photo that was relocated there (its content differs)"
+	switch {
+	case err != nil:
+		ix.logf("\nerror: %s %s, and that photo's record could not be put back: %v (tried again next run; the file is not catalogued)\n", o.path, not, err)
+	case r.Back != "":
+		ix.logf("\nwarning: %s %s: that photo is catalogued at %s again, where it was relocated from, with everything it was given, outside any collection (as after Stop indexing); the file found is catalogued as a new photo\n", o.path, not, r.Back)
+		return true
+	case r.Taken != "":
+		ix.logf("\nwarning: %s %s, and another photo is now catalogued at %s, where it was relocated from: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not, r.Taken)
+	default:
+		ix.logf("\nwarning: %s %s, and where it was relocated from was not recorded: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not)
+	}
+	return false
 }
 
 // sameAsKnown reports whether the file's content is the one catalogued at

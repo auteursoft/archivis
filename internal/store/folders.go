@@ -599,24 +599,116 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 //
 // The new folder is not known to hold the same files (a sample is read, at
 // most), so each photo re-pointed is left to be confirmed by its content
-// when it is next indexed (its date set to 0, so it doesn't pass for
-// unchanged), keeping its record only if it is the same file.
+// when it is next indexed: where it was, and its file's date there, are
+// noted (photo_relocated), and its date is set to 0, so that no file is
+// moved for it meanwhile. It keeps its record at the new path only if the
+// file there is the same; else it goes back (ReturnRelocated). One
+// relocated again before it is confirmed keeps what was noted first, and
+// one relocated back to where it was is as it was.
 func (s *Store) RelocatePrefix(old, new string) (int64, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	for _, r := range underRanges(TrimDir(old)) {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO photo_relocated (photo_id, old_path, old_mtime)
+			SELECT id, path, mtime FROM photos WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
+			return 0, err
+		}
+	}
 	n, err := relocateIn(tx, old, new)
 	if err != nil {
 		return 0, err
 	}
-	for _, r := range underRanges(TrimDir(new)) {
-		if _, err := tx.Exec(`UPDATE photos SET mtime = 0 WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
+	for _, q := range []string{
+		`UPDATE photos SET mtime = (SELECT r.old_mtime FROM photo_relocated r WHERE r.photo_id = photos.id)
+			WHERE id IN (SELECT r.photo_id FROM photo_relocated r JOIN photos p ON p.id = r.photo_id WHERE p.path = r.old_path)`,
+		`DELETE FROM photo_relocated WHERE photo_id IN (SELECT p.id FROM photos p WHERE p.path = photo_relocated.old_path)`,
+		`UPDATE photos SET mtime = 0 WHERE id IN (SELECT photo_id FROM photo_relocated)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
 			return 0, err
 		}
 	}
 	return n, tx.Commit()
+}
+
+// noteRelocated notes, in a catalogue from before photo_relocated, the
+// photos a relocation left to be confirmed (their date 0): where from is
+// not known.
+func noteRelocated(db *sql.DB) error {
+	_, err := db.Exec(`INSERT OR IGNORE INTO photo_relocated (photo_id, old_path, old_mtime) SELECT id, '', 0 FROM photos WHERE mtime = 0`)
+	return err
+}
+
+// ConfirmRelocated notes that the file at a relocated photo's path was
+// found to be it, by its content.
+func (s *Store) ConfirmRelocated(id int64) error {
+	_, err := s.DB.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id)
+	return err
+}
+
+// Returned says what ReturnRelocated did with a photo.
+type Returned struct {
+	At string // where the relocation had left it
+	// Back is where it is catalogued again, as it was: the path it was
+	// relocated from. "" if it could not go back, and stays at At.
+	Back string
+	// Taken is the path it was relocated from, when it could not go back
+	// because another photo is catalogued there now ("" when that path
+	// was never noted).
+	Taken string
+}
+
+// ReturnRelocated deals with a relocated photo, still to be confirmed,
+// whose file at the new path turned out to be other content: its record is
+// not that file's. It goes back to the path it was relocated from, with
+// its date there and everything people gave it (outside any collection
+// now, as after Stop indexing), and the note of a move under way goes back
+// with it. If another photo is catalogued at that path now, or the path
+// was never noted, it stays where it is, still to be confirmed, but loses
+// its flags and the note of a move: a flag given to it must never move the
+// file found in its place. Callers hold the index lock.
+func (s *Store) ReturnRelocated(id int64) (Returned, error) {
+	var r Returned
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return r, err
+	}
+	defer tx.Rollback()
+	var old string
+	var mtime int64
+	if err := tx.QueryRow(`SELECT p.path, r.old_path, r.old_mtime FROM photos p JOIN photo_relocated r ON r.photo_id = p.id WHERE p.id = ?`, id).
+		Scan(&r.At, &old, &mtime); err != nil {
+		return r, fmt.Errorf("photo %d is not a relocated photo to be confirmed: %w", id, err)
+	}
+	taken := 0
+	if old != "" {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM photos WHERE path = ? AND id != ?`, old, id).Scan(&taken); err != nil {
+			return r, err
+		}
+	}
+	if old == "" || taken > 0 {
+		for _, q := range []string{`DELETE FROM flags WHERE photo_id = ?`, `DELETE FROM flag_moving WHERE photo_id = ?`} {
+			if _, err := tx.Exec(q, id); err != nil {
+				return r, err
+			}
+		}
+		r.Taken = old
+		return r, tx.Commit()
+	}
+	if _, err := tx.Exec(`UPDATE photos SET path = ?, mtime = ? WHERE id = ?`, old, mtime, id); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`UPDATE flag_moving SET from_path = ? WHERE photo_id = ? AND from_path = ?`, old, id, r.At); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id); err != nil {
+		return r, err
+	}
+	r.Back = old
+	return r, tx.Commit()
 }
 
 func relocateIn(tx *sql.Tx, old, new string) (int64, error) {

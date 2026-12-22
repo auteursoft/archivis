@@ -25,14 +25,14 @@
     <tr><th>To</th><td><code>{{.New}}</code></td></tr>
     <tr><th>Photos</th><td>{{.Photos}} catalogued photos are re-pointed, with their names, ratings, stars, flags and groups</td></tr>
     <tr><th>Checked</th><td>{{.Found}} of {{.Sampled}} photos picked at random are at the new path, with the same size{{if .ContentChecked}}; {{.ContentSame}} of {{.ContentChecked}} of those read are the same files{{end}}</td></tr>
-    <tr><th>Then</th><td>The next index reads each photo once, to confirm it is the same file (nothing is analysed again unless it isn't)</td></tr>
+    <tr><th>Then</th><td>The next index reads each photo once, to confirm it is the same file. A file that isn't is catalogued as a new photo: the photo re-pointed to it goes back to its old path in the catalogue, with everything people gave it</td></tr>
     {{if .Missing}}<tr><th>Not there</th><td>{{range .Missing}}<code>{{.}}</code><br>{{end}}</td></tr>{{end}}
   </table>
   {{if $.Data.Problem}}<p class="error">{{$.Data.Problem}}</p>{{end}}
   {{if or (not $.Data.Problem) $.Data.Force}}
   <form method="post" action="/admin/storage/collection/relocate" class="inviteform">
     <input type="hidden" name="dir" value="{{.Old}}"><input type="hidden" name="to" value="{{.New}}"><input type="hidden" name="confirm" value="1">
-    {{if $.Data.Force}}<label class="check"><input type="checkbox" name="force" value="1" required> Move it anyway: the files are there, or will be</label>{{end}}
+    {{if $.Data.Force}}<label class="check"><input type="checkbox" name="force" value="1" required> Move it anyway. Files that differ from the photos catalogued there now are catalogued as new photos: they do not take over those photos' names, ratings, stars or flags</label>{{end}}
     <button class="btn primary">Move the collection</button>
     <a class="btn ghost" href="/admin/storage">Cancel</a>
   </form>

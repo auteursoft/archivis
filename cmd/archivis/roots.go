@@ -25,9 +25,12 @@ They are also on the web interface's Storage page.
   roots relocate OLD NEW the collection OLD is now at NEW (a drive mounted
                          elsewhere, or copied to another): its photos are
                          re-pointed there, with everything given them. A
-                         sample of them must be found at NEW first`)
+                         sample of them must be found at NEW first. The
+                         next index confirms each by its content: a file
+                         that differs is catalogued as a new photo, and
+                         the photo goes back to its path under OLD`)
 	dry := fs.Bool("dry-run", false, "relocate: check, and change nothing")
-	force := fs.Bool("force", false, "relocate: even if too few of the sampled photos are found at the new folder")
+	force := fs.Bool("force", false, "relocate: even if too few of the sampled photos are found at the new folder, or some are other files; files that differ are then catalogued as new photos, and do not take over the old ones' names and ratings")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
@@ -115,7 +118,7 @@ They are also on the web interface's Storage page.
 		if err != nil {
 			return err
 		}
-		fmt.Printf("re-pointed %d photos to %s; the next index run reads each of them once, to confirm it is the same file; Albums is worked out again then, or by the web interface\n", n, p.New)
+		fmt.Printf("re-pointed %d photos to %s; the next index run reads each of them once, to confirm it is the same file (one that is not is catalogued as a new photo, and the photo re-pointed to it goes back to its old path, with its names and ratings); Albums is worked out again then, or by the web interface\n", n, p.New)
 	case "remove":
 		if len(pos) != 2 {
 			return fmt.Errorf("usage: roots remove FOLDER")

@@ -1121,11 +1121,18 @@ how many photos it holds, and whether it is there now.
   copied. If fewer than 80% are found, or any read is another file of the
   same size, it asks you to confirm again. The next index then reads each
   relocated photo once (as long as copying it would take) to confirm it is
-  the same file: one that is gets its date noted and nothing more; one
-  that isn't is analysed again like any changed file. It refuses a folder where photos are
-  already catalogued (indexed there already: let the nightly index
-  recognise the moved files instead). From the command line:
-  `archivis roots relocate [--dry-run] OLD NEW`.
+  the same file: one that is gets its date noted and nothing more. One
+  that isn't is never taken for the photo: the file found is catalogued as
+  a new photo, without the old one's names, ratings, stars or flags, and
+  the old photo goes back to its old path in the catalogue with all of
+  them. It is then outside any collection, as after **Stop indexing**. The
+  index log names both paths, and `index --prune` removes nothing on that
+  run. So moving a collection anyway, onto files that differ, loses
+  nothing and hands nothing to another picture. Until a photo is
+  confirmed, no flagged file is moved for it. It refuses a folder where
+  photos are already catalogued (indexed there already: let the nightly
+  index recognise the moved files instead). From the command line:
+  `archivis roots relocate [--dry-run] [--force] OLD NEW`.
 - **Stop indexing** removes the collection from the list. Its photos stay
   in the catalogue as they are (`archivis prune FOLDER` removes them).
 - Names in Albums can be set here too.

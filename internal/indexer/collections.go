@@ -267,7 +267,7 @@ func RelocateCollection(st *store.Store, old, new, dataDir string, force bool) (
 	if err := p.Problem(force); err != nil {
 		return 0, err
 	}
-	// each photo is confirmed by its content at the next index: a sample
-	// can't tell for every file
+	// each photo is confirmed by its content at the next index (a sample
+	// can't tell for every file); one that is not the file there goes back
 	return st.RelocatePrefix(p.Old, p.New)
 }
