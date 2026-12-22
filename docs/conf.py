@@ -36,7 +36,7 @@ archivis_nav = [
     ("Reference", ["Commands <reference/commands>", "reference/dependencies",
                    "Neural Engine, GPU and CPU <reference/providers>"]),
     ("Inside Archivis", ["about/how-it-works", "about/how-well", "Validation report <about/validation>"]),
-    ("Project", ["project/security", "project/contributing", "project/code-of-conduct", "project/license",
+    ("Project", ["project/contributing", "project/code-of-conduct", "project/license",
                  "project/these-pages"]),
 ]
 archivis_root = ".."  # the repository, relative to this folder

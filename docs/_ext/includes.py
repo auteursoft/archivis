@@ -159,7 +159,10 @@ class Site:
     def source(self, name: str) -> Source:
         if name not in self.sources:
             path = os.path.join(self.root, *name.split("/"))
-            if name.startswith(("/", "../")) or not os.path.isfile(path):
+            root = os.path.realpath(self.root)
+            # in the repository, links followed, and by its one name there
+            if (name.startswith("/") or posixpath.normpath(name) != name or not os.path.isfile(path)
+                    or os.path.commonpath([root, os.path.realpath(path)]) != root):
                 raise IncludeError(f"include: no file {name} in the repository")
             with open(path, encoding="utf-8") as f:
                 self.sources[name] = Source(name, f.read())
@@ -301,9 +304,10 @@ class Site:
         return LINK.sub(sub, text)
 
     def edit_url(self, uri: str) -> str | None:
-        """The guide to edit for a page made from one guide."""
+        """The guide to edit for a page made from one guide, with no more of its own than headings."""
         page = self.pages.get(uri)
-        if page and len(page.sources) == 1 and not any(l.text.strip() for l in page.lines if not l.source):
+        if page and len(page.sources) == 1 and not any(
+                l.text.strip() for l in page.lines if not l.source and not l.is_heading):
             return f"{self.repo}/edit/{self.branch}/{next(iter(page.sources))}"
         return None
 
@@ -357,7 +361,7 @@ def commands_page(usage: str, helps: dict[str, str]) -> str:
         md += ["", f"## archivis {name}", "", summary[0].upper() + summary[1:] + "."]
         text = helps.get(name, "")
         if text.startswith(f"archivis {name} — "):
-            text = WORKERS.sub(r"\1 (default: set from the number of CPU cores)", text)
+            text = WORKERS.sub(r"\1 (default: depends on the computer)", text)
             md += ["", "```text", text.rstrip(), "```"]
     return "\n".join(md) + "\n"
 

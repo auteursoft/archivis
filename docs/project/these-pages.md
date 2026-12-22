@@ -17,7 +17,7 @@ written, and the code cites `VALIDATION.md`.
 | `README.md` | Home, Getting started, How it works, How well it works |
 | `DEPLOY.md` | Setting it up for good, Using Archivis, Dependencies, Neural Engine, GPU and CPU |
 | `VALIDATION.md` | Validation report |
-| `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE.md` | Project |
+| `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE.md` | Project |
 
 So to change what a page says, edit the guide: each page's edit button opens
 it. A page in `docs/` brings a section in like this:

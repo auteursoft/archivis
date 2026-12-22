@@ -181,6 +181,22 @@ class AssembleTest(unittest.TestCase):
         with self.assertRaisesRegex(IncludeError, "no file ../OUTSIDE.md"):  # it exists, but not in the repository
             self.repo.site.assemble("p.md", page("../OUTSIDE.md"))
 
+    def test_nothing_from_outside_the_repository(self):
+        os.mkdir(os.path.join(self.repo.root, "docs"))
+        outside = os.path.join(os.path.dirname(self.repo.root), "OUTSIDE.md")
+        for name in ["docs/../../OUTSIDE.md", outside, "docs/../GUIDE.md", "./GUIDE.md"]:
+            # the last two are in it, but by another name than their own
+            with self.subTest(name), self.assertRaisesRegex(IncludeError, "no file "):
+                self.repo.site.assemble("p.md", page(name))
+        try:
+            os.symlink(outside, os.path.join(self.repo.root, "LINK.md"))
+            os.symlink(os.path.dirname(outside), os.path.join(self.repo.root, "up"))
+        except OSError:
+            self.skipTest("no symbolic links here")
+        for name in ["LINK.md", "up/OUTSIDE.md"]:
+            with self.subTest(name), self.assertRaisesRegex(IncludeError, "no file "):
+                self.repo.site.assemble("p.md", page(name))
+
     def test_a_directive_in_code_is_text(self):
         text = "# Page\n\n```markdown\n" + page("GUIDE.md#setup") + "```\n"
         p = self.repo.site.assemble("p.md", text)
@@ -196,6 +212,10 @@ class AssembleTest(unittest.TestCase):
     def test_edit_links(self):
         site = self.repo.build(dict(FULL, **{"other.md": "# Mine\n\n" + page("OTHER.md")}))
         self.assertEqual(site.edit_url("a/guide.md"), f"{REPO}/edit/main/GUIDE.md")
+        # a title for a guide without one (LICENSE.md): the words are the guide's
+        self.assertEqual(site.edit_url("other.md"), f"{REPO}/edit/main/OTHER.md")
+        repo = Repo(self, {"OTHER.md": OTHER})
+        site = repo.build({"other.md": "# Mine\n\nSome words.\n\n" + page("OTHER.md")})
         self.assertIsNone(site.edit_url("other.md"))  # it has words of its own: edit the page
         self.assertIsNone(site.edit_url("none.md"))
 
@@ -222,12 +242,16 @@ class CommandsTest(unittest.TestCase):
             commands("no commands here")
 
     def test_page(self):
-        helps = {"index": "archivis index — Catalogue.\n\nFlags:\n  -workers int\n    \tparallel photos (default 12)\n"
+        usage = USAGE.replace("  version  ", "  quality      score photos\n  version  ")
+        helps = {"quality": "archivis quality — Score.\n\nFlags:\n  -workers int\n    \tphotos at once (default 6)\n",
+                 "index": "archivis index — Catalogue.\n\nFlags:\n  -workers int\n    \tparallel photos (default 12)\n"
                           "  -min-bytes int\n    \tskip small files (default 4096)\n",
                  "version": "archivis 2fea0f4, committed 2026-12-13\n"}  # version prints itself, not help
-        out = commands_page(USAGE, helps)
+        out = commands_page(usage, helps)
         self.assertIn("## archivis index\n\nCatalogue photos.\n\n```text\narchivis index — Catalogue.", out)
-        self.assertIn("parallel photos (default: set from the number of CPU cores)", out)
+        # all the cores for one, half of them for another: said of neither
+        self.assertIn("parallel photos (default: depends on the computer)", out)
+        self.assertIn("photos at once (default: depends on the computer)", out)
         self.assertIn("skip small files (default 4096)", out)  # other defaults stay
         self.assertIn("## archivis version\n\nWhich build this is.\n", out)  # no flags: no block
         self.assertNotIn("## archivis version\n\nWhich build this is.\n\n```", out)
