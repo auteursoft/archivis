@@ -138,7 +138,7 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		// the deleted file, by its content, not only its size and date:
 		// what was kept of it goes with it
 		if !matchesFingerprint(d.DeletedPath, d.Size, d.Fingerprint) {
-			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("the file at %s is not the one deleted (changed since?)", d.DeletedPath)})
+			res.Failed = append(res.Failed, SkippedMove{d.Path, notAsCatalogued(d)})
 			continue
 		}
 		// a whole-content fingerprint says it is the file, whatever date
@@ -170,6 +170,23 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		res.Restored = append(res.Restored, d.Path)
 	}
 	return res, nil
+}
+
+// notAsCatalogued says why a deleted photo whose file does not have the
+// content it was catalogued with is not moved back, and what can be done.
+// It may be the very file deleted: one changed with its size and date kept
+// is moved to the delete location as it is (on one disk, files are not
+// read to be moved). What was kept goes with the content catalogued, so
+// by hand the file comes back as a new photo; with a fingerprint from
+// before whole files were read, a file at its old place with its size and
+// date would be taken for the photo, so it needs another name.
+func notAsCatalogued(d store.DeletedPhoto) string {
+	how := ""
+	if len(d.Fingerprint) != 32 {
+		how = " under another name"
+	}
+	return fmt.Sprintf("the file at %s does not have the content the photo was catalogued with (it was changed, before it was deleted or since), so it is not moved back. If you want it, take the restore back and copy it back yourself%s: it is then catalogued as a new photo, without what the deleted one had been given",
+		d.DeletedPath, how)
 }
 
 // nearestFolder is dir, below the collection root, or the nearest folder

@@ -480,6 +480,8 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				err := moveFile(p.Path, dest, want)
 				at = want.at
 				switch {
+				case errors.Is(err, errContent):
+					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed, though its size and date did not, so the next index does not read it again: archivis index --force on its folder does"})
 				case errors.Is(err, errChanged):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed; the next index reads it again"})
 				case errors.Is(err, errExists):
@@ -873,6 +875,10 @@ type expect struct {
 var (
 	// errChanged: the file is not, or no longer, the one catalogued.
 	errChanged = errors.New("the file changed while it was being moved")
+	// errContent is an errChanged: the file has the size and date
+	// catalogued, but not the content. The index, which goes by size and
+	// date, does not read such a file again by itself.
+	errContent = fmt.Errorf("its content is not what was catalogued: %w", errChanged)
 	// errExists: the destination is taken.
 	errExists = errors.New("something is already there")
 	// errStranded: the file was given its new name, turned out not to be
@@ -1111,7 +1117,7 @@ func copyVerified(src, dst string, want *expect) (was, placed os.FileInfo, err e
 		return nil, nil, err
 	}
 	if want != nil && want.Fingerprint != "" && b != want.Fingerprint && !(len(want.Fingerprint) == 24 && matchesFingerprint(tmp, ti.Size(), want.Fingerprint)) {
-		err = errChanged // same size and time as catalogued, other content
+		err = errContent // same size and time as catalogued, other content
 		return nil, nil, err
 	}
 	if err = putAt(tmp, dst, nil); err != nil {

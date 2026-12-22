@@ -1183,6 +1183,11 @@ archivis flags apply               # move it
     one's file away: put that file back, or `archivis prune` its folder.
     A restore that can't be done yet stays asked for, and the log says
     why.
+  - A file that does not have the content its photo was catalogued with
+    (changed with its size and date kept, before it was deleted or since)
+    is not moved back: what was kept belongs to the photo as catalogued.
+    Take the restore back and copy the file back yourself; it is then
+    catalogued as a new photo.
 - A file is moved only if it is still the one that was indexed (same size
   and date, checked before the move and again on the moved file) and
   nothing is at its destination. Nothing there is ever replaced, even a

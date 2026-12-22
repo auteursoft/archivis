@@ -176,7 +176,7 @@ func TestRestoreRefusesOtherContent(t *testing.T) {
 	os.WriteFile(gone, []byte("zzzz"), 0o644)
 	os.Chtimes(gone, fi.ModTime(), fi.ModTime())
 	a := f.apply(FlagApplyOptions{})
-	if len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "is not the one deleted") || exists(f.src("a.jpg")) {
+	if len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "does not have the content") || exists(f.src("a.jpg")) {
 		t.Fatalf("%+v", a.Restores)
 	}
 	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
@@ -836,5 +836,94 @@ func TestRestoreNotOntoAPathCataloguedForAnotherPhoto(t *testing.T) {
 	}
 	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(src) {
 		t.Fatalf("%+v", a.Restores)
+	}
+}
+
+// sameSizeAndDate gives the file other content, its size and date kept: a
+// change the catalogue does not see.
+func sameSizeAndDate(t *testing.T, path, content string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() != int64(len(content)) {
+		t.Fatalf("%v %v", fi, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A photo whose file was no longer what was catalogued when it was deleted
+// (changed, its size and date kept) is not moved back, as its content is
+// not the photo's: the restore says so, and what can be done, which is to
+// take the restore back and copy the file back by hand. It is then a new
+// photo.
+func TestRestoreOfAFileThatWasNotAsCatalogued(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	src := f.src("a.jpg")
+	sameSizeAndDate(t, src, "zzzz")
+	id, gone := f.deleteAndAsk("a.jpg") // on one disk: moved without its content being read
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || exists(src) || !exists(gone) {
+		t.Fatalf("%+v", a.Restores)
+	}
+	why := a.Restores.Failed[0].Why
+	for _, want := range []string{"does not have the content", "before it was deleted", "take the restore back", "copy it back yourself:", "new photo"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("says nothing of %q: %s", want, why)
+		}
+	}
+	for _, not := range []string{"is not the one deleted", "next index"} {
+		if strings.Contains(why, not) {
+			t.Errorf("says %q: %s", not, why)
+		}
+	}
+	// as it says
+	if err := f.st.CancelRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(gone, src); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(src)
+	fp, _ := Fingerprint(src, fi.Size())
+	r := &store.Result{Photo: store.Photo{Path: src, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := f.st.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if fb, _ := f.st.PhotoFeedback(r.Photo.ID, "ann"); fb != nil {
+		t.Fatalf("another picture has the deleted photo's rating: %+v", fb)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "deleted" {
+		t.Fatalf("state %s", d.State())
+	}
+}
+
+// Such a file is found out before it is moved only where it is copied
+// (between disks). It then stays, and the message does not promise that
+// the next index reads it again: with its size and date as catalogued, only
+// an index with --force does.
+func TestApplyFlagsSaysWhatReadsAChangedFileAgain(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	src := f.src("a.jpg")
+	sameSizeAndDate(t, src, "zzzz")
+	otherDisk(t)
+	f.flag("a.jpg", store.FlagDelete)
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Deleted) != 0 || len(a.Failed) != 0 || len(a.Skipped) != 1 || !exists(src) {
+		t.Fatalf("%+v", a)
+	}
+	why := a.Skipped[0].Why
+	if strings.Contains(why, "the next index reads it again") || !strings.Contains(why, "changed since it was indexed") || !strings.Contains(why, "index --force") {
+		t.Fatalf("says: %s", why)
+	}
+	// a file whose size or date changed is read again by the next index
+	f2 := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	os.WriteFile(f2.src("a.jpg"), []byte("longer now"), 0o644)
+	f2.flag("a.jpg", store.FlagDelete)
+	if a := f2.apply(FlagApplyOptions{}); len(a.Skipped) != 1 || !strings.Contains(a.Skipped[0].Why, "the next index reads it again") {
+		t.Fatalf("%+v", a)
 	}
 }
