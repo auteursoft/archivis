@@ -852,7 +852,11 @@ func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at
 	}
 	// one in slow storage goes back, if restored, to the collection it
 	// came from (slow storage is never indexed)
-	res, err := st.MovedToDeleteFrom(p.ID, p.Path, homeOf(p.Path, st.FlagDir(store.FlagSlow), roots), dest, p.By)
+	back, err := slowOrigin(st, p.Path, roots)
+	if err != nil {
+		return err
+	}
+	res, err := st.MovedToDeleteFrom(p.ID, p.Path, back, dest, p.By)
 	a.LabelsMoved += res.LabelsMoved
 	a.RatingsMoved += res.RatingsMoved
 	a.StarsMoved += res.StarsMoved

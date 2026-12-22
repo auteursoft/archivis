@@ -531,3 +531,89 @@ func TestRestoreBringsSidecarsBack(t *testing.T) {
 		t.Fatalf("a.xmp holds %q; the deleted one still in the delete location: %v", b, exists(filepath.Join(filepath.Dir(gone), "a.xmp")))
 	}
 }
+
+// A photo deleted from slow storage goes back where it was when it moved
+// there, as recorded then (the Moved list), not where slow storage's layout
+// seems to say now: collections can have come and gone since.
+func TestRestoreFromSlowStorageByWhereItCameFrom(t *testing.T) {
+	// a.jpg in slow storage, and another collection also called Archive1
+	setup := func(t *testing.T) (*flagMoveFixture, string) {
+		f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "b.jpg": "bb"})
+		f.flag("2024/a.jpg", store.FlagSlow)
+		if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+			t.Fatalf("%+v", a)
+		}
+		other := filepath.Join(realTempDir(t), "Archive1")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(other, "z.jpg"), []byte("zz"), 0o644)
+		return f, other
+	}
+	del := func(t *testing.T, f *flagMoveFixture) store.DeletedPhoto {
+		t.Helper()
+		f.flag("2024/a.jpg", store.FlagDelete)
+		if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 1 {
+			t.Fatalf("%+v", a)
+		}
+		ds, _, _ := f.st.DeletedPhotos(10, 0)
+		if len(ds) != 1 {
+			t.Fatalf("%+v", ds)
+		}
+		if err := f.st.RequestRestore(ds[0].ID, "root"); err != nil {
+			t.Fatal(err)
+		}
+		return ds[0]
+	}
+	t.Run("a second collection of its name was added", func(t *testing.T) {
+		f, other := setup(t)
+		f.st.RecordRoots([]string{other})
+		if d := del(t, f); d.Path != f.src("2024/a.jpg") {
+			t.Fatalf("goes back to %s", d.Path)
+		}
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 1 || !exists(f.src("2024/a.jpg")) || exists(filepath.Join(other, "2024", "a.jpg")) {
+			t.Fatalf("%+v", a.Restores)
+		}
+	})
+	t.Run("its collection was removed, another of its name added", func(t *testing.T) {
+		f, other := setup(t)
+		f.st.RemoveRoot(f.root)
+		f.st.RecordRoots([]string{other})
+		d := del(t, f)
+		if d.Path != f.src("2024/a.jpg") {
+			t.Fatalf("goes back to %s", d.Path)
+		}
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "no longer in a collection") {
+			t.Fatalf("%+v", a.Restores)
+		}
+		if exists(filepath.Join(other, "2024", "a.jpg")) || !exists(d.DeletedPath) {
+			t.Fatal("restored into a collection it was never in")
+		}
+	})
+	t.Run("where it came from was not recorded: the layout says", func(t *testing.T) {
+		f, _ := setup(t)
+		f.st.DB.Exec(`DELETE FROM flag_moves`)
+		if d := del(t, f); d.Path != f.src("2024/a.jpg") {
+			t.Fatalf("goes back to %s", d.Path)
+		}
+	})
+	t.Run("where it came from can't be told", func(t *testing.T) {
+		f, other := setup(t)
+		f.st.RecordRoots([]string{other})
+		f.st.DB.Exec(`DELETE FROM flag_moves`)
+		d := del(t, f)
+		if !store.InDir(d.Path, f.cold) {
+			t.Fatalf("goes back to %s", d.Path)
+		}
+		a := f.apply(FlagApplyOptions{})
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 {
+			t.Fatalf("%+v", a.Restores)
+		}
+		// adding slow storage as a collection is no advice
+		if why := a.Restores.Failed[0].Why; strings.Contains(why, "add the collection again") || !strings.Contains(why, "slow storage") || !strings.Contains(why, d.DeletedPath) {
+			t.Fatalf("says: %s", why)
+		}
+	})
+}

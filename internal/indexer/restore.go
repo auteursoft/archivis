@@ -50,7 +50,11 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			}
 		}
 		if root == "" {
-			res.Failed = append(res.Failed, SkippedMove{d.Path, "its folder is no longer in a collection: add the collection again (Storage page, or archivis roots add), or copy the file back yourself"})
+			why := "its folder is no longer in a collection: add the collection again (Storage page, or archivis roots add), or copy the file back yourself"
+			if said := fromSlowStorage(st, d); said != "" {
+				why = said
+			}
+			res.Failed = append(res.Failed, SkippedMove{d.Path, why})
 			continue
 		}
 		if why := notThere(root); why != "" {
@@ -178,6 +182,49 @@ func deletedCopyGone(st *store.Store, deleted string) (why string, wait bool) {
 	default:
 		return fmt.Sprintf("its deleted copy at %s can't be checked: %v", deleted, err), true
 	}
+}
+
+// slowOrigin is where a photo not in a collection now (one in slow storage)
+// goes back to when it is restored: where it was catalogued when it was
+// moved there, as recorded then. The collections may have changed since
+// (one of the same name added, its own removed), so the layout below the
+// location is asked only where no move was recorded (homeOf). "" for a
+// photo in a collection, or if it can't be told.
+func slowOrigin(st *store.Store, path string, roots []string) (string, error) {
+	for _, r := range roots {
+		if store.InDir(path, r) {
+			return "", nil
+		}
+	}
+	from, err := st.MovedToSlowFrom(path)
+	if err != nil || from != "" {
+		return from, err
+	}
+	return homeOf(path, st.FlagDir(store.FlagSlow), roots), nil
+}
+
+// fromSlowStorage says why a deleted photo that goes back to a path in slow
+// storage can't be restored, and what to do ("" for any other path): it
+// was deleted from there, and where it came from could not be told then.
+// Slow storage is never indexed, so adding it as a collection is no advice.
+func fromSlowStorage(st *store.Store, d store.DeletedPhoto) string {
+	from, _ := st.MovedToSlowFrom(d.Path)
+	if slow := st.FlagDir(store.FlagSlow); from == "" && (slow == "" || !store.InDir(d.Path, slow)) {
+		return ""
+	}
+	why := "it was deleted from slow storage, and is not moved back there (slow storage is never indexed); the collection it came from could not be told"
+	to := "into a collection"
+	if from != "" {
+		why = "it was deleted from slow storage, and is not moved back there (slow storage is never indexed)"
+		to = fmt.Sprintf("to %s, where it came from, or into another collection", from)
+	}
+	// by hand, with the restore taken back: while one is asked for, the
+	// photo is expected at its path only
+	why += fmt.Sprintf(": take this restore back, and copy it from %s %s yourself", d.DeletedPath, to)
+	if len(d.Fingerprint) == 32 {
+		why += " (the index knows it by its content, and gives it back what it had been given, unless an identical photo is catalogued already)"
+	}
+	return why
 }
 
 // homeOf is the collection path a photo in slow storage was moved from, as

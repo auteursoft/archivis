@@ -529,6 +529,18 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 	return tx.Commit()
 }
 
+// MovedToSlowFrom is where the photo now at path was catalogued when it was
+// moved there, to slow storage (the latest such move recorded), or "" if
+// no move to path is recorded.
+func (s *Store) MovedToSlowFrom(path string) (string, error) {
+	var from string
+	err := s.DB.QueryRow(`SELECT from_path FROM flag_moves WHERE kind = ? AND to_path = ? ORDER BY id DESC LIMIT 1`, FlagSlow, path).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return from, err
+}
+
 // MovedToDelete records that the photo's file was moved to the delete
 // location, at to: the photo leaves the catalogue as a pruned one does
 // (what a person gave it passes to an identical photo still there, if
