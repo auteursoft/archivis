@@ -1249,7 +1249,8 @@ on a photo it has seen someone's judgement of. This takes seconds, plus
 about 30 s per million photos to score them with the new model. The web interface shows the new scores straight away; there
 is no need to restart it. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
-trains on one person's judgements only. `train` and `use` wait for a running index to finish (they say so;
+trains on one person's judgements only (also those of a rater left out
+of everyone's training, below). `train` and `use` wait for a running index to finish (they say so;
 `train --dry-run` works meanwhile), since the indexer would keep scoring
 new photos with the previous models. To go back to an earlier model:
 `archivis aesthetic use eva-ridge`. IDs can be shortened to any unique

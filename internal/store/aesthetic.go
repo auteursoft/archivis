@@ -367,14 +367,16 @@ var ErrNoPhoto = errors.New("no such photo")
 // has a CLIP embedding, with that embedding: their latest rating, or if
 // they never rated it, their latest verdict (a rating says more than a
 // verdict, so a later "about right" does not override it). Rater "" means
-// all raters. Judgements left out of training (ExcludeFeedback,
-// ExcludeRater) are not returned.
+// all raters. Judgements left out of training one by one (ExcludeFeedback)
+// are not returned; nor, for all raters, are those of a rater left out
+// (ExcludeRater). Asked for by name, such a rater's are: they are left out
+// of the shared model, and can still have a model of their own.
 func (s *Store) LatestFeedback(rater string) ([]Feedback, [][]byte, error) {
 	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
 		COALESCE(f.models, ''), f.created_at, c.clip
 		FROM aesthetic_feedback f JOIN photo_clip c ON c.photo_id = f.photo_id
-		WHERE (? = '' OR f.rater = ?) AND f.excluded_at = 0
-		AND f.rater NOT IN (SELECT rater FROM feedback_excluded_raters) AND f.id = COALESCE(
+		WHERE CASE WHEN ? = '' THEN f.rater NOT IN (SELECT rater FROM feedback_excluded_raters) ELSE f.rater = ? END
+		AND f.excluded_at = 0 AND f.id = COALESCE(
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
 				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL AND g.excluded_at = 0),
 			(SELECT MAX(g.id) FROM aesthetic_feedback g

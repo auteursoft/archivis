@@ -145,3 +145,55 @@ func TestRelabelFaceOnlyAsSeen(t *testing.T) {
 		t.Fatalf("name off: %v %v, named %d", ok, err, named())
 	}
 }
+
+// A rater left out of the shared model can still have a model of their
+// own: asked for by name, their judgements are returned (but not those
+// left out one by one).
+func TestExcludedRaterCanTrainTheirOwn(t *testing.T) {
+	st, ps := flagFixture(t, 3)
+	for _, p := range ps {
+		st.DB.Exec(`INSERT INTO photo_clip (photo_id, clip) VALUES (?, ?)`, p.ID, make([]byte, 1024))
+	}
+	var zed []int64
+	for _, p := range ps {
+		for _, rater := range []string{"ann", "zed"} {
+			id, err := st.AddFeedback(Feedback{PhotoID: p.ID, Rater: rater, Rating: sql.NullFloat64{Float64: 5, Valid: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rater == "zed" {
+				zed = append(zed, id)
+			}
+		}
+	}
+	if err := st.ExcludeRater("zed", "root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ExcludeFeedback(zed[:1], "root"); err != nil {
+		t.Fatal(err)
+	}
+	all, _, err := st.LatestFeedback("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range all {
+		if f.Rater == "zed" {
+			t.Fatalf("a rater left out is in everyone's training: %+v", f)
+		}
+	}
+	if len(all) != 3 {
+		t.Fatalf("everyone's: %d judgements", len(all))
+	}
+	own, embs, err := st.LatestFeedback("zed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(own) != 2 || len(embs) != 2 {
+		t.Fatalf("zed's own model has %d judgements to train on, not the 2 not left out one by one", len(own))
+	}
+	for _, f := range own {
+		if f.Rater != "zed" || f.ID == zed[0] {
+			t.Fatalf("zed's own: %+v", f)
+		}
+	}
+}
