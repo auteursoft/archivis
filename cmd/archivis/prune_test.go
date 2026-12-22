@@ -292,3 +292,74 @@ func TestPruneAfterIndexSparesLabelledCopies(t *testing.T) {
 		t.Errorf("log: %s", &log)
 	}
 }
+
+// A collection relocated onto an incomplete copy: the photos whose files
+// were not copied are still to be confirmed, and their files may be where
+// they were. No prune removes them, or what people gave them; it says how
+// many it kept, and why. Once confirmed, a photo deleted later is pruned
+// like any other.
+func TestPruneSparesRelocatedPhotosNotConfirmed(t *testing.T) {
+	base := t.TempDir()
+	old, to := filepath.Join(base, "Drive1", "Archive"), filepath.Join(base, "Drive2", "Archive")
+	st, err := store.Open(filepath.Join(base, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ids := map[string]int64{}
+	for i, n := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		for _, d := range []string{old, to} {
+			os.MkdirAll(d, 0o755)
+			if d == to && n == "b.jpg" {
+				continue // not copied
+			}
+			os.WriteFile(filepath.Join(d, n), []byte(n), 0o644)
+		}
+		r := &store.Result{Photo: store.Photo{Path: filepath.Join(old, n), Size: 5, MTime: 1, Fingerprint: fmt.Sprint("fp", i), Version: store.SchemaVersion}}
+		if err := st.Save([]*store.Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		ids[n] = r.Photo.ID
+	}
+	if err := st.SetStar(0, ids["b.jpg"], true); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.RelocatePrefix(old, to); err != nil || n != 3 {
+		t.Fatalf("relocating: %d %v", n, err)
+	}
+	kept := func(what string) {
+		t.Helper()
+		if p, err := st.Photo(ids["b.jpg"]); err != nil || p == nil || p.Path != filepath.Join(to, "b.jpg") {
+			t.Fatalf("%s removed the photo whose file was not copied: %+v %v", what, p, err)
+		}
+		if s, _ := st.Starred(0, []int64{ids["b.jpg"]}); !s[ids["b.jpg"]] {
+			t.Fatalf("%s: its star is gone", what)
+		}
+	}
+	var log bytes.Buffer
+	res, ok := pruneAfterIndex(st, []string{to}, nil, 0, &log)
+	kept("index --prune")
+	if !ok || len(res.Gone) != 0 || len(res.Unconfirmed) != 1 || res.Unconfirmed[0] != filepath.Join(to, "b.jpg") {
+		t.Fatalf("ok=%v gone=%v kept=%v; log: %s", ok, res.Gone, res.Unconfirmed, &log)
+	}
+	if !strings.Contains(log.String(), "kept 1 photos") || !strings.Contains(log.String(), "relocated") {
+		t.Errorf("the log does not say how many it kept, and why: %s", &log)
+	}
+	// archivis prune, a dry run and --all-missing too
+	for _, o := range [][2]bool{{true, false}, {false, false}, {false, true}} {
+		res, err := st.Prune([]string{to}, o[0], o[1])
+		if err != nil || len(res.Gone) != 0 {
+			t.Fatalf("prune (dry run %v, all missing %v): gone=%v %v", o[0], o[1], res.Gone, err)
+		}
+		kept("archivis prune")
+	}
+	// a confirmed photo whose file is deleted afterwards is pruned as ever
+	if err := st.MovePath(ids["a.jpg"], filepath.Join(to, "a.jpg"), 1); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(to, "a.jpg"))
+	if res, err := st.Prune([]string{to}, false, false); err != nil || len(res.Gone) != 1 || res.Gone[0] != filepath.Join(to, "a.jpg") {
+		t.Fatalf("a confirmed photo, deleted: gone=%v %v", res.Gone, err)
+	}
+	kept("a later prune")
+}

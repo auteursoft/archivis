@@ -53,6 +53,9 @@ func pruneAfterIndex(st *store.Store, folders []string, atStart map[string]strin
 	if len(res.Spared) > 0 {
 		fmt.Fprintf(w, "; kept %d copies photo apps made, whose hand-given names, ratings or stars would go with them (archivis prune removes them)", len(res.Spared))
 	}
+	if len(res.Unconfirmed) > 0 {
+		fmt.Fprintf(w, "; %s", keptUnconfirmed(res))
+	}
 	if len(res.Held) > 0 {
 		fmt.Fprintf(w, "; kept %d folders whose files are all missing and that are gone or empty, as an offline drive looks (archivis prune --all-missing removes them): %s",
 			len(res.Held), strings.Join(res.Held, ", "))
@@ -117,6 +120,12 @@ func cleanUpAfterIndex(ctx context.Context, st *store.Store, pj *pruneJob, w io.
 	if pj != nil && ctx.Err() == nil {
 		pruneAfterIndex(st, pj.folders, pj.notReady, pj.gaps, w, failed...)
 	}
+}
+
+// keptUnconfirmed says how many missing photos prune kept because their
+// collection was relocated and no index has confirmed them since, and why.
+func keptUnconfirmed(res store.PruneResult) string {
+	return fmt.Sprintf("kept %d photos whose files are not there, because their collection was relocated and they were never found at the new path: their files may still be where they were (copy them over, and the next index finds them)", len(res.Unconfirmed))
 }
 
 // movedToTwins says what prune handed from removed photos to identical

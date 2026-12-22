@@ -1129,9 +1129,13 @@ how many photos it holds, and whether it is there now.
   index log names both paths, and `index --prune` removes nothing on that
   run. So moving a collection anyway, onto files that differ, loses
   nothing and hands nothing to another picture. Until a photo is
-  confirmed, no flagged file is moved for it. It refuses a folder where
-  photos are already catalogued (indexed there already: let the nightly
-  index recognise the moved files instead). From the command line:
+  confirmed, no flagged file is moved for it, and no prune removes it: if
+  its file was not copied to the new path, it may still be at the old
+  one. `index --prune` and `archivis prune` say how many such photos they
+  kept; copy the files over and the next index finds them. It refuses a
+  folder where photos are already catalogued (indexed there already: let
+  the nightly index recognise the moved files instead). From the command
+  line:
   `archivis roots relocate [--dry-run] [--force] OLD NEW`.
 - **Stop indexing** removes the collection from the list. Its photos stay
   in the catalogue as they are (`archivis prune FOLDER` removes them).

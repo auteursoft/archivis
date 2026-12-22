@@ -1020,7 +1020,8 @@ func regroupAndMark(ctx context.Context, dir string, st *store.Store) {
 func runPrune(g *globals, args []string) error {
 	fs := newFlagSet("prune", "Remove catalogue entries for deleted files under the given folders.\n"+
 		"Folders whose files are all missing and that are themselves gone or empty look\n"+
-		"like an offline drive and are kept unless --all-missing is given.")
+		"like an offline drive and are kept unless --all-missing is given. Photos of a\n"+
+		"relocated collection that no index has found at the new path yet are always kept.")
 	dry := fs.Bool("dry-run", false, "only list what would be removed")
 	allMissing := fs.Bool("all-missing", false, "also prune folders whose files are all gone (you deleted them; the drive is not just offline)")
 	g.register(fs)
@@ -1047,6 +1048,12 @@ func runPrune(g *globals, args []string) error {
 	fmt.Fprintf(os.Stderr, "%s %d entries\n", verb, len(res.Gone))
 	if m := movedToTwins(res); m != "" {
 		fmt.Fprintln(os.Stderr, m)
+	}
+	if len(res.Unconfirmed) > 0 {
+		fmt.Fprintln(os.Stderr, keptUnconfirmed(res)+":")
+		for _, p := range res.Unconfirmed {
+			fmt.Fprintf(os.Stderr, "  %s\n", p)
+		}
 	}
 	if len(res.Held) > 0 {
 		fmt.Fprintf(os.Stderr, "kept %d folder(s) whose files are all missing and that are gone or empty — an offline drive looks the same:\n", len(res.Held))

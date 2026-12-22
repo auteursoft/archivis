@@ -433,6 +433,10 @@ type PruneResult struct {
 	// Spared are missing copies photo apps made, kept because hand-named
 	// faces, ratings or stars on them would go with them (PruneSparingCopies)
 	Spared []string
+	// Unconfirmed are missing photos a relocation re-pointed and no index
+	// has confirmed since (RelocatePrefix), kept: their files may still be
+	// where they were relocated from, not copied
+	Unconfirmed []string
 	// what a person gave removed photos, moved to an identical photo still
 	// there: hand-named faces, ratings, stars (not in a dry run)
 	LabelsMoved, RatingsMoved, StarsMoved int
@@ -442,7 +446,9 @@ type PruneResult struct {
 // the given roots. A drive that is offline leaves its mount point missing or
 // empty, which is indistinguishable from every file being deleted; so when
 // all catalogued files of a folder are missing and the folder is gone or
-// empty, those entries are held back unless allMissing is set.
+// empty, those entries are held back unless allMissing is set. A photo
+// relocated and not yet confirmed by an index is never removed: its file
+// may not have been copied, and still be where it was.
 func (s *Store) Prune(roots []string, dryRun, allMissing bool) (PruneResult, error) {
 	return s.prune(roots, dryRun, allMissing, false)
 }
@@ -470,6 +476,8 @@ func (s *Store) personal(path string) bool {
 
 func (s *Store) prune(roots []string, dryRun, allMissing, spareCopies bool) (PruneResult, error) {
 	var res PruneResult
+	// relocated photos still to be confirmed, by path
+	var unconfirmed map[string]bool
 	for _, root := range roots {
 		root, _ = filepath.Abs(root)
 		if _, err := os.Stat(root); err != nil && !allMissing {
@@ -507,6 +515,20 @@ func (s *Store) prune(roots []string, dryRun, allMissing, spareCopies bool) (Pru
 				continue
 			}
 			for _, p := range d.missing {
+				if unconfirmed == nil {
+					ps, err := s.strings(`SELECT p.path FROM photos p JOIN photo_relocated r ON r.photo_id = p.id`)
+					if err != nil {
+						return res, err
+					}
+					unconfirmed = map[string]bool{}
+					for _, u := range ps {
+						unconfirmed[u] = true
+					}
+				}
+				if unconfirmed[p] {
+					res.Unconfirmed = append(res.Unconfirmed, p)
+					continue
+				}
 				if spareCopies && InAppCache(p) && s.personal(p) {
 					res.Spared = append(res.Spared, p)
 					continue
@@ -518,6 +540,7 @@ func (s *Store) prune(roots []string, dryRun, allMissing, spareCopies bool) (Pru
 	sort.Strings(res.Gone)
 	sort.Strings(res.Held)
 	sort.Strings(res.Spared)
+	sort.Strings(res.Unconfirmed)
 	if dryRun || len(res.Gone) == 0 {
 		return res, nil
 	}
