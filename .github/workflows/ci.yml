@@ -294,7 +294,7 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: docs/requirements.txt
-      - run: pip install -r docs/requirements.txt
+      - run: pip install --require-hashes -r docs/requirements.txt
       - name: Tests of the page assembly
         run: python -m unittest discover -s docs/_ext -v
       - name: Build the site (any warning fails)

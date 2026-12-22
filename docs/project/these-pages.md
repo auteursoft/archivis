@@ -57,7 +57,7 @@ Archivis:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r docs/requirements.txt
+pip install --require-hashes -r docs/requirements.txt
 sphinx-build -W --keep-going docs docs/_build/html   # as CI and Read the Docs build it
 open docs/_build/html/index.html                     # Ubuntu: xdg-open
 python -m unittest discover -s docs/_ext             # the tests of the page assembly
