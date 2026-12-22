@@ -1201,15 +1201,18 @@ how many photos it holds, and whether it is there now.
   and shows what it found. Once you confirm, every photo is re-pointed
   there, keeping its names, ratings, stars, flags and scores; nothing is
   copied. A photo deleted from the collection before is restored into it
-  where it is now, and the Moved list shows its new path. If fewer than 80% are found, or any read is another file of the
+  where it is now, and the Moved list shows its new path. If fewer than
+  80% are found, or any read is another file of the
   same size, it asks you to confirm again. The next index then reads each
   relocated photo once (as long as copying it would take) to confirm it is
   the same file: one that is gets its date noted and nothing more. A
-  photo catalogued by an early version, by its size and its first and
-  last 64 KiB only, is confirmed when the file also has the date it had
-  (a drive mounted elsewhere, a copy that kept dates) or is the same as
-  the file still at the old path: after a copy that did not keep dates,
-  run the index before you remove the old one. One
+  photo catalogued by an early version is known by its size and its first
+  and last 64 KiB only, and is confirmed by those, as when its file is
+  moved. Where the file found has another date than the photo's had (a
+  copy that did not keep dates) and the old file is still at the old
+  path, the two are compared whole, and one that differs is not taken for
+  the photo: so after such a copy, run the index before you remove the
+  old one. One
   that isn't is never taken for the photo: the file found is catalogued as
   a new photo, without the old one's names, ratings, stars or flags, and
   the old photo goes back to its old path in the catalogue with all of
@@ -1219,7 +1222,8 @@ how many photos it holds, and whether it is there now.
   damaged on the way or changed since: `archivis verify` reports it as
   corrupted until you put it right from a backup or accept it
   (`archivis verify accept`), unless it is another catalogued photo, moved
-  or copied there. So moving a collection anyway, onto files that differ, loses
+  or copied there. So moving a collection anyway, onto files that differ,
+  loses
   nothing and hands nothing to another picture. Until a photo is
   confirmed, no flagged file is moved for it, and no prune removes it: if
   its file was not copied to the new path, it may still be at the old

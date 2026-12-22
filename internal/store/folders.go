@@ -616,8 +616,9 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // the same place below new, where the files now are (a drive mounted
 // elsewhere, a collection copied to another disk): photos, the indexed
 // folders, the files that failed, moves under way, the moves made and the
-// deleted photos to restore there. Nothing is checked on disk. It refuses (ErrPathsTaken) when photos are already catalogued
-// below new, and returns how many photos it re-pointed. Albums are worked
+// deleted photos to restore there. Nothing is checked on disk. It refuses
+// (ErrPathsTaken) when photos are already catalogued below new, and
+// returns how many photos it re-pointed. Albums are worked
 // out again afterwards (the photos' paths changed). Callers hold the index
 // lock.
 //

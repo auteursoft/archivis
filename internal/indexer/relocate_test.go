@@ -430,8 +430,8 @@ func (r *legacyRelocated) where(n string) (path string, starred, anew bool) {
 // A relocated photo catalogued before whole files were read is not
 // confirmed by its size and edges alone: a file in the copy changed in its
 // middle is another picture, and does not take the photo's star. One the
-// same byte for byte as the file still at the old path is confirmed, and
-// one that can be compared with nothing is not.
+// same byte for byte as the file still at the old path is confirmed, and so
+// is one that can be compared with nothing, as a moved file is.
 func TestRelocatedLegacyPhotoIsNotConfirmedByItsEdges(t *testing.T) {
 	r := newLegacyRelocated(t, "a.jpg", "b.jpg", "c.jpg")
 	r.copyTo("a.jpg", false)
@@ -461,14 +461,20 @@ func TestRelocatedLegacyPhotoIsNotConfirmedByItsEdges(t *testing.T) {
 	if k, _ := r.st.Lookup(filepath.Join(r.to, "a.jpg")); k == nil || k.Unconfirmed {
 		t.Fatalf("a.jpg is not confirmed: %+v", k)
 	}
-	if path, starred, anew := r.where("c.jpg"); path != filepath.Join(r.old, "c.jpg") || !starred || !anew {
-		t.Fatalf("the photo whose copy can be compared with nothing is at %s (starred %v; the file found a new photo: %v)", path, starred, anew)
+	// as a moved file catalogued so is taken for its photo: sending the
+	// record back to a path with no file would leave its star to be pruned
+	if path, starred, anew := r.where("c.jpg"); path != filepath.Join(r.to, "c.jpg") || !starred || anew {
+		t.Fatalf("the photo whose copy can be compared with nothing is at %s (starred %v; the file found a new photo: %v), want it kept where it was relocated\n%s",
+			path, starred, anew, r.log.String())
 	}
-	if g := ix.Stats.Gaps.Load(); g != 2 {
-		t.Fatalf("gaps %d, want 2", g)
+	if k, _ := r.st.Lookup(filepath.Join(r.to, "c.jpg")); k == nil || k.Unconfirmed {
+		t.Fatalf("c.jpg is not confirmed: %+v", k)
 	}
-	if log := r.log.String(); !strings.Contains(log, "can't be shown") || strings.Contains(log, "archivis verify") {
-		t.Fatalf("the log should say that the files can't be shown to be the photos, and nothing of verify:\n%s", log)
+	if g := ix.Stats.Gaps.Load(); g != 1 {
+		t.Fatalf("gaps %d, want 1\n%s", g, r.log.String())
+	}
+	if log := r.log.String(); !strings.Contains(log, "is not the same as the file still at "+filepath.Join(r.old, "b.jpg")) || strings.Contains(log, "archivis verify") {
+		t.Fatalf("the log should say that b.jpg is not the same as the file at the old path, and nothing of verify:\n%s", log)
 	}
 	// nothing more happens on later runs
 	if ix := r.index(); ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
@@ -499,5 +505,35 @@ func TestRelocatedLegacyPhotoIsConfirmedByItsDate(t *testing.T) {
 	}
 	if ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
 		t.Fatalf("gaps %d, analysed %d\n%s", ix.Stats.Gaps.Load(), ix.Stats.Indexed.Load(), r.log.String())
+	}
+}
+
+// A photo relocated by a version that did not note where from, and
+// catalogued before whole files were read: its size and edges are all
+// there is to know it by, and nowhere is noted for it to go back to. It is
+// confirmed by them, as it was, and keeps what it was given.
+func TestRelocatedLegacyPhotoNotNotedIsConfirmed(t *testing.T) {
+	r := newLegacyRelocated(t, "a.jpg")
+	r.copyTo("a.jpg", false)
+	if n, err := RelocateCollection(r.st, r.old, r.to, "", false); err != nil || n != 1 {
+		t.Fatalf("relocating: %d %v", n, err)
+	}
+	if _, err := r.st.DB.Exec(`UPDATE photo_relocated SET old_path = '', old_mtime = 0`); err != nil {
+		t.Fatal(err)
+	}
+	r.log.Reset()
+	ix := r.index()
+	if path, starred, anew := r.where("a.jpg"); path != filepath.Join(r.to, "a.jpg") || !starred || anew {
+		t.Fatalf("a.jpg is at %s (starred %v, a new photo there: %v)\n%s", path, starred, anew, r.log.String())
+	}
+	if k, _ := r.st.Lookup(filepath.Join(r.to, "a.jpg")); k == nil || k.Unconfirmed {
+		t.Fatalf("a.jpg is not confirmed: %+v\n%s", k, r.log.String())
+	}
+	if ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
+		t.Fatalf("gaps %d, analysed %d\n%s", ix.Stats.Gaps.Load(), ix.Stats.Indexed.Load(), r.log.String())
+	}
+	// and on the next run it is a file like any other
+	if ix := r.index(); ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
+		t.Fatalf("the next run: gaps %d, analysed %d", ix.Stats.Gaps.Load(), ix.Stats.Indexed.Load())
 	}
 }
