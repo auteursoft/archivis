@@ -61,12 +61,13 @@ func (s *Store) Starred(user int64, ids []int64) (map[int64]bool, error) {
 	return out, nil
 }
 
-// moveStars copies the stars on the photo from to the photo to, each as
-// given (whose it is, and when), for a photo about to be removed: its own
-// stars go with it. An account that starred both keeps the one it has on
-// to. It returns how many stars to gained.
-func moveStars(tx *sql.Tx, from, to int64) (int, error) {
-	r, err := tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) SELECT user_id, ?, at FROM stars WHERE photo_id = ?`, to, from)
+// moveStars gives the photo dst the stars of the photo src, each as it was
+// given (whose it is, and when). It is for a photo about to be removed,
+// whose own stars go with its record. An account that starred both photos
+// keeps the star it already has on dst. It returns how many stars were
+// added to dst.
+func moveStars(tx *sql.Tx, src, dst int64) (int, error) {
+	r, err := tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) SELECT user_id, ?, at FROM stars WHERE photo_id = ?`, dst, src)
 	if err != nil {
 		return 0, err
 	}
