@@ -210,3 +210,4 @@ table.users form { margin: 0; display: inline; }
 .flagmoves th, .flagmoves td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .flagmoves .path { overflow-wrap: anywhere; }
 .star.inline:not([aria-pressed="true"])::before { color: #888; }
+.exif .warn { color: var(--ok); } .exif .bad { color: var(--bad); }

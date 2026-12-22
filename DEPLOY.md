@@ -853,6 +853,83 @@ as below; copied without the backslashes, the job silently never runs.
 Point `archivis-backups` at another disk if you can. Time Machine and most
 backup tools also work, but a `.backup` copy is guaranteed to be consistent.
 
+### Checking your photos (fixity)
+
+A photo can go bad on a drive without anyone noticing until they open it
+(a failing disk, "bit rot"). Archivis catalogued each photo with a
+fingerprint of its whole content, and can read the files again and compare:
+
+```sh
+archivis verify              # up to 1000 photos, those checked longest ago (or never) first
+archivis verify --for 2h     # for up to two hours, however many photos (--limit N to cap them too)
+archivis verify --all        # every photo
+archivis verify status       # how much is checked, what failed, photos with only one copy
+```
+
+- A photo whose size and date are as catalogued but whose content is not
+  is reported as **corrupted** (and the command fails). Restore it from a
+  backup while the backup still has it.
+- `verify` can run while an index does (it does not take the index's
+  lock, since a long run would hold the nightly index off; `index
+  --verify` gives its lock up before it checks files, for the same
+  reason). A check is
+  recorded for a photo only while the catalogue still holds it as it was
+  when verify listed it: one the index catalogued again or moved meanwhile
+  is checked by the next run, as it is catalogued then.
+- A corrupted photo stays corrupted when it is indexed again as it is
+  (`index --force`, its date touched, its folder renamed): the catalogue
+  then holds the fingerprint of the damaged file, and that is no check
+  passed. It is cleared when a check finds the content first catalogued
+  again, that is, once you have restored it. Corrupted photos are checked
+  first in every run, so the next one clears it. It is the damaged file
+  that is marked (its record in the catalogue; under a new folder name,
+  its name and date), not what it now holds: another photo whose own
+  content that is stays sound, even one with the same date.
+- If you changed the photo yourself with a tool that kept its date, it is
+  not damaged, but Archivis can't tell. Index its folder again with
+  `--force`, then say so: `archivis verify accept /path/to/photo.jpg`. The
+  file is read once more, and from then on is checked against what it
+  holds now. If an index catalogued the photo again while it was read,
+  nothing is accepted and the command says so: run it again. Accepting
+  one file says nothing of another damaged the same way: that one stays
+  a failure until it is restored or accepted itself.
+- A photo that is there, with its size and date as catalogued, and can't
+  be read (a failing drive, usually) is a failure as well: the command
+  fails, and `verify status` and the photo's page say that it could not be
+  read, and why. Check the drive, and restore the photo from a backup if
+  it stays so. It is tried again first in every run.
+- A photo edited since it was indexed (its size or date changed) is not a
+  failure: the next index reads it again.
+- A missing photo, or one on a drive that isn't plugged in, is skipped and
+  checked another time. It doesn't count toward the 1000 (or `--limit`):
+  those are photos read.
+- Photos catalogued by an early version of Archivis have a fingerprint of
+  their size and their first and last 64 KiB only. Those can be compared
+  by that much and no more, so damage in the middle of the file would not
+  show: `verify`, `verify status` and the photo's page count them apart
+  ("size and edges only"), not as checked. The index gives a photo a
+  fingerprint of its whole content when it reads it again
+  (`archivis index --force`).
+
+Add `--verify 30m` to the nightly index (see [Index new photos every
+night](#7-index-new-photos-every-night)) to check a slice every night: the
+whole archive is covered every few weeks. The photo's page says when its
+content was last checked. If a photo is found corrupted or can't be read,
+or if checking can't be done or recorded (the catalogue can't be written,
+say), the index run ends with an error after everything else, so the job's
+log shows it.
+
+**Only one copy.** The photo's page also says whether another file with
+the same content is catalogued (on another drive or folder). The **Copies**
+filter (`archivis list --copies one`) lists photos with no other copy
+catalogued: if your backups don't cover a drive, those are the photos that
+a failure would lose. Archivis can't see your backups, so a photo listed
+may still be in one. A link to a photo's file (symbolic or hard) inside an
+indexed folder is catalogued as a photo too: the photo's page looks at the
+disk and doesn't count it as a copy, but the **Copies** filter,
+`--copies` and the count in `archivis verify status` go by the catalogue
+alone, and there a photo with a link to it counts as having another copy.
+
 ## Accounts
 
 A shared password suits one person. For several people, give each their own
