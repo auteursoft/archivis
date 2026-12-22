@@ -245,6 +245,13 @@
       <option value="memes" {{if eq $p.source "memes"}}selected{{end}}>memes &amp; screenshots</option>
     </select>
   </label>
+  <label>Copies
+    <select name="copies" title="Photos whose exact content is catalogued once (no copy on another drive), or more than once">
+      <option value="">any</option>
+      <option value="one" {{if eq $p.copies "one"}}selected{{end}}>only one copy</option>
+      <option value="many" {{if eq $p.copies "many"}}selected{{end}}>more than one</option>
+    </select>
+  </label>
   <label>Years
     <span class="yearrange"><select name="year_from" aria-label="From year"><option value="">any</option>{{range .Years}}<option{{if eq (printf "%d" .) $p.year_from}} selected{{end}}>{{.}}</option>{{end}}</select>
     to

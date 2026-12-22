@@ -34,6 +34,7 @@ type Filter struct {
 	Source        string // "" (any), "photos" (no memes or screenshots), "camera", "saved", "memes"
 	Starred       bool   // only the photos StarredBy has starred
 	Set           int64  // only the photos in this set (callers check it may be seen)
+	Copies        string // "" (any), "one" (no other copy of its content catalogued), "many"
 	StarredBy     int64  // the account whose stars (0: the shared list, without accounts)
 	Flag          string // "" (any photo), "any" (flagged), "none", "keep", "slow", "delete": by FlagBy
 	FlagBy        int64  // the account whose flags (0: the shared list, without accounts)
@@ -133,6 +134,17 @@ func (f Filter) where() (string, []any) {
 	}
 	if f.Set != 0 {
 		add("id IN (SELECT photo_id FROM set_photos WHERE set_id = ?)", f.Set)
+	}
+	// uncorrelated: the condition is also used inside a subquery over
+	// another alias of photos (stacking), where "photos." would be wrong
+	// copies by whole-content fingerprints only (32 digits): an old
+	// size-and-edges one (24) can be shared by other pictures
+	const copied = "SELECT fingerprint FROM photos WHERE length(fingerprint) = 32 GROUP BY fingerprint HAVING COUNT(*) > 1"
+	switch f.Copies {
+	case "one":
+		add("fingerprint NOT IN (" + copied + ")")
+	case "many":
+		add("fingerprint IN (" + copied + ")")
 	}
 	switch f.Source {
 	case "photos":
