@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1184,6 +1185,249 @@ func TestDeletedPhotoJudgementLeftOutStaysOut(t *testing.T) {
 		}
 		if got := leftOut(t, st, twin); got["ann"] != (decision{"root", 12345}) {
 			t.Fatalf("its twin's, after the restore: %+v", got)
+		}
+	})
+}
+
+// keptDeleted is a catalogue with one photo of two faces named by hand,
+// Ada's looked at by an admin and kept as Ada (by root, at 12345), Bea's
+// not looked at, deleted. It returns the photo, its deleted photo's id and
+// Ada.
+func keptDeleted(t *testing.T) (*Store, Photo, int64, int64) {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "kept.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r := &Result{Photo: Photo{Path: "/pics/k.jpg", Size: 10, MTime: 100, Fingerprint: sameContent, Version: SchemaVersion, FaceCount: 2},
+		Faces: []Face{faceAt(0, .1, .1, .3, .4), faceAt(1, .6, .1, .8, .4)}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	ada, err := st.LabelFaces("Ada", []int64{r.Faces[0].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LabelFaces("Bea", []int64{r.Faces[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.KeepLabel(r.Faces[0].ID, ada, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`UPDATE label_reviews SET at = 12345`); err != nil {
+		t.Fatal(err)
+	}
+	st.SetFlag(0, r.Photo.ID, FlagDelete)
+	if _, err := st.MovedToDelete(r.Photo.ID, r.Photo.Path, "/trash/pics/k.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, err := st.DeletedPhotos(10, 0)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("%v %v", ds, err)
+	}
+	if kept, _ := st.KeptLabels(); len(kept) != 0 {
+		t.Fatalf("kept, of a photo deleted: %v", kept)
+	}
+	return st, r.Photo, ds[0].ID, ada
+}
+
+// keptFaces lists the faces kept as they are named (label_reviews), as
+// "face as person by who at when".
+func keptFaces(t *testing.T, st *Store) []string {
+	t.Helper()
+	rows, err := st.DB.Query(`SELECT 'face ' || face_id || ' as ' || person_id || ' by ' || by || ' at ' || at FROM label_reviews ORDER BY face_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// A named face an admin looked at and kept stays kept when its photo is
+// deleted and comes back: the face found again, at once or by a later
+// index, is kept as the person it is named, by whom it was and when, and
+// so is not listed as suspect again. A face nobody looked at is not kept,
+// nor is one whose name does not come back.
+func TestDeletedPhotoKeptFacesStayKept(t *testing.T) {
+	// the photo catalogued (again) at its path, with those faces
+	save := func(t *testing.T, st *Store, p Photo, faces ...Face) *Result {
+		t.Helper()
+		r := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint, Version: SchemaVersion}, Faces: faces}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	both := func() []Face { return []Face{faceAt(0, .11, .1, .31, .41), faceAt(1, .6, .1, .8, .4)} }
+	// only Ada's face is kept, as Ada, as it was
+	onlyAdas := func(t *testing.T, st *Store, r *Result, ada int64) {
+		t.Helper()
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "Ada" || got[1] != "Bea" {
+			t.Fatalf("named: %q", got)
+		}
+		want := fmt.Sprintf("face %d as %d by root at 12345", r.Faces[0].ID, ada)
+		if got := keptFaces(t, st); len(got) != 1 || got[0] != want {
+			t.Fatalf("kept: %q, want only %q", got, want)
+		}
+		// what the list of suspect names leaves out
+		if kept, err := st.KeptLabels(); err != nil || len(kept) != 1 || kept[r.Faces[0].ID] != ada {
+			t.Fatalf("kept: %v %v", kept, err)
+		}
+	}
+	t.Run("its faces found at once", func(t *testing.T) {
+		st, p, id, ada := keptDeleted(t)
+		r := save(t, st, p, both()...)
+		onlyAdas(t, st, r, ada)
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+			t.Fatalf("state: %s", d.State())
+		}
+		// and through an index of it after that, as any kept face
+		onlyAdas(t, st, save(t, st, p, both()...), ada)
+	})
+	t.Run("its faces found by a later index", func(t *testing.T) {
+		st, p, id, ada := keptDeleted(t)
+		save(t, st, p) // catalogued without faces
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored, names to come" || len(d.NamesPending) != 2 {
+			t.Fatalf("%+v", d)
+		}
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("kept, with no face: %q", got)
+		}
+		// Bea's face found first, then Ada's
+		r := save(t, st, p, faceAt(0, .6, .1, .8, .4))
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("Bea's face was not kept, yet: %q", got)
+		}
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 1 || got[0] != "Bea" {
+			t.Fatalf("named: %q", got)
+		}
+		onlyAdas(t, st, save(t, st, p, both()...), ada)
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+			t.Fatalf("state: %s", d.State())
+		}
+	})
+	t.Run("deleted again while the name waits", func(t *testing.T) {
+		st, p, _, ada := keptDeleted(t)
+		r := save(t, st, p)
+		st.SetFlag(0, r.Photo.ID, FlagDelete)
+		if _, err := st.MovedToDelete(r.Photo.ID, p.Path, "/trash/pics/k.jpg", "root"); err != nil {
+			t.Fatal(err)
+		}
+		onlyAdas(t, st, save(t, st, p, both()...), ada)
+	})
+	t.Run("deleted again once kept again", func(t *testing.T) {
+		st, p, _, ada := keptDeleted(t)
+		r := save(t, st, p, both()...)
+		st.SetFlag(0, r.Photo.ID, FlagDelete)
+		if _, err := st.MovedToDelete(r.Photo.ID, p.Path, "/trash/pics/k.jpg", "root"); err != nil {
+			t.Fatal(err)
+		}
+		onlyAdas(t, st, save(t, st, p, both()...), ada)
+	})
+	t.Run("put back over another photo at its path", func(t *testing.T) {
+		st, p, id, ada := keptDeleted(t)
+		other := &Result{Photo: Photo{Path: p.Path, Size: 20, MTime: 200, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion}}
+		if err := st.Save([]*Result{other}); err != nil {
+			t.Fatal(err)
+		}
+		r := save(t, st, p, both()...)
+		if r.Photo.ID != other.Photo.ID {
+			t.Fatalf("a new record %d, want the path's own %d", r.Photo.ID, other.Photo.ID)
+		}
+		onlyAdas(t, st, r, ada)
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+			t.Fatalf("state: %s", d.State())
+		}
+	})
+	t.Run("the person renamed since", func(t *testing.T) {
+		st, p, _, ada := keptDeleted(t)
+		if err := st.RenamePerson(ada, "Ada Lovelace"); err != nil {
+			t.Fatal(err)
+		}
+		r := save(t, st, p, both()...)
+		want := fmt.Sprintf("face %d as %d by root at 12345", r.Faces[0].ID, ada)
+		if got := keptFaces(t, st); len(got) != 1 || got[0] != want {
+			t.Fatalf("kept: %q, want only %q", got, want)
+		}
+	})
+	// the name does not come back, so there is no face to keep as that
+	// person
+	t.Run("the person removed since", func(t *testing.T) {
+		st, p, id, ada := keptDeleted(t)
+		if err := st.DeletePerson(ada); err != nil {
+			t.Fatal(err)
+		}
+		r := save(t, st, p, both()...)
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "" || got[1] != "Bea" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("kept as a person removed: %q", got)
+		}
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored" || len(d.NamesLost) != 1 || d.NamesLost[0] != "Ada" {
+			t.Fatalf("%+v", d)
+		}
+	})
+	t.Run("the person removed while the name waited", func(t *testing.T) {
+		st, p, _, ada := keptDeleted(t)
+		save(t, st, p)
+		if err := st.DeletePerson(ada); err != nil {
+			t.Fatal(err)
+		}
+		r := save(t, st, p, both()...)
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "" || got[1] != "Bea" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("kept as a person removed: %q", got)
+		}
+	})
+	// the face is found a little off at first (its name waits), and someone
+	// names it Cy by hand; found where it was, it is Cy's still, and what
+	// was decided of it as Ada does not hold for it as Cy
+	t.Run("named by hand since", func(t *testing.T) {
+		st, p, id, _ := keptDeleted(t)
+		r := save(t, st, p, faceAt(0, .2, .1, .4, .4))
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 1 || got[0] != "" {
+			t.Fatalf("named: %q", got)
+		}
+		if _, err := st.LabelFaces("Cy", []int64{r.Faces[0].ID}); err != nil {
+			t.Fatal(err)
+		}
+		r = save(t, st, p, faceAt(0, .14, .1, .34, .4))
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 1 || got[0] != "Cy" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("kept, though named by hand since: %q", got)
+		}
+		if d, _ := st.DeletedPhoto(id); len(d.NamesPending) != 1 || d.NamesPending[0].Person != "Bea" {
+			t.Fatalf("still to come: %+v", d.NamesPending)
+		}
+	})
+	// a record kept before it said which faces were kept: the names come
+	// back as they did
+	t.Run("kept before faces kept were", func(t *testing.T) {
+		st, p, id, _ := keptDeleted(t)
+		const before = `{"faces":[{"X1":0.1,"Y1":0.1,"X2":0.3,"Y2":0.4,"Person":"Ada"},{"X1":0.6,"Y1":0.1,"X2":0.8,"Y2":0.4,"Person":"Bea"}]}`
+		if _, err := st.DB.Exec(`UPDATE deleted_photos SET given = ? WHERE id = ?`, before, id); err != nil {
+			t.Fatal(err)
+		}
+		r := save(t, st, p, both()...)
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "Ada" || got[1] != "Bea" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := keptFaces(t, st); len(got) != 0 {
+			t.Fatalf("kept: %q", got)
 		}
 	})
 }

@@ -391,3 +391,67 @@ func TestSuspectLabelsWorkedOutOncePerState(t *testing.T) {
 		t.Fatalf("a face like Bob's named Ada: %+v", got)
 	}
 }
+
+// A face kept by an admin stays kept when its photo is deleted and comes
+// back: found again, it is named as it was and looks as unlike the
+// person's others as it did, and it is not listed as suspect again.
+func TestSuspectLabelsKeptThroughDeleteAndRestore(t *testing.T) {
+	c := open(t)
+	_, _, _, carolAsAda, _ := driftPeople(t, c)
+	o := DefaultMatch
+	listed := func(face int64) bool {
+		t.Helper()
+		if err := c.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		sus, err := c.SuspectLabels(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range sus {
+			if s.FaceID == face {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed(carolAsAda) {
+		t.Fatal("Carol's face named Ada is not suspect")
+	}
+	ada, _ := c.Store.PersonByName("Ada")
+	if err := c.Store.KeepLabel(carolAsAda, ada.ID, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if listed(carolAsAda) {
+		t.Fatal("a kept face is listed")
+	}
+	// its photo is deleted, and catalogued again as the index finds it
+	p, err := c.Store.Photo(c.PhotoOfFace(carolAsAda))
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	fs, err := c.Store.FacesForPhoto(p.ID)
+	if err != nil || len(fs) != 1 {
+		t.Fatal(fs, err)
+	}
+	if err := c.Store.SetFlag(0, p.ID, store.FlagDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Store.MovedToDelete(p.ID, p.Path, "/trash/carol.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	if listed(carolAsAda) {
+		t.Fatal("a face of a photo deleted is listed")
+	}
+	again := &store.Result{Photo: *p, Faces: []store.Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: fs[0].Embedding}}}
+	if err := c.Store.Save([]*store.Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	back := again.Faces[0]
+	if back.PersonID.Int64 != ada.ID || back.PersonSource.String != "manual" {
+		t.Fatalf("the face found again is named %+v", back.PersonID)
+	}
+	if listed(back.ID) {
+		t.Fatalf("the face kept as Ada (was %d, now %d) is listed as suspect again after its photo was deleted and restored", carolAsAda, back.ID)
+	}
+}

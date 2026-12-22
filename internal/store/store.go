@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -1026,6 +1027,9 @@ func (s *Store) Save(results []*Result) error {
 		p := &r.Photo
 		var back *DeletedPhoto
 		var unnamed []GivenFace // of back's named faces, those not found again
+		// faces given a kept name back (of back, or one that waited) that
+		// an admin had kept as they are named, by their place in r.Faces
+		var keptBack map[int]labelReview
 		r.NamesLost = nil
 		kept, err := preserveLabels(tx, p.Path, r.Faces)
 		if err != nil {
@@ -1047,7 +1051,7 @@ func (s *Store) Save(results []*Result) error {
 				}
 				if d != nil && d.Path == p.Path {
 					back = d
-					if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+					if unnamed, keptBack, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 						return err
 					}
 				}
@@ -1073,7 +1077,7 @@ func (s *Store) Save(results []*Result) error {
 			// a deleted photo that came back with a named face not found:
 			// an analysis with faces may find it now
 			if back == nil && len(r.Faces) > 0 {
-				if r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
+				if keptBack, r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -1083,7 +1087,7 @@ func (s *Store) Save(results []*Result) error {
 				return err
 			}
 			if back != nil {
-				if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+				if unnamed, keptBack, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -1096,6 +1100,10 @@ func (s *Store) Save(results []*Result) error {
 		if _, err := setSeq.Exec(seq, p.ID); err != nil {
 			return err
 		}
+		// kept through the delete, as those kept through an index are: a
+		// name comes back only to a face not named by hand, so no two
+		// decisions are for one face
+		maps.Copy(kept, keptBack)
 		if len(p.CLIP) > 0 {
 			if _, err := insC.Exec(p.ID, p.CLIP); err != nil {
 				return err
