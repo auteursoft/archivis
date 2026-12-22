@@ -355,6 +355,24 @@ func underRanges(dir string) [][2]string {
 	return out
 }
 
+// HoldsPhoto reports whether a photo is catalogued in the folder dir
+// itself (not in a folder below it).
+func (s *Store) HoldsPhoto(dir string) (bool, error) {
+	for _, r := range underRanges(dir) {
+		q := `SELECT EXISTS (SELECT 1 FROM photos WHERE path >= ? AND path < ?`
+		args := []any{r[0], r[1]}
+		for _, sep := range seps(dir) {
+			q += ` AND instr(substr(path, length(?) + 1), ?) = 0`
+			args = append(args, r[0], string(sep))
+		}
+		var any bool
+		if err := s.DB.QueryRow(q+`)`, args...).Scan(&any); err != nil || any {
+			return any, err
+		}
+	}
+	return false, nil
+}
+
 // CountUnder counts the photos catalogued below dir.
 func (s *Store) CountUnder(dir string) (int, error) {
 	total := 0

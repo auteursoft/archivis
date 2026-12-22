@@ -516,3 +516,17 @@ func TestOpenNotesPhotosRelocatedBefore(t *testing.T) {
 		st.Close()
 	}
 }
+
+// A folder holds a photo only if one is catalogued in it, not below it.
+func TestHoldsPhoto(t *testing.T) {
+	st := pathStore(t, "/pics/2024/trip/a.jpg", "/pics/b.jpg", "/top.jpg", `D:\Photos\2024\c.jpg`, `D:\Photos/d.jpg`, `/odd/back\slash.jpg`)
+	for dir, want := range map[string]bool{
+		"/pics/2024/trip": true, "/pics/2024": false, "/pics": true, "/pics/": true, "/": true, "/pic": false,
+		"/pics/2024/trip/sub": false, "/odd": true,
+		`D:\Photos\2024`: true, `D:\Photos`: true, `D:`: false, `D:\Photo`: false,
+	} {
+		if got, err := st.HoldsPhoto(dir); err != nil || got != want {
+			t.Errorf("HoldsPhoto(%q) = %v, %v; want %v", dir, got, err, want)
+		}
+	}
+}

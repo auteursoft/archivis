@@ -550,3 +550,53 @@ func TestSetStorageRefusesNoFolder(t *testing.T) {
 		t.Fatalf("a collection moved to no folder: %v", err)
 	}
 }
+
+// A collection no longer indexed still has its photos catalogued: its
+// folder, or one in it, can't become a location (emptying the delete
+// location would erase them; in slow storage they would pass for moved
+// there). A slow-storage location holding the photos moved to it can
+// still be set again.
+func TestSetStorageRefusesAFolderOfCataloguedPhotos(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa", "2024/trip/b.jpg": "bbbb", "c.jpg": "ccccc"})
+	f.flag("c.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	if ok, err := f.st.RemoveRoot(f.root); !ok || err != nil { // Stop indexing
+		t.Fatal(err)
+	}
+	empty := filepath.Join(f.root, "empty")
+	inTrip := filepath.Join(f.root, "2024", "trip", "sub")
+	for _, d := range []string{empty, inTrip} {
+		os.MkdirAll(d, 0o755)
+	}
+	was := map[int]store.FlagLocation{store.FlagSlow: f.st.FlagLocation(store.FlagSlow), store.FlagDelete: f.st.FlagLocation(store.FlagDelete)}
+	for name, dir := range map[string]string{
+		"the folder":                    f.root,
+		"a folder of it holding photos": filepath.Join(f.root, "2024"),
+		"a folder in it":                empty,
+		"a folder deeper in it":         inTrip,
+	} {
+		for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
+			if _, err := SetStorage(f.st, flag, dir, true); err == nil || !strings.Contains(err.Error(), "catalogued") {
+				t.Errorf("%s of a collection no longer indexed, as the %s location: %v", name, kindName(flag), err)
+			}
+			if now := f.st.FlagLocation(flag); now != was[flag] {
+				t.Fatalf("%s: the %s location changed: %+v", name, kindName(flag), now)
+			}
+		}
+		if exists(filepath.Join(dir, StorageMarker)) {
+			t.Errorf("%s was given a marker", name)
+		}
+	}
+	// slow storage with its own photos in it, set again; and a folder
+	// beside the photos, with none above it
+	if _, err := SetStorage(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatalf("slow storage holding its photos, set again: %v", err)
+	}
+	beside := filepath.Join(filepath.Dir(f.root), "beside")
+	os.MkdirAll(beside, 0o755)
+	if _, err := SetStorage(f.st, store.FlagDelete, beside, true); err != nil {
+		t.Fatalf("a folder beside the photos: %v", err)
+	}
+}

@@ -198,6 +198,11 @@ type StorageChange struct {
 // photos catalogued in it is refused (another drive at its mount point),
 // unless the marker is only missing and those photos are there. Callers
 // hold the index lock.
+//
+// A folder that holds catalogued photos, or is inside a folder holding
+// some, is refused too (a collection no longer indexed keeps its photos
+// catalogued), except slow storage's own, which holds the photos moved
+// there.
 func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (StorageChange, error) {
 	var c StorageChange
 	if strings.TrimSpace(dir) == "" { // not the folder the program runs in
@@ -316,6 +321,37 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 				what = "a " + kindName(l.Kind) + " location used before"
 			}
 			return c, fmt.Errorf("%s and %s, %s, must be apart", is, what, l.Dir)
+		}
+	}
+	// photos catalogued there that are in no collection now (one no longer
+	// indexed keeps its photos) are not moved files: the folder holding
+	// them, or one inside a folder that holds some, is no location. Slow
+	// storage's own folder holds the photos moved to it
+	own := false
+	for _, l := range locs {
+		own = own || (l.Kind == store.FlagSlow && l.Dir == abs)
+	}
+	for i, d := range []string{abs, named} {
+		if i > 0 && d == abs {
+			break
+		}
+		if !own {
+			n, err := st.CountUnder(d)
+			if err != nil {
+				return c, err
+			}
+			if n > 0 {
+				return c, fmt.Errorf("%d photos are catalogued in %s (a collection no longer indexed keeps its photos): it can't be a location, where they would pass for moved files, and be erased when the delete location is emptied. Choose a folder apart from them", n, is)
+			}
+		}
+		for up := store.ParentDir(d); up != ""; up = store.ParentDir(up) {
+			in, err := st.HoldsPhoto(up)
+			if err != nil {
+				return c, err
+			}
+			if in {
+				return c, fmt.Errorf("%s is inside %s, where photos are catalogued (a collection no longer indexed keeps its photos): choose a folder apart from them", is, up)
+			}
 		}
 	}
 	if sys, on := onSystemDisk(st, abs); on && !systemDisk {

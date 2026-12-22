@@ -1144,6 +1144,8 @@ how many photos it holds, and whether it is there now.
   `archivis roots relocate [--dry-run] [--force] OLD NEW`.
 - **Stop indexing** removes the collection from the list. Its photos stay
   in the catalogue as they are (`archivis prune FOLDER` removes them).
+  While they are catalogued, its folder, and any folder in it, can't be
+  set as a storage location.
 - Names in Albums can be set here too.
 
 **Storage locations.** Each kind, **slow storage** and **delete**, has one
