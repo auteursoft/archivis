@@ -104,7 +104,8 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("something is already at %s: move it away, or take the restore back and copy the file from %s elsewhere yourself", d.Path, d.DeletedPath)})
 			continue
 		}
-		if _, err := os.Lstat(d.DeletedPath); err != nil {
+		di, err := os.Lstat(d.DeletedPath)
+		if err != nil {
 			why := fmt.Sprintf("it is no longer at %s (the delete location emptied?)", d.DeletedPath)
 			if _, derr := os.Stat(filepath.Dir(d.DeletedPath)); derr != nil {
 				res.Waiting = append(res.Waiting, SkippedMove{d.Path, why + "; or its drive is not mounted"})
@@ -119,12 +120,19 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("the file at %s is not the one deleted (changed since?)", d.DeletedPath)})
 			continue
 		}
+		// a whole-content fingerprint says it is the file, whatever date
+		// it has there (a drive that keeps dates coarsely shifts it): the
+		// move expects the date it had before its content was read. An
+		// old fingerprint (size and edges) still needs the date kept
+		if len(d.Fingerprint) == 32 {
+			want.MTime = di.ModTime().Unix()
+		}
 		if dryRun {
 			logf("would move back %s -> %s\n", d.DeletedPath, d.Path)
 			res.Restored = append(res.Restored, d.Path)
 			continue
 		}
-		err := moveFile(d.DeletedPath, d.Path, want)
+		err = moveFile(d.DeletedPath, d.Path, want)
 		switch {
 		case errors.Is(err, errChanged):
 			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("the file at %s is not the one deleted (changed since?)", d.DeletedPath)})

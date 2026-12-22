@@ -694,3 +694,48 @@ func TestIndexSaysWhichNamesAreNotGivenBack(t *testing.T) {
 		t.Fatalf("%+v", ds)
 	}
 }
+
+// A photo catalogued with a whole-content fingerprint is known by its
+// content: its deleted copy's date having shifted (a delete drive that
+// keeps dates coarsely, as FAT does) does not stop the restore, on the
+// same disk or between disks, and catalogued again it has what it had.
+func TestRestoreByContentWhateverTheDate(t *testing.T) {
+	for _, between := range []bool{false, true} {
+		name := "on one disk"
+		if between {
+			name = "between disks"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+			id, gone := f.deleteAndAsk("a.jpg")
+			fi, err := os.Stat(gone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shifted := fi.ModTime().Add(-2 * time.Second)
+			if err := os.Chtimes(gone, shifted, shifted); err != nil {
+				t.Fatal(err)
+			}
+			if between {
+				otherDisk(t)
+			}
+			src := f.src("a.jpg")
+			a := f.apply(FlagApplyOptions{})
+			if len(a.Restores.Restored) != 1 || !exists(src) || exists(gone) {
+				t.Fatalf("%+v", a.Restores)
+			}
+			fi, _ = os.Stat(src)
+			fp, _ := Fingerprint(src, fi.Size())
+			r := &store.Result{Photo: store.Photo{Path: src, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+			if err := f.st.Save([]*store.Result{r}); err != nil {
+				t.Fatal(err)
+			}
+			if fb, _ := f.st.PhotoFeedback(r.Photo.ID, "ann"); fb == nil || fb.Rating.Float64 != 9 {
+				t.Fatalf("rating: %+v", fb)
+			}
+			if d, _ := f.st.DeletedPhoto(id); d.State() != "restored" {
+				t.Fatalf("state %s", d.State())
+			}
+		})
+	}
+}
