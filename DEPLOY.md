@@ -1107,8 +1107,11 @@ archivis sets create "Book picks" --user alice  # (--user only with accounts: it
 archivis sets add "Book picks" 1234 5678        # photo ids, as archivis list --format csv shows them
 archivis sets share "Book picks" on
 archivis sets give "Old picks" --user alice     # hand a set to an account (one made before accounts, say)
-archivis export --set "Book picks" --copy ~/Desktop/book   # the set's photos, from every collection
+archivis export --set "Book picks" --limit 0 --copy ~/Desktop/book   # the set's photos, from every collection
 ```
+
+`list` and `export` stop at 100 photos unless `--limit` says otherwise;
+`--limit 0`, as here, takes the whole set.
 
 ### Flags and slow storage
 

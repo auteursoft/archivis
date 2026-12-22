@@ -26,7 +26,8 @@ interface's Sets page). On the server you see and change every set.
                                then on, private unless it is shared
 SET is a set's number (from sets) or its name; a number that is one set's
 number and another's name is refused. archivis list --set SET and
-archivis export --set SET list or copy its photos.
+archivis export --set SET list or copy its photos: the first 100, or all
+of them with --limit 0.
 A set made before the first account is no account's: everyone sees it,
 admins change it, and sets give hands it to an account.`
 
