@@ -356,10 +356,10 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	// write follows from what is there. A dry run changes nothing: it sees
 	// it where it would be, and reads it where it is
 	var cut map[string]cutShort
-	var kept []string
-	f.back, cut, kept = leftAside(c.Path, c.Sidecar, f)
-	for _, k := range kept {
-		logf("%s\n", k)
+	var stay []string
+	f.back, cut, stay = leftAside(c.Path, c.Sidecar, f)
+	for _, s := range stay {
+		logf("%s\n", s)
 	}
 	for _, side := range slices.Sorted(maps.Keys(f.back)) {
 		aside := f.back[side]
@@ -368,10 +368,10 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			continue
 		}
 		said := ""
-		if c, there := cut[side]; there {
+		if wreck, there := cut[side]; there {
 			// what the write cut short left at its name goes out of the way
 			f.forget()
-			kept, err := clearCutShort(side, c)
+			kept, err := clearCutShort(side, wreck)
 			if err != nil {
 				note(&res.Failed, "%s, left aside as %s by a write cut short, is not put back now: what is at its name can't be moved out of its way (%v)", side, filepath.Base(aside), err)
 				return nil
@@ -495,8 +495,12 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	if len(names.Faces) == 0 {
 		side = ""
 	}
-	if err := st.RecordSidecar(c.ID, side, digest, w.Faces); err != nil {
-		return err
+	// recorded, with when: unless nothing was written and what is in the
+	// sidecar is what is recorded (the record stands, with its date)
+	if changed || gone || !same || !slices.Equal(w.Faces, c.Names) {
+		if err := st.RecordSidecar(c.ID, side, digest, w.Faces); err != nil {
+			return err
+		}
 	}
 	// its size and date as it is left, if it is still the file left (no
 	// other program has saved it in this moment): while they are its, the
@@ -663,10 +667,11 @@ var errAppeared = errors.New("a sidecar appeared there meanwhile: written next t
 
 // writeOver writes b as path, never over another program's file. A new one
 // (was nil: none was there) is put in place only where nothing is (a hard
-// link to a file written beside it, or, on a disk without hard links, made
-// there anew), with mode. One that is there is moved aside first, and
-// checked there to be the file read (was, read); the new one is then put in
-// its place as a new one is, and the old one goes. If the one moved aside
+// link to a file written beside it; on a disk without hard links that file
+// renamed, by a rename that never replaces; or, where there is no such
+// rename, made there anew: publish), with mode. One that is there is moved
+// aside first, and checked there to be the file read (was, read); the new
+// one is then put in its place as a new one is, and the old one goes. If the one moved aside
 // changed since it was read, it is put back (or, if its place has been
 // taken meanwhile, kept beside it), and nothing is written.
 //
@@ -892,18 +897,15 @@ func leftAside(path, recorded string, f *folder) (back map[string]string, cut ma
 	found := map[string][]string{}
 	for _, n := range f.list(dir) {
 		of := asideOf(n)
-		if of == "" {
+		if of == "" || !slices.ContainsFunc(wanted, func(w string) bool {
+			wn := filepath.Base(w)
+			return of == wn || (fold && strings.EqualFold(of, wn))
+		}) {
 			continue
 		}
 		// an empty one is the placeholder of a name, not a sidecar
-		if fi, err := os.Lstat(filepath.Join(dir, n)); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-			continue
-		}
-		for _, w := range wanted {
-			if wn := filepath.Base(w); of == wn || (fold && strings.EqualFold(of, wn)) {
-				found[of] = append(found[of], n)
-				break
-			}
+		if fi, err := os.Lstat(filepath.Join(dir, n)); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			found[of] = append(found[of], n)
 		}
 	}
 	back, cut = map[string]string{}, map[string]cutShort{}

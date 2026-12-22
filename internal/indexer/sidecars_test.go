@@ -1280,27 +1280,29 @@ func TestWriteSidecarsAfterAnotherProgramSavedIt(t *testing.T) {
 			t.Fatalf("not changed:\n%s", b)
 		}
 		save(t, side, b)
+		r.st.DB.Exec(`UPDATE sidecar_state SET written_at = 5`)
 		for i := 0; i < 2; i++ {
 			if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != b {
 				t.Fatalf("run %d: rewritten though the names are in it: %+v\n%s", i, res, read(t, side))
 			}
 		}
-		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 1 || w.Names[0] != "Ada" {
+		// nothing was written: when it was written stands
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 1 || w.Names[0] != "Ada" || w.At != 5 {
 			t.Fatalf("recorded %+v", w)
 		}
 	})
 	t.Run("a catalogue from before the size and date were recorded", func(t *testing.T) {
 		r, side := rig(t)
-		if _, err := r.st.DB.Exec(`UPDATE sidecar_state SET size = 0, mtime = 0`); err != nil {
+		if _, err := r.st.DB.Exec(`UPDATE sidecar_state SET size = 0, mtime = 0, written_at = 5`); err != nil {
 			t.Fatal(err)
 		}
 		was := read(t, side)
 		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != was {
 			t.Fatalf("%+v", res)
 		}
-		var size int64
-		if err := r.st.DB.QueryRow(`SELECT size FROM sidecar_state`).Scan(&size); err != nil || size != int64(len(was)) {
-			t.Fatalf("its size is not recorded now: %d %v", size, err)
+		var size, at int64
+		if err := r.st.DB.QueryRow(`SELECT size, written_at FROM sidecar_state`).Scan(&size, &at); err != nil || size != int64(len(was)) || at != 5 {
+			t.Fatalf("its size is not recorded now, or when it was written is not kept: %d %d %v", size, at, err)
 		}
 		save(t, side, theirSidecar)
 		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
