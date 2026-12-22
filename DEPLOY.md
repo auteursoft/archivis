@@ -911,7 +911,11 @@ the same content is catalogued (on another drive or folder). The **Copies**
 filter (`archivis list --copies one`) lists photos with no other copy
 catalogued: if your backups don't cover a drive, those are the photos that
 a failure would lose. Archivis can't see your backups, so a photo listed
-may still be in one.
+may still be in one. A link to a photo's file (symbolic or hard) inside an
+indexed folder is catalogued as a photo too: the photo's page looks at the
+disk and doesn't count it as a copy, but the **Copies** filter,
+`--copies` and the count in `archivis verify status` go by the catalogue
+alone, and there a photo with a link to it counts as having another copy.
 
 ## Accounts
 

@@ -755,6 +755,7 @@ type photoData struct {
 	// its other copies (same content), and when its content was last
 	// checked against the catalogue (0: never) and whether it matched
 	CopyPaths []string
+	LinkPaths []string // other names of its own file (links), catalogued as photos: no copies
 	CheckedAt int64
 	CheckedOK bool
 	// CheckedEdges: only its size and edges were compared (it is catalogued
@@ -767,6 +768,25 @@ type photoData struct {
 type metricRow struct {
 	Name, Value, Note string
 	Score             float64 // 0..1 or -1 for no bar
+}
+
+// otherFiles sorts the photos catalogued with the content of the photo at
+// path into copies, in files of their own, and links: other names of the
+// photo's own file (a symbolic or hard link to a file is catalogued as a
+// photo), which a failing drive takes with it. Where the disk can't say (a
+// file not there, a drive not mounted), a name counts as a copy.
+func otherFiles(path string, same []string) (copies, links []string) {
+	fi, err := os.Stat(path)
+	for _, p := range same {
+		if err == nil {
+			if o, oerr := os.Stat(p); oerr == nil && os.SameFile(fi, o) {
+				links = append(links, p)
+				continue
+			}
+		}
+		copies = append(copies, p)
+	}
+	return copies, links
 }
 
 func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
@@ -785,8 +805,9 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		d.Slow = store.InDir(ph.Path, cold)
 	}
 	var errs pageErrs
-	d.CopyPaths, err = s.cat.Store.CopiesOf(id)
+	copies, err := s.cat.Store.CopiesOf(id)
 	errs.note("copies", err)
+	d.CopyPaths, d.LinkPaths = otherFiles(ph.Path, copies)
 	fx, err := s.cat.Store.Fixity(id)
 	errs.note("content check", err)
 	d.CheckedAt, d.CheckedOK, d.CheckedEdges, d.CheckedError = fx.At, fx.OK, fx.Edges, fx.Error
