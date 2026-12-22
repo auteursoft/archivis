@@ -119,7 +119,13 @@ func Merge(sidecar []byte, n Names) ([]byte, Wrote, error) {
 		return false
 	}) != nil
 	written, others := mergeRegions(descs, n, &w)
-	mergeKeywords(descs, written, others, &w)
+	// in a sidecar other photos wrote into too, only this photo's keywords
+	// go: those under its names, and no other photo's region's
+	var mayTake func(string) bool
+	if n.Shared {
+		mayTake = func(v string) bool { return containsFold(n.Wrote, v) && !containsFold(others, v) }
+	}
+	mergeKeywords(descs, written, mayTake, &w)
 	if before {
 		dropUnused(doc, nsArchivis, nsMWGRS, nsArea, nsStDim)
 	}
@@ -480,9 +486,10 @@ func listValues(l *xel) []string {
 }
 
 // mergeKeywords puts the names written into the keywords (dc:subject), and
-// takes out those Archivis added before and no longer writes. Those it
-// added under the names in keep (another photo's) stay as they are.
-func mergeKeywords(descs []*xel, wanted, keep []string, w *Wrote) {
+// takes out those Archivis added before and no longer writes: all of them,
+// or, given mayTake, only those it allows (the others stay as they are,
+// Archivis's still).
+func mergeKeywords(descs []*xel, wanted []string, mayTake func(string) bool, w *Wrote) {
 	var subject, added *xel
 	for _, d := range descs {
 		if subject == nil {
@@ -496,16 +503,20 @@ func mergeKeywords(descs []*xel, wanted, keep []string, w *Wrote) {
 	bag := listOf(subject)
 	// a keywords property written as plain text, not a list, is left alone
 	plain := subject != nil && bag == nil && subject.text() != ""
-	var present []string
+	var present, stay []string
 	if bag != nil {
 		for _, li := range bag.elems() {
 			if !li.is(nsRDF, "li") {
 				continue
 			}
-			if v := li.text(); containsFold(before, v) && !containsFold(wanted, v) && !containsFold(keep, v) {
+			v := li.text()
+			old := containsFold(before, v) && !containsFold(wanted, v) // Archivis's, no longer written
+			if old && (mayTake == nil || mayTake(v)) {
 				bag.remove(li)
-			} else {
-				present = append(present, v)
+				continue
+			}
+			if present = append(present, v); old {
+				stay = append(stay, v)
 			}
 		}
 	}
@@ -540,8 +551,8 @@ func mergeKeywords(descs []*xel, wanted, keep []string, w *Wrote) {
 	if bag != nil && len(listValues(bag)) == 0 {
 		subject.parent.remove(subject)
 	}
-	for _, name := range keep {
-		if containsFold(present, name) && containsFold(before, name) && !containsFold(mine, name) {
+	for _, name := range stay {
+		if !containsFold(mine, name) {
 			mine = append(mine, name)
 		}
 	}

@@ -521,6 +521,17 @@ func TestMergeTakesOnePhotosNamesOutOfASharedSidecar(t *testing.T) {
 	if same, _, err := Merge(one, Names{Wrote: []string{"Ada"}, Shared: true}); err != nil || string(same) != string(one) {
 		t.Fatalf("changed: %v\n%s", err, same)
 	}
+	// a keyword Archivis added under another photo's name stays, also
+	// where that photo's region is no longer there
+	from, to := strings.Index(string(out), "<rdf:li rdf:parseType=\"Resource\">"), strings.Index(string(out), "</rdf:li>")
+	noAda := string(out[:from]) + string(out[to+len("</rdf:li>"):]) // Ada's region gone, her keyword still there
+	if rs := allRegions(t, []byte(noAda)); len(rs) != 1 || rs[0].name != "Bob" {
+		t.Fatalf("%+v", rs)
+	}
+	kept, _, err := Merge([]byte(noAda), Names{Wrote: []string{"Bob"}, Shared: true})
+	if s, a := allKeywords(t, kept); err != nil || !reflect.DeepEqual(s, []string{"Ada"}) || !reflect.DeepEqual(a, []string{"Ada"}) {
+		t.Fatalf("keywords %q, added %q %v\n%s", s, a, err, kept)
+	}
 	none, _, err := Merge(one, Names{Wrote: []string{"Bob"}, Shared: true})
 	if err != nil || !Bare(none) {
 		t.Fatalf("the last one taken out, it is not bare: %v\n%s", err, none)
