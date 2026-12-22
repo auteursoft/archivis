@@ -1,6 +1,7 @@
 """Tests of the page assembly (python -m unittest discover -s docs/_ext)."""
 
 import os
+import re
 import runpy
 import tempfile
 import textwrap
@@ -306,6 +307,18 @@ class ConfTest(unittest.TestCase):
     def test_dashes_stay_as_written(self):
         # a command's summary is prose: "--face IMAGE" must not become an en dash
         self.assertIs(self.conf.get("smartquotes"), False)
+
+    def test_the_preview_asks_for_the_python_the_site_is_built_with(self):
+        def found(path, pattern):
+            with open(os.path.join(DOCS, *path), encoding="utf-8") as f:
+                m = re.search(pattern, f.read(), re.M)
+            self.assertIsNotNone(m, f"{'/'.join(path)}: no {pattern}")
+            return m.group(1)
+
+        built = found(["..", ".readthedocs.yaml"], r'^\s*python:\s*"(\d+\.\d+)"\s*$')
+        ci = found(["..", ".github", "workflows", "ci.yml"], r'^\s*python-version:\s*"(\d+\.\d+)"\s*$')
+        asked = found(["project", "these-pages.md"], r"You need Python (\d+\.\d+) or later")
+        self.assertEqual((ci, asked), (built, built))
 
 
 if __name__ == "__main__":

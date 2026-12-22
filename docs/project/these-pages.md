@@ -44,7 +44,7 @@ The rules are in `docs/_ext/includes.py`, with tests beside it.
 
 ## Previewing
 
-You need Python 3.11 or later, and Go, because the command reference builds
+You need Python 3.13 or later, and Go, because the command reference builds
 Archivis:
 
 ```sh
