@@ -802,3 +802,39 @@ func TestRestoreIntoItsFolderOnlyIfSomethingIsThere(t *testing.T) {
 		t.Fatalf("%+v", a.Restores)
 	}
 }
+
+// A photo is not moved back to a path where another photo is catalogued
+// now, though that one's file is away: the index would take the file for
+// that photo's, changed, and it would get that photo's stars and names.
+// The restore stays asked for until the path is free.
+func TestRestoreNotOntoAPathCataloguedForAnotherPhoto(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("a.jpg")
+	src := f.src("a.jpg")
+	newer := &store.Result{Photo: store.Photo{Path: src, Size: 5, MTime: 5, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: store.SchemaVersion}}
+	if err := f.st.Save([]*store.Result{newer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetStar(7, newer.Photo.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []FlagApplyOptions{{DryRun: true}, {}} {
+		a := f.apply(o)
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "another photo is catalogued at "+src) {
+			t.Fatalf("%+v: %+v", o, a.Restores)
+		}
+		if exists(src) || !exists(gone) {
+			t.Fatalf("%+v: moved back onto another photo's path", o)
+		}
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+		t.Fatalf("state %s", d.State())
+	}
+	// that photo pruned (its file is gone), the path is free
+	if _, err := f.st.DB.Exec(`DELETE FROM photos WHERE id = ?`, newer.Photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(src) {
+		t.Fatalf("%+v", a.Restores)
+	}
+}

@@ -1178,8 +1178,11 @@ archivis flags apply               # move it
     empty folder below the collection may be such a mount point too, so
     nothing is put into one, or into new folders below it: if the photo's
     folder is there but empty (it was the only file in it), remove the
-    folder, and the restore makes it again. A restore that can't be done
-    yet stays asked for, and the log says why.
+    folder, and the restore makes it again. Nor does it go back to a
+    place where another photo has been catalogued since, even with that
+    one's file away: put that file back, or `archivis prune` its folder.
+    A restore that can't be done yet stays asked for, and the log says
+    why.
 - A file is moved only if it is still the one that was indexed (same size
   and date, checked before the move and again on the moved file) and
   nothing is at its destination. Nothing there is ever replaced, even a

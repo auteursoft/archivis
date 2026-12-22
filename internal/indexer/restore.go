@@ -27,8 +27,9 @@ type RestoreResult struct {
 // ApplyRestores moves back the files of the restores asked for. A file goes
 // back only to where it was catalogued, inside a collection that is there
 // now (not the empty mount point of a drive that is not, the collection's
-// or one below it), and never onto anything; a file found back there already (moved by hand) counts as
-// moved back. Its sidecars in the delete location go back beside it, as
+// or one below it), never onto anything, and not to a path another photo
+// is catalogued at; a file found back there already (moved by hand) counts
+// as moved back. Its sidecars in the delete location go back beside it, as
 // they went (moveSidecars: none onto one that is there). Restores that
 // can't be done stay asked for. Callers hold the index lock.
 func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (RestoreResult, error) {
@@ -113,6 +114,15 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 				continue
 			}
 			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("something is already at %s: move it away, or take the restore back and copy the file from %s elsewhere yourself", d.Path, d.DeletedPath)})
+			continue
+		}
+		// nothing is at its place, but another photo may be catalogued
+		// there, its file away: put there, this file would be taken for
+		// that photo's, changed, and get its stars and names
+		if k, err := st.Lookup(d.Path); err != nil {
+			return res, err
+		} else if k != nil {
+			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("another photo is catalogued at %s now, and its file is not there: put that file back, or if it is gone run archivis prune on its folder; then this one is moved back", d.Path)})
 			continue
 		}
 		di, err := os.Lstat(d.DeletedPath)
