@@ -219,6 +219,62 @@ func (s *Store) RelocateStorage(id int64, dir string, systemDisk bool) (int64, e
 	return n, tx.Commit()
 }
 
+// TakeOverStorage makes the past location id, which was the other kind's,
+// the current location for kind, at dir (where its marker was found): it
+// is the same storage, one location and not two (a location of kind
+// already at dir is replaced by it). A location in use is refused, and so
+// is slow storage photos are still catalogued in (they are not deleted
+// files). Callers hold the index lock.
+func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool) error {
+	if !hasLocation(kind) {
+		return fmt.Errorf("flag %d has no location", kind)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	l, err := scanLocation(tx.QueryRow(`SELECT `+locationCols+` FROM storage_locations WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	switch {
+	case l.Kind == kind:
+		return fmt.Errorf("%s is a location of that kind already", l.Dir)
+	case l.Current:
+		return fmt.Errorf("%s is where files are moved now: set another location first", l.Dir)
+	}
+	// only slow storage becomes the delete location here (two kinds): the
+	// photos catalogued in it, or at dir, are not deleted files
+	if kind == FlagDelete {
+		for _, d := range []string{l.Dir, dir} {
+			for _, r := range underRanges(TrimDir(d)) {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM photos WHERE path >= ? AND path < ?`, r[0], r[1]).Scan(&n); err != nil {
+					return err
+				}
+				if n > 0 {
+					return fmt.Errorf("%d photos are still catalogued in %s, in slow storage: it can't become the delete location while they are there", n, d)
+				}
+			}
+			if d == dir {
+				break
+			}
+		}
+	}
+	// one folder, one location of a kind
+	if _, err := tx.Exec(`DELETE FROM storage_locations WHERE kind = ? AND dir = ? AND id != ?`, kind, dir, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE storage_locations SET kind = ?, dir = ?, system_disk = ? WHERE id = ?`, kind, dir, systemDisk, id); err != nil {
+		return err
+	}
+	if err := makeCurrent(tx, kind, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ForgetStorageLocation removes a past location from the list. The
 // current one, or one still holding catalogued photos, is refused.
 func (s *Store) ForgetStorageLocation(id int64) error {

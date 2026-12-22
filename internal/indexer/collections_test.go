@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -222,6 +223,77 @@ func TestSetStorageSwitchesToANewFolder(t *testing.T) {
 	}
 	if ls, _ := f.st.StorageLocations(store.FlagSlow); len(ls) != 2 {
 		t.Fatalf("back: %+v", ls)
+	}
+}
+
+// A folder that was the delete location, and is no longer, can become slow
+// storage (and the other way round): it is the same storage, taken over
+// with its marker, one location and not two; while it is still the other
+// kind's current location it is refused.
+func TestSetStorageTakesOverAPastLocationOfTheOtherKind(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	trash := f.st.FlagLocation(store.FlagDelete)
+	if _, err := SetStorage(f.st, store.FlagSlow, f.trash, true); err == nil || !strings.Contains(err.Error(), "marker of the delete location") {
+		t.Fatalf("the delete location in use: %v", err)
+	}
+	trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+	os.MkdirAll(trash2, 0o755)
+	if _, err := SetStorage(f.st, store.FlagDelete, trash2, true); err != nil {
+		t.Fatal(err)
+	}
+	c, err := SetStorage(f.st, store.FlagSlow, f.trash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Dir != f.trash || c.Relocated || c.Previous != f.cold {
+		t.Fatalf("%+v", c)
+	}
+	if loc := f.st.FlagLocation(store.FlagSlow); loc.Dir != f.trash || loc.Token != trash.Token || FlagDirProblem(f.st, loc) != nil {
+		t.Fatalf("not taken over with its marker: %+v, was %+v; %v", loc, trash, FlagDirProblem(f.st, loc))
+	}
+	if ms, _ := filepath.Glob(filepath.Join(f.trash, ".archivis-*")); len(ms) != 1 {
+		t.Fatalf("taking it over left files there: %v", ms)
+	}
+	ds, _ := f.st.StorageLocations(store.FlagDelete)
+	if len(ds) != 1 || ds[0].Dir != trash2 || !ds[0].Current {
+		t.Fatalf("still a delete location: %+v", ds)
+	}
+	ss, _ := f.st.StorageLocations(store.FlagSlow)
+	if len(ss) != 2 || ss[0].Dir != f.trash || !ss[0].Current || ss[1].Dir != f.cold || ss[1].Current {
+		t.Fatalf("slow storage: %+v", ss)
+	}
+	// and moves go there
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || !exists(filepath.Join(f.trash, "Archive1", "a.jpg")) {
+		t.Fatalf("%+v", a)
+	}
+	// a slow-storage location used before, its photos still catalogued in
+	// it, can't become the delete location: they are not deleted
+	if _, err := SetStorage(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStorage(f.st, store.FlagDelete, f.trash, true); err == nil || !strings.Contains(err.Error(), "catalogued") {
+		t.Fatalf("slow storage holding photos, as the delete location: %v", err)
+	}
+	if loc := f.st.FlagLocation(store.FlagDelete); loc.Dir != trash2 {
+		t.Fatalf("the delete location changed: %+v", loc)
+	}
+	if got := f.path(f.ids["a.jpg"]); !f.st.InSlowStorage(got) {
+		t.Fatalf("%s no longer in slow storage", got)
+	}
+}
+
+// A location set again by its marker (the same storage) is still checked
+// to be writable, as a new one is.
+func TestSetStorageAgainChecksItIsWritable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("folders can't be made read-only for this user here")
+	}
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	os.Chmod(f.cold, 0o555)
+	t.Cleanup(func() { os.Chmod(f.cold, 0o755) })
+	if _, err := SetStorage(f.st, store.FlagSlow, f.cold, true); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("a read-only location set again: %v", err)
 	}
 }
 

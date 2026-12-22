@@ -1132,12 +1132,19 @@ how many photos it holds, and whether it is there now.
 
 **Storage locations.** Each kind, **slow storage** and **delete**, has one
 location that files go to, and keeps those used before. Setting a folder
-does one of two things:
+does one of three things:
 
 - If the folder holds that location's `.archivis-storage` file, it is the
   same storage, moved or mounted elsewhere (a drive renamed, or its files
   copied to a new disk with the marker file). The location is re-pointed
   there, with every photo catalogued in it.
+- If it holds the file of a location of the other kind that is no longer
+  in use (the delete location before, set for slow storage now), it is that
+  storage too, taken over for this kind with its file: one location, not
+  two. Slow storage used before with photos still catalogued in it can't
+  become the delete location, and the other kind's location in use is
+  refused. A copy of that one's file in another folder is not it, and is
+  replaced.
 - Any other folder (a new, empty drive when the old one is full) becomes
   where files go from now on. The location before stays listed under
   **Used before**: its photos stay where they are, still marked *in slow

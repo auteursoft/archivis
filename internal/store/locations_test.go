@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -217,6 +218,60 @@ func TestRelocateAndForgetStorage(t *testing.T) {
 	}
 	if ls, _ := st.StorageLocations(FlagSlow); len(ls) != 1 {
 		t.Fatalf("after forgetting: %+v", ls)
+	}
+}
+
+// A past location taken over for the other kind is one location, of that
+// kind and current; one in use, or slow storage still holding catalogued
+// photos, is not taken over.
+func TestTakeOverStorage(t *testing.T) {
+	st := pathStore(t, "/cold/A/1.jpg", "/pics/3.jpg")
+	st.SetFlagLocation(FlagSlow, FlagLocation{Dir: "/cold", Token: "c1"})
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash", Token: "t1"})
+	ds, _ := st.StorageLocations(FlagDelete)
+	trash := ds[0]
+	if err := st.TakeOverStorage(trash.ID, FlagSlow, "/trash", true); err == nil {
+		t.Fatal("took over the delete location in use")
+	}
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash2", Token: "t2"})
+	if err := st.TakeOverStorage(trash.ID, FlagDelete, "/trash", true); err == nil {
+		t.Fatal("took over a location for the kind it has")
+	}
+	// a slow-storage location already at that folder gives way: one
+	// folder, one location
+	st.SetFlagLocation(FlagSlow, FlagLocation{Dir: "/trash", Token: "x"})
+	st.SetFlagLocation(FlagSlow, FlagLocation{Dir: "/cold", Token: "c1"})
+	if err := st.TakeOverStorage(trash.ID, FlagSlow, "/trash", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.FlagLocation(FlagSlow); got != (FlagLocation{Dir: "/trash", Token: "t1", SystemDisk: true}) {
+		t.Fatalf("slow storage now: %+v", got)
+	}
+	ss, _ := st.StorageLocations(FlagSlow)
+	if len(ss) != 2 || ss[0].ID != trash.ID || !ss[0].Current || ss[1].Dir != "/cold" || ss[1].Current {
+		t.Fatalf("slow storage: %+v", ss)
+	}
+	if ds, _ := st.StorageLocations(FlagDelete); len(ds) != 1 || ds[0].Dir != "/trash2" || !ds[0].Current {
+		t.Fatalf("delete: %+v", ds)
+	}
+	// /cold, a past slow-storage location with a photo catalogued in it,
+	// can't become the delete location
+	cold := ss[1]
+	if err := st.TakeOverStorage(cold.ID, FlagDelete, "/cold", false); err == nil || !strings.Contains(err.Error(), "catalogued") {
+		t.Fatalf("slow storage holding photos taken over: %v", err)
+	}
+	if !st.InSlowStorage("/cold/A/1.jpg") || st.FlagDir(FlagDelete) != "/trash2" {
+		t.Fatal("refused, yet changed")
+	}
+	// emptied of catalogued photos, it can
+	if _, err := st.DB.Exec(`DELETE FROM photos WHERE path = '/cold/A/1.jpg'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TakeOverStorage(cold.ID, FlagDelete, "/cold", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.FlagLocation(FlagDelete); got != (FlagLocation{Dir: "/cold", Token: "c1"}) {
+		t.Fatalf("delete now: %+v", got)
 	}
 }
 
