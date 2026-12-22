@@ -17,21 +17,34 @@ import (
 // date touched, its folder renamed) and catalogues the photo with the
 // fingerprint of what the file holds now: content found in place of what was
 // catalogued is remembered apart from the photo's check (fixity_rot), with
-// the date of the file it was found in, and that file's photo is failed
-// until a check finds the content first catalogued again (restored from a
-// backup), or its owner accepts it. It is the file that is marked, not the
-// content: another photo properly catalogued with the same content (a file
-// with another date) is not a failure.
+// the file it was found in (its photo's record, its name and its date),
+// and that file's photo is failed until a check finds the content first
+// catalogued again (restored from a backup), or its owner accepts it. It
+// is the file that is marked, not the content: another photo properly
+// catalogued with the same content is not a failure, whatever its date.
 
 // How a photo p stands, in SQL, where its own check is joined as x (LEFT
 // JOIN fixity x ON x.photo_id = p.id).
 const (
-	// r, of fixity_rot, is about p's file: its content, found in a file
-	// with its date (the corrupted file itself, catalogued again as it is,
-	// in place or under a new name), or in place of what p's own check x
-	// was of (the file's date touched since), or kept before dates were
-	// (0: any photo with that content)
-	rotOfP = `r.got = p.fingerprint AND (r.mtime = p.mtime OR r.mtime = 0 OR r.fingerprint = x.fingerprint)`
+	// r, of fixity_rot, is about p's file. Its content was found in place
+	// of what p's own check x was of, by a check of p (or one from before
+	// the record was kept): the file catalogued again as it is, forced or
+	// its date touched. Or it was found in a file of p's name and date
+	// (rotSameFile), by a check of p, or of a record that is no longer
+	// that file's (the folder renamed, the file catalogued anew), or from
+	// before the record was kept. A marker whose own record is still
+	// there is about that record's photo alone.
+	rotOfP = `r.got = p.fingerprint AND (
+		(r.fingerprint = x.fingerprint AND r.photo_id IN (0, p.id))
+		OR (` + rotSameFile + ` AND (r.photo_id IN (0, p.id) OR NOT EXISTS (
+			SELECT 1 FROM photos rp WHERE rp.id = r.photo_id AND (r.name = '' OR ` + rotNameOfRP + `)))))`
+	// r was found in a file with p's date and name (0 and '': in rows kept
+	// before these were, any)
+	rotSameFile = `(r.mtime = p.mtime OR r.mtime = 0) AND (r.name = '' OR ` + rotNameOfP + `)`
+	// r.name is the name of p's (rp's) file: what follows the last
+	// separator of its path, either kind (see rotName)
+	rotNameOfP  = `substr(p.path, -length(r.name) - 1) IN ('/' || r.name, char(92) || r.name)`
+	rotNameOfRP = `substr(rp.path, -length(r.name) - 1) IN ('/' || r.name, char(92) || r.name)`
 	// p is catalogued with content found, in its file, in place of what
 	// was catalogued
 	fixityRot = `EXISTS (SELECT 1 FROM fixity_rot r WHERE ` + rotOfP + `)`
@@ -50,6 +63,21 @@ const (
 	// when (NULL: never)
 	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE ` + rotOfP + `) END)`
 )
+
+// rotName is the name a file is marked by (fixity_rot.name): what follows
+// the last separator of its path, of either kind, on any system (so that
+// the catalogue's SQL can tell it the same way).
+func rotName(path string) string {
+	return path[strings.LastIndexAny(path, `/\`)+1:]
+}
+
+// noteRot remembers that got was found in place of fingerprint in the file
+// of the photo id, catalogued at path with the date mtime.
+func noteRot(tx *sql.Tx, got, fingerprint string, at int64, id int64, path string, mtime int64) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime, name, photo_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		got, fingerprint, at, mtime, rotName(path), id)
+	return err
+}
 
 // ToVerify is a photo to check, with its place in the queue (Key: when it
 // was last checked with its content, or tried and could not be, whichever
@@ -124,9 +152,17 @@ func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
 		return err
 	}
 	if len(got) == 32 && got != fingerprint {
-		// with the date of the photo's file, as catalogued
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT ?, ?, ?, mtime FROM photos WHERE id = ?`, got, fingerprint, now, id); err != nil {
+		// of the photo's file, as catalogued
+		var path string
+		var mtime int64
+		switch err := tx.QueryRow(`SELECT path, mtime FROM photos WHERE id = ?`, id).Scan(&path, &mtime); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
 			return err
+		default:
+			if err := noteRot(tx, got, fingerprint, now, id, path, mtime); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -175,7 +211,7 @@ func (s *Store) RecordChecked(v ToVerify, fingerprint, got string) (still bool, 
 	}
 	n, _ := r.RowsAffected()
 	if len(got) == 32 && got != fingerprint {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime) VALUES (?, ?, ?, ?)`, got, fingerprint, now, v.MTime); err != nil {
+		if err := noteRot(tx, got, fingerprint, now, v.ID, v.Path, v.MTime); err != nil {
 			return false, err
 		}
 	}
@@ -233,11 +269,40 @@ func (s *Store) RotAgain(v ToVerify, got string) error {
 	if len(got) != 32 {
 		return nil
 	}
-	_, err := s.DB.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime)
-		SELECT ?, r.fingerprint, ?, p.mtime FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
-		WHERE p.id = ? AND p.fingerprint = ? AND r.fingerprint != ?`,
-		got, time.Now().Unix(), v.ID, v.Fingerprint, got)
-	return err
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// the photo as it is catalogued now, if still with that content
+	rows, err := tx.Query(`SELECT DISTINCT p.path, p.mtime, r.fingerprint FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
+		WHERE p.id = ? AND p.fingerprint = ? AND r.fingerprint != ?`, v.ID, v.Fingerprint, got)
+	if err != nil {
+		return err
+	}
+	type was struct {
+		path, fingerprint string
+		mtime             int64
+	}
+	var all []was
+	for rows.Next() {
+		var w was
+		if err := rows.Scan(&w.path, &w.mtime, &w.fingerprint); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, w)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, w := range all {
+		if err := noteRot(tx, got, w.fingerprint, now, v.ID, w.path, w.mtime); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ErrNotAsAccepted: the photo is no longer catalogued with the content
@@ -246,7 +311,8 @@ var ErrNotAsAccepted = errors.New("the photo is no longer catalogued with the co
 
 // AcceptFixity records that the photo id's owner accepts the content it is
 // catalogued with, fingerprint, read again just now: it is checked, and
-// that content is no longer held to be corruption of its file. Only while
+// that content is no longer held to be corruption of its file (of another
+// file found with the same content, it still is). Only while
 // the photo is still catalogued with it: else ErrNotAsAccepted, and
 // nothing changes.
 func (s *Store) AcceptFixity(id int64, fingerprint string) error {
@@ -262,10 +328,10 @@ func (s *Store) AcceptFixity(id int64, fingerprint string) error {
 	case err != nil:
 		return err
 	}
-	// what marks this photo's file (before its own check is replaced,
-	// which is part of what says so)
-	if _, err := tx.Exec(`DELETE FROM fixity_rot WHERE (got, fingerprint, mtime) IN (
-		SELECT r.got, r.fingerprint, r.mtime FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
+	// what marks this photo's file, and no other's (before its own check
+	// is replaced, which is part of what says so)
+	if _, err := tx.Exec(`DELETE FROM fixity_rot WHERE (got, fingerprint, mtime, name, photo_id) IN (
+		SELECT r.got, r.fingerprint, r.mtime, r.name, r.photo_id FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
 		WHERE p.id = ?)`, id); err != nil {
 		return err
 	}

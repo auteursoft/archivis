@@ -648,3 +648,33 @@ func TestVerifyCorruptedIntoAnotherPhotosContent(t *testing.T) {
 		t.Fatalf("after accepting it: %+v %v", res, err)
 	}
 }
+
+// A file corrupted into exactly the content of another photo whose file has
+// the same date: the other photo is still not a failure (the marker is of
+// the corrupted file by its name too).
+func TestVerifyCorruptedIntoAnotherPhotosContentOfTheSameDate(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"x/a.jpg": "aaaa", "y/b.jpg": "bbbb"})
+	a, b := f.src("x/a.jpg"), f.src("y/b.jpg")
+	fi, _ := os.Stat(a)
+	os.Chtimes(b, fi.ModTime(), fi.ModTime())
+	ida, idb := indexAgain(t, f.st, a), indexAgain(t, f.st, b)
+	rewrite(t, a, "bbbb")
+	res, err := Verify(context.Background(), f.st, VerifyOptions{Dir: filepath.Dir(a)})
+	if err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != a {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(idb); at != 0 || ok {
+		t.Fatalf("the photo whose content it is, with the same date, not yet checked, reads checked at %d, ok %v", at, ok)
+	}
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 1 || fs[0].ID != ida {
+		t.Fatalf("failures: %+v", fs)
+	}
+	indexAgain(t, f.st, a) // forced: catalogued with b's content
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 1 || fs[0].ID != ida {
+		t.Fatalf("failures once the damaged file was indexed again: %+v", fs)
+	}
+	res, err = verifyLater(t, f.st)
+	if err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != a || res.OK != 1 {
+		t.Fatalf("everything checked: %+v %v", res, err)
+	}
+}

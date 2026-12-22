@@ -762,3 +762,206 @@ func TestOpenUpgradesFixityRot(t *testing.T) {
 		t.Fatalf("%d rows for two files, want 2; the table: %s", n, def)
 	}
 }
+
+// The marker is of the file by its name too: another photo properly
+// catalogued with the content found, in a file with the same date as the
+// corrupted one's, is not a failure, before or after the corrupted file is
+// indexed again, or its folder renamed.
+func TestFixityRotIsOfTheNamedFile(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('1'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/own.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	bad, own := rs[0].Photo.ID, rs[1].Photo.ID
+	listed := func(id int64) ToVerify {
+		t.Helper()
+		q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range q {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatalf("photo %d is not in the queue: %+v", id, q)
+		return ToVerify{}
+	}
+	if still, err := st.RecordChecked(listed(bad), full('1'), full('9')); err != nil || !still {
+		t.Fatalf("%v %v", still, err)
+	}
+	sound := func(when string) {
+		t.Helper()
+		if at, ok, err := st.FixityOf(own); err != nil || at != 0 || ok {
+			t.Fatalf("%s: the other photo, with the same date, reads checked at %d, ok %v (%v): want never checked", when, at, ok, err)
+		}
+		if v := listed(own); v.Rot {
+			t.Fatalf("%s: the other photo is listed as corrupted content indexed again", when)
+		}
+		if fs, _ := st.FixityFailures(10); len(fs) != 1 || fs[0].ID == own {
+			t.Fatalf("%s: failures: %+v", when, fs)
+		}
+		if was, err := st.RotOfListed(listed(own)); err != nil || len(was) != 0 {
+			t.Fatalf("%s: what the other photo's content replaced: %v %v", when, was, err)
+		}
+	}
+	failed := func(when string, id int64) {
+		t.Helper()
+		if at, ok, err := st.FixityOf(id); err != nil || at == 0 || ok {
+			t.Fatalf("%s: the corrupted photo reads %d %v %v, want a failure", when, at, ok, err)
+		}
+	}
+	sound("found")
+	failed("found", bad)
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}})
+	sound("indexed again")
+	failed("indexed again", bad)
+	if v := listed(bad); !v.Rot {
+		t.Fatal("indexed again, it is not listed as corrupted content")
+	}
+	// while the corrupted file's record is there, the marker is of that
+	// record alone: not of a photo of the same name, date and content
+	twin := &Result{Photo: Photo{Path: "/d/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}
+	st.Save([]*Result{twin})
+	if at, ok, err := st.FixityOf(twin.Photo.ID); err != nil || at != 0 || ok {
+		t.Fatalf("a photo of the same name, date and content reads checked at %d, ok %v (%v): want never checked", at, ok, err)
+	}
+	if v := listed(twin.Photo.ID); v.Rot {
+		t.Fatal("a photo of the same name, date and content is listed as corrupted content")
+	}
+	st.DB.Exec(`DELETE FROM photos WHERE id = ?`, twin.Photo.ID)
+	// found with other content still: that too is in place of the first,
+	// in this file
+	if err := st.RotAgain(listed(bad), full('z')); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := st.DB.QueryRow(`SELECT name FROM fixity_rot WHERE got = ? AND fingerprint = ? AND mtime = 100`, full('z'), full('1')).Scan(&name); err != nil || name != "1.jpg" {
+		t.Fatalf("found again with other content: marked for %q (%v), want 1.jpg", name, err)
+	}
+	// its folder renamed (the old name pruned), its name and date kept
+	moved := &Result{Photo: Photo{Path: "/c/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}
+	st.Save([]*Result{moved})
+	st.DB.Exec(`DELETE FROM photos WHERE id = ?`, bad)
+	sound("renamed")
+	failed("renamed", moved.Photo.ID)
+}
+
+// Accepting one file's content leaves the marker of another file found
+// with the same content in place of the same: that one is still a failure.
+func TestAcceptFixityLeavesOtherFilesMarkers(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('a'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('a'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	one, two := rs[0].Photo.ID, rs[1].Photo.ID
+	for _, id := range []int64{one, two} {
+		if err := st.RecordFixity(id, full('a'), full('x')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// both indexed again as they are (forced)
+	st.Save([]*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('x'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 200, Fingerprint: full('x'), Version: SchemaVersion}},
+	})
+	if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 2 {
+		t.Fatalf("before: %+v %v", s, err)
+	}
+	if err := st.AcceptFixity(one, full('x')); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, err := st.FixityOf(one); err != nil || at == 0 || !ok {
+		t.Fatalf("the accepted one: %d %v %v", at, ok, err)
+	}
+	if at, ok, err := st.FixityOf(two); err != nil || at == 0 || ok {
+		t.Fatalf("the other file, not accepted, reads checked at %d, ok %v (%v): want still a failure", at, ok, err)
+	}
+	if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 1 {
+		t.Fatalf("after: %+v %v", s, err)
+	}
+	// the accepted one's date touched since it was found, then accepted:
+	// its own marker goes, with the date it was found with
+	st.Save([]*Result{{Photo: Photo{Path: "/b/2.jpg", Size: 1, MTime: 250, Fingerprint: full('x'), Version: SchemaVersion}}})
+	if at, ok, _ := st.FixityOf(two); at == 0 || ok {
+		t.Fatalf("touched: %d %v", at, ok)
+	}
+	if err := st.AcceptFixity(two, full('x')); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM fixity_rot`).Scan(&n)
+	if at, ok, _ := st.FixityOf(two); at == 0 || !ok || n != 0 {
+		t.Fatalf("both accepted: the second reads %d %v, %d markers left", at, ok, n)
+	}
+}
+
+// A fixity_rot made when its key was the fingerprints and the date is made
+// anew with the file's name: its rows are kept, for any name.
+func TestOpenUpgradesDatedFixityRot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 7, Fingerprint: full('r'), Version: SchemaVersion}}
+	other := &Result{Photo: Photo{Path: "/a/2.jpg", Size: 1, MTime: 8, Fingerprint: full('r'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r, other}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE fixity_rot`,
+		`CREATE TABLE fixity_rot (got TEXT NOT NULL, fingerprint TEXT NOT NULL, found_at INTEGER NOT NULL, mtime INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (got, fingerprint, mtime)) WITHOUT ROWID`,
+		`INSERT INTO fixity_rot (got, fingerprint, found_at, mtime) VALUES ('` + full('r') + `', '` + full('1') + `', 5, 7)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if at, ok, err := st.FixityOf(r.Photo.ID); err != nil || at != 5 || ok {
+		t.Fatalf("carried over: at %d ok %v %v", at, ok, err)
+	}
+	if at, ok, err := st.FixityOf(other.Photo.ID); err != nil || at != 0 || ok {
+		t.Fatalf("a file with another date: at %d ok %v %v, want never checked", at, ok, err)
+	}
+	var mtime int64
+	name := "?"
+	if err := st.DB.QueryRow(`SELECT mtime, name FROM fixity_rot WHERE got = ?`, full('r')).Scan(&mtime, &name); err != nil || mtime != 7 || name != "" {
+		t.Fatalf("the carried row: date %d name %q %v", mtime, name, err)
+	}
+	// two files with one date found with the same content in place of the
+	// same: both kept
+	for _, n := range []string{"/b/x.jpg", "/b/y.jpg"} {
+		p := &Result{Photo: Photo{Path: n, Size: 1, MTime: 11, Fingerprint: full('2'), Version: SchemaVersion}}
+		st.Save([]*Result{p})
+		if err := st.RecordFixity(p.Photo.ID, full('2'), full('x')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM fixity_rot WHERE got = ?`, full('x')).Scan(&n)
+	if n != 2 {
+		var def string
+		st.DB.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'fixity_rot'`).Scan(&def)
+		t.Fatalf("%d rows for two files with one date, want 2; the table: %s", n, def)
+	}
+}

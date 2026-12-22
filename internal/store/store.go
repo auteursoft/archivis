@@ -335,18 +335,22 @@ CREATE TABLE IF NOT EXISTS fixity (
 	error       TEXT NOT NULL DEFAULT ''
 );
 -- content a check found in a file (got, a whole-content fingerprint) in
--- place of what its photo was catalogued with (fingerprint), and the date
--- of that file (mtime; 0 in rows kept before it was: any file). The
--- corrupted file's photo, catalogued with got (indexed again), is still
--- failed. Not tied to the photo's row: a renamed folder's file is
--- catalogued anew, with its date. Not the content alone either: another
--- photo may properly hold it.
+-- place of what its photo was catalogued with (fingerprint), and the file
+-- it was found in: its photo's record (photo_id), its name without its
+-- folder (name) and its date (mtime); 0, '' and 0 in rows kept before each
+-- was: any. The corrupted file's photo, catalogued with got (indexed
+-- again), is still failed. The record is not a reference: a renamed
+-- folder's file is catalogued anew, and is known by its name and date once
+-- its old record is gone. Not the content alone: another photo may
+-- properly hold it.
 CREATE TABLE IF NOT EXISTS fixity_rot (
 	got         TEXT NOT NULL,
 	fingerprint TEXT NOT NULL,
 	found_at    INTEGER NOT NULL,
 	mtime       INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (got, fingerprint, mtime)
+	name        TEXT NOT NULL DEFAULT '',
+	photo_id    INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (got, fingerprint, mtime, name, photo_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS fixity_failed ON fixity(photo_id) WHERE ok = 0;
 -- when verify last tried a photo it could not check (not there, edited
@@ -428,12 +432,13 @@ func Open(path string) (*Store, error) {
 	if strings.Contains(oldDef, "camera_make, camera_model, taken_at") {
 		db.Exec(`DROP INDEX photos_burst`)
 	}
-	// a fixity_rot made before it kept the file's date (its key was the
-	// two fingerprints alone) is made anew, its rows kept with no date
+	// a fixity_rot made before it kept the file it was found in (its key
+	// was the two fingerprints alone, then those and the file's date) is
+	// made anew, its rows kept with what they have
 	var rotKey int
 	db.QueryRow(`SELECT COALESCE(SUM(pk > 0), 0) FROM pragma_table_info('fixity_rot')`).Scan(&rotKey)
-	if rotKey == 2 {
-		if err := redateFixityRot(db); err != nil {
+	if rotKey == 2 || rotKey == 3 {
+		if err := remakeFixityRot(db, rotKey == 3); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrating catalogue: %w", err)
 		}
@@ -449,8 +454,8 @@ func Open(path string) (*Store, error) {
 		AND NOT EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = x.got AND r.fingerprint = x.fingerprint)`
 	var one int
 	if db.QueryRow(`SELECT 1`+earlier+` LIMIT 1`).Scan(&one) == nil {
-		if _, err := db.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime)
-			SELECT x.got, x.fingerprint, x.checked_at, COALESCE((SELECT p.mtime FROM photos p WHERE p.id = x.photo_id), 0)` + earlier); err != nil {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime, photo_id)
+			SELECT x.got, x.fingerprint, x.checked_at, COALESCE((SELECT p.mtime FROM photos p WHERE p.id = x.photo_id), 0), x.photo_id` + earlier); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrating catalogue: %w", err)
 		}
@@ -458,26 +463,32 @@ func Open(path string) (*Store, error) {
 	return &Store{DB: db}, nil
 }
 
-// redateFixityRot makes anew a fixity_rot from before it kept the date of
-// the file (its key was the two fingerprints alone): its rows are kept,
-// with no date.
-func redateFixityRot(db *sql.DB) error {
+// remakeFixityRot makes anew a fixity_rot from before it kept the file its
+// content was found in: its rows are kept, with the file's date if the
+// table had it (dated), and no name or record (any file with that date).
+func remakeFixityRot(db *sql.DB, dated bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	mtime := "0" // (a date column added to the old table meanwhile holds 0 too)
+	if dated {
+		mtime = "mtime"
+	}
 	for _, q := range []string{
-		`ALTER TABLE fixity_rot RENAME TO fixity_rot_undated`,
+		`ALTER TABLE fixity_rot RENAME TO fixity_rot_before`,
 		`CREATE TABLE fixity_rot (
 			got         TEXT NOT NULL,
 			fingerprint TEXT NOT NULL,
 			found_at    INTEGER NOT NULL,
 			mtime       INTEGER NOT NULL DEFAULT 0,
-			PRIMARY KEY (got, fingerprint, mtime)
+			name        TEXT NOT NULL DEFAULT '',
+			photo_id    INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (got, fingerprint, mtime, name, photo_id)
 		) WITHOUT ROWID`,
-		`INSERT INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT got, fingerprint, found_at, 0 FROM fixity_rot_undated`, // (a date column added to the old table meanwhile holds 0 too)
-		`DROP TABLE fixity_rot_undated`,
+		`INSERT INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT got, fingerprint, found_at, ` + mtime + ` FROM fixity_rot_before`,
+		`DROP TABLE fixity_rot_before`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
