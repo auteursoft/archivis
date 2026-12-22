@@ -318,7 +318,8 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	}
 	// what the file says is unchanged (Archivis's names are not read as
 	// the file's), but its sidecar's size and date are: noted, so the next
-	// index doesn't read it again for that
+	// index reads it once more at most (a sidecar this new has no date to
+	// trust yet: ReadFileMeta) and not on every run
 	if m, err := ReadFileMeta(c.Path); err == nil {
 		return st.SetFileMeta(c.ID, m)
 	}

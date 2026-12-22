@@ -143,6 +143,22 @@ func (r *sidecarRig) write(o SidecarOptions) SidecarResult {
 	return res
 }
 
+// readLater reads the photo's metadata as the next index does, a while
+// after its sidecar was written: its date can be trusted by then.
+func (r *sidecarRig) readLater(name string) {
+	r.t.Helper()
+	was := now
+	now = func() time.Time { return time.Now().Add(time.Minute) }
+	defer func() { now = was }()
+	m, err := ReadFileMeta(r.path(name))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.SetFileMeta(r.ids[name], m); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *sidecarRig) path(name string) string { return filepath.Join(r.root, filepath.FromSlash(name)) }
 
 func read(t *testing.T, p string) string {
@@ -193,11 +209,13 @@ func TestWriteSidecars(t *testing.T) {
 	if w == nil || w.Sidecar != r.path("turned.jpg.xmp") || len(w.Names) != 1 || w.Names[0] != "Ada" {
 		t.Fatalf("recorded %+v", w)
 	}
-	// what the file says is noted with the sidecar as it is now, so the next
-	// index doesn't read it again; Archivis's names aren't the file's
+	// what the file says is noted with the sidecar as it is now: the next
+	// index reads it once more (just written, its date is not yet to be
+	// trusted), and then no more; Archivis's names aren't the file's
+	r.readLater("turned.jpg")
 	k, _ := r.st.Lookup(r.path("turned.jpg"))
 	if metaStale(r.path("turned.jpg"), k) {
-		t.Fatal("the next index would read the sidecar again")
+		t.Fatal("every index would read the sidecar again")
 	}
 	if m, _ := r.st.FileMetaOf(r.ids["turned.jpg"]); m == nil || !m.Empty() {
 		t.Fatalf("Archivis's names read as the file's: %+v", m)
@@ -405,9 +423,13 @@ func TestWriteSidecarsKeepsThePairsDescription(t *testing.T) {
 	if m == nil || m.Title != "Moon walk" || len(m.Keywords) != 1 || m.Keywords[0] != "space" {
 		t.Fatalf("what the shared sidecar says is gone: %+v", m)
 	}
+	r.readLater("IMG_0001.JPG")
 	k, _ := r.st.Lookup(r.path("IMG_0001.JPG"))
 	if metaStale(r.path("IMG_0001.JPG"), k) {
-		t.Fatal("the next index would read it again")
+		t.Fatal("every index would read it again")
+	}
+	if m, _ := r.st.FileMetaOf(r.ids["IMG_0001.JPG"]); m == nil || m.Title != "Moon walk" {
+		t.Fatalf("read again, what the shared sidecar says is gone: %+v", m)
 	}
 }
 

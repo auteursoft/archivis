@@ -92,12 +92,32 @@ func TestMetaCommand(t *testing.T) {
 	if out, _ := metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "keywords"}) }); !strings.Contains(out, "no keywords read") {
 		t.Errorf("keywords before backfill: %q", out)
 	}
+	// what could not be read is counted and said, with the first of them
+	gone := filepath.Join(dir, "gone.jpg")
+	left := "; 1 files not found; 1 left\nthe first not read: " + gone + ": it is not there (a drive not mounted, or the file deleted)\n"
 	out, err = metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "backfill", "--for", "1h"}) })
-	if err != nil || out != "read the metadata of 3 photos\n" {
+	if err != nil || out != "read the metadata of 3 photos"+left {
 		t.Fatalf("backfill: %q %v", out, err)
 	}
+	if out, err := metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "backfill"}) }); out != "read the metadata of 0 photos"+left || err != nil {
+		t.Errorf("backfill again: %q %v", out, err)
+	}
+	// with nothing left, nothing more is said
+	os.WriteFile(gone, xmpJPEG(""), 0o644)
+	st, err = store.Open(indexer.Layout{Dir: data}.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(gone)
+	if _, err := st.DB.Exec(`UPDATE photos SET size = ?, mtime = ? WHERE path = ?`, fi.Size(), fi.ModTime().Unix(), gone); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if out, err := metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "backfill"}) }); out != "read the metadata of 1 photos\n" || err != nil {
+		t.Errorf("backfill, the file back: %q %v", out, err)
+	}
 	if out, _ := metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "backfill"}) }); out != "read the metadata of 0 photos\n" {
-		t.Errorf("backfill again: %q", out)
+		t.Errorf("backfill, all read: %q", out)
 	}
 	out, _ = metaStdout(t, func() error { return runMeta(g, []string{"--data", data, "keywords"}) })
 	if out != "      2  Paris\n      1  night\n      1  protest\n" {

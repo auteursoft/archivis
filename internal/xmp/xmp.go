@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -122,6 +123,15 @@ func (n *node) attr(space, local string) (string, bool) {
 	return "", false
 }
 
+// A packet of more elements than maxNodes, or nested deeper than maxDepth,
+// is not read: no real one comes near (a sidecar of MaxSidecar bytes would
+// need an element every 32 bytes), and one made to would take memory and
+// time without end.
+const (
+	maxNodes = MaxSidecar / 32
+	maxDepth = 100
+)
+
 // parseTree parses XML into a tree of nodes.
 func parseTree(b []byte) (*node, error) {
 	d := xml.NewDecoder(bytes.NewReader(b))
@@ -129,6 +139,7 @@ func parseTree(b []byte) (*node, error) {
 	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	root := &node{}
 	stack := []*node{root}
+	nodes := 0
 	for {
 		t, err := d.Token()
 		if err == io.EOF {
@@ -139,6 +150,12 @@ func parseTree(b []byte) (*node, error) {
 		}
 		switch t := t.(type) {
 		case xml.StartElement:
+			if nodes++; nodes > maxNodes {
+				return nil, fmt.Errorf("it has more than %d elements", maxNodes)
+			}
+			if len(stack) > maxDepth {
+				return nil, fmt.Errorf("its elements are nested more than %d deep", maxDepth)
+			}
 			n := &node{name: t.Name, attrs: append([]xml.Attr(nil), t.Attr...)}
 			top := stack[len(stack)-1]
 			top.children = append(top.children, n)
@@ -154,19 +171,15 @@ func parseTree(b []byte) (*node, error) {
 	return root, nil
 }
 
-func walk(n *node, fn func(*node)) {
-	fn(n)
-	for _, c := range n.children {
-		walk(c, fn)
-	}
-}
-
 // values is a property's values: the items of an rdf:Bag, rdf:Seq or
 // rdf:Alt (an Alt's x-default first), else its text.
 func values(n *node) []string {
 	for _, c := range n.children {
 		if c.is(nsRDF, "Bag") || c.is(nsRDF, "Seq") || c.is(nsRDF, "Alt") {
-			var out []string
+			// an Alt's x-default items first, the last of them foremost
+			// (gathered apart: putting each in front of the rest takes the
+			// square of their number)
+			var first, out []string
 			for _, li := range c.children {
 				if !li.is(nsRDF, "li") {
 					continue
@@ -176,12 +189,16 @@ func values(n *node) []string {
 					continue
 				}
 				if lang, _ := li.attr(nsXML, "lang"); c.is(nsRDF, "Alt") && lang == "x-default" {
-					out = append([]string{v}, out...)
+					first = append(first, v)
 				} else {
 					out = append(out, v)
 				}
 			}
-			return out
+			if len(first) == 0 {
+				return out
+			}
+			slices.Reverse(first)
+			return append(first, out...)
 		}
 	}
 	if v := strings.TrimSpace(n.text.String()); v != "" {
@@ -190,14 +207,31 @@ func values(n *node) []string {
 	return nil
 }
 
-// props gathers the simple properties of every rdf:Description: as its
-// attributes, and as its child elements.
+// descriptions are the photo's own rdf:Descriptions: those of rdf:RDF. One
+// within a property is of something else (a place shown, an ingredient of
+// a composite), not of the photo.
+func descriptions(root *node) []*node {
+	var out []*node
+	var find func(n *node)
+	find = func(n *node) {
+		for _, c := range n.children {
+			switch {
+			case !n.is(nsRDF, "RDF"):
+				find(c)
+			case c.is(nsRDF, "Description"):
+				out = append(out, c)
+			}
+		}
+	}
+	find(root)
+	return out
+}
+
+// props gathers the simple properties of the photo's own rdf:Descriptions:
+// as their attributes, and as their child elements.
 func props(root *node) map[xml.Name][]string {
 	out := map[xml.Name][]string{}
-	walk(root, func(n *node) {
-		if !n.is(nsRDF, "Description") {
-			return
-		}
+	for _, n := range descriptions(root) {
 		for _, a := range n.attrs {
 			if a.Name.Space != nsRDF && a.Name.Space != "xmlns" && a.Name.Space != "" && strings.TrimSpace(a.Value) != "" {
 				if _, seen := out[a.Name]; !seen {
@@ -213,7 +247,7 @@ func props(root *node) map[xml.Name][]string {
 				out[c.name] = v
 			}
 		}
-	})
+	}
 	return out
 }
 
@@ -261,48 +295,75 @@ func ParsePacket(b []byte) (Meta, error) {
 	return m, nil
 }
 
-// regions reads the Metadata Working Group's named face regions.
+// regions reads the Metadata Working Group's named face regions: the items
+// of each RegionList's Bag or Seq. A list within a list is not looked for
+// (the schema has none, and following them takes the cube of their number).
 func regions(root *node) []Region {
 	var out []Region
-	walk(root, func(n *node) {
+	var find func(n *node)
+	find = func(n *node) {
 		if !n.is(nsMWGRS, "RegionList") {
+			for _, c := range n.children {
+				find(c)
+			}
 			return
 		}
-		walk(n, func(li *node) {
-			if !li.is(nsRDF, "li") {
-				return
+		for _, list := range n.children {
+			if !list.is(nsRDF, "Bag") && !list.is(nsRDF, "Seq") {
+				continue
 			}
-			f := map[xml.Name]string{}
-			walk(li, func(x *node) {
-				for _, a := range x.attrs {
-					f[a.Name] = a.Value
+			for _, li := range list.children {
+				if !li.is(nsRDF, "li") {
+					continue
 				}
-				if len(x.children) == 0 {
-					if v := strings.TrimSpace(x.text.String()); v != "" {
-						f[x.name] = v
-					}
+				if r, ok := readRegionItem(li); ok {
+					out = append(out, r)
 				}
-			})
-			name := f[xml.Name{Space: nsMWGRS, Local: "Name"}]
-			typ := f[xml.Name{Space: nsMWGRS, Local: "Type"}]
-			if name == "" || (typ != "" && typ != "Face") || f[xml.Name{Space: nsArchivis, Local: "Written"}] == "True" {
-				return // not a named face, or one Archivis wrote
 			}
-			num := func(k string) float64 {
-				v, _ := strconv.ParseFloat(f[xml.Name{Space: nsArea, Local: k}], 64)
-				return v
-			}
-			x, y, w, h := num("x"), num("y"), num("w"), num("h")
-			finite := !math.IsNaN(x+y+w+h) && !math.IsInf(x+y+w+h, 0) && !math.IsInf(x, 0) && !math.IsInf(y, 0)
-			if unit := f[xml.Name{Space: nsArea, Local: "unit"}]; (unit != "" && unit != "normalized") || !finite || w <= 0 || h <= 0 {
-				out = append(out, Region{Name: name}) // a name without a usable area
-				return
-			}
-			// the area's x and y are its centre
-			out = append(out, Region{Name: name, X: clamp(x - w/2), Y: clamp(y - h/2), W: w, H: h})
-		})
-	})
+		}
+	}
+	find(root)
 	return out
+}
+
+// readRegionItem reads one item of a RegionList: its name, type and area, as
+// attributes or as elements, wherever in the item its writer put them.
+func readRegionItem(li *node) (Region, bool) {
+	f := map[xml.Name]string{}
+	var gather func(x *node)
+	gather = func(x *node) {
+		if x.is(nsMWGRS, "RegionList") {
+			return // another list is no part of this region
+		}
+		for _, a := range x.attrs {
+			f[a.Name] = a.Value
+		}
+		if len(x.children) == 0 {
+			if v := strings.TrimSpace(x.text.String()); v != "" {
+				f[x.name] = v
+			}
+		}
+		for _, c := range x.children {
+			gather(c)
+		}
+	}
+	gather(li)
+	name := f[xml.Name{Space: nsMWGRS, Local: "Name"}]
+	typ := f[xml.Name{Space: nsMWGRS, Local: "Type"}]
+	if name == "" || (typ != "" && typ != "Face") || f[xml.Name{Space: nsArchivis, Local: "Written"}] == "True" {
+		return Region{}, false // not a named face, or one Archivis wrote
+	}
+	num := func(k string) float64 {
+		v, _ := strconv.ParseFloat(f[xml.Name{Space: nsArea, Local: k}], 64)
+		return v
+	}
+	x, y, w, h := num("x"), num("y"), num("w"), num("h")
+	finite := !math.IsNaN(x+y+w+h) && !math.IsInf(x+y+w+h, 0) && !math.IsInf(x, 0) && !math.IsInf(y, 0)
+	if unit := f[xml.Name{Space: nsArea, Local: "unit"}]; (unit != "" && unit != "normalized") || !finite || w <= 0 || h <= 0 {
+		return Region{Name: name}, true // a name without a usable area
+	}
+	// the area's x and y are its centre
+	return Region{Name: name, X: clamp(x - w/2), Y: clamp(y - h/2), W: w, H: h}, true
 }
 
 func clamp(v float64) float64 { return math.Min(math.Max(v, 0), 1) }
@@ -374,14 +435,15 @@ type SidecarFile struct {
 
 // sidecarFile is the first of names that is a sidecar (nil for none). A
 // lookup that fails otherwise than "not there" (no access, a link loop, an
-// I/O error) is an error: it is not known to be none.
+// I/O error) is an error: it is not known to be none. A name too long to
+// be a file's (a long photo name with .xmp added) is not there.
 func sidecarFile(names ...string) (*SidecarFile, error) {
 	for _, s := range names {
 		fi, err := os.Stat(s)
 		switch {
 		case err == nil && fi.Mode().IsRegular():
 			return &SidecarFile{s, fi}, nil
-		case err != nil && !os.IsNotExist(err):
+		case err != nil && !os.IsNotExist(err) && !nameTooLong(err):
 			return nil, fmt.Errorf("its sidecar %s can't be looked at: %w", filepath.Base(s), err)
 		}
 	}
@@ -418,9 +480,16 @@ func SidecarFiles(path string) ([]SidecarFile, error) {
 // sidecar can be saved twice, the same size, within a second). "" for
 // none.
 func Signature(fs []SidecarFile) string {
+	return SignatureDated(fs, func(f SidecarFile) int64 { return f.Info.ModTime().UnixNano() })
+}
+
+// SignatureDated is Signature with each sidecar's date as date gives it
+// (0 for one whose date can't yet be trusted: it then looks changed, and
+// is read again).
+func SignatureDated(fs []SidecarFile, date func(SidecarFile) int64) string {
 	var b strings.Builder
 	for _, f := range fs {
-		fmt.Fprintf(&b, "%s\t%d\t%d\n", f.Path, f.Info.Size(), f.Info.ModTime().UnixNano())
+		fmt.Fprintf(&b, "%s\t%d\t%d\n", f.Path, f.Info.Size(), date(f))
 	}
 	return b.String()
 }
@@ -476,21 +545,23 @@ func Read(path string) (Meta, string, error) {
 	return m, fs[len(fs)-1].Path, err
 }
 
-// ReadFiles is Read, with the sidecars it read (SidecarFiles: the shared
-// one first), so that a change to any of them can be told (Signature).
-func ReadFiles(path string) (Meta, []SidecarFile, error) {
+// source is a photo file being read.
+type source interface {
+	io.Reader
+	io.ReaderAt
+	io.Seeker
+}
+
+// embedded reads what a photo file holds itself: its XMP and, in a JPEG,
+// its IPTC-IIM to fill what the XMP lacks.
+func embedded(f source, jpeg bool) (Meta, error) {
 	var m Meta
-	f, err := os.Open(path)
-	if err != nil {
-		return m, nil, err
-	}
-	defer f.Close()
 	packet, known, err := locate(f)
 	if err == nil && !known {
 		packet, err = FindPacket(f, MaxScan)
 	}
 	if err != nil {
-		return m, nil, err
+		return m, err
 	}
 	if packet != nil {
 		if pm, err := ParsePacket(packet); err == nil {
@@ -498,13 +569,35 @@ func ReadFiles(path string) (Meta, []SidecarFile, error) {
 			m.Sources = append(m.Sources, "embedded XMP")
 		}
 	}
-	if isJPEG(path) {
-		if _, err := f.Seek(0, io.SeekStart); err == nil {
-			if im, err := ReadIIM(f); err == nil && !im.Empty() {
-				m.over(im, true)
-				m.Sources = append(m.Sources, "IPTC")
-			}
+	if jpeg {
+		// a read that fails is an error: the photo is not known to have
+		// none, and must not be noted as read
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return m, err
 		}
+		switch im, err := ReadIIM(f); {
+		case errors.Is(err, ErrNotJPEG): // a JPEG in name only has none
+		case err != nil:
+			return m, err
+		case !im.Empty():
+			m.over(im, true)
+			m.Sources = append(m.Sources, "IPTC")
+		}
+	}
+	return m, nil
+}
+
+// ReadFiles is Read, with the sidecars it read (SidecarFiles: the shared
+// one first), so that a change to any of them can be told (Signature).
+func ReadFiles(path string) (Meta, []SidecarFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Meta{}, nil, err
+	}
+	defer f.Close()
+	m, err := embedded(f, isJPEG(path))
+	if err != nil {
+		return m, nil, err
 	}
 	// its sidecars: the shared one, then its own over it. One that is there
 	// but can't be read as XMP (being written, or damaged, or too large),

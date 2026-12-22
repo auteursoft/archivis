@@ -18,7 +18,10 @@ One, Photo Mechanic, digiKam and others wrote them. Archivis reads them and
 never changes them (with the sidecars setting on, it adds the names given
 here to sidecars: archivis sidecars). Each index reads them for new and
 changed photos, and again for a photo whose sidecar changed.
-  meta backfill [--for 2h]   read them for photos catalogued before
+  meta backfill [--for 2h]   read them for photos catalogued before; it says
+                             how many it could not read (files not there,
+                             unreadable, or changed) and are left: run it
+                             again for those
   meta keywords              the keywords, with how many photos carry each
   meta show FILE             what one file says (read now)
 Filter by them with archivis list --keyword K --words "w1 w2", or on the
@@ -50,8 +53,14 @@ func runMeta(g *globals, args []string) error {
 		}
 		ctx, cancel := signalContext()
 		defer cancel()
-		n, err := indexer.BackfillMeta(ctx, st, deadline)
-		fmt.Printf("read the metadata of %d photos\n", n)
+		// what could not be read (a drive not mounted, a damaged sidecar) is
+		// said, and waits for another run: as with quality backfill, that
+		// is not a failure of the command
+		b, err := indexer.BackfillMetaStats(ctx, st, deadline)
+		fmt.Println(b)
+		if b.First != "" {
+			fmt.Printf("the first not read: %s\n", b.First)
+		}
 		return err
 	case len(pos) == 1 && pos[0] == "keywords":
 		ks, err := st.KeywordCounts(100000)

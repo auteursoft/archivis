@@ -273,3 +273,28 @@ func TestFileMetaKeywordsOnceInAnyCase(t *testing.T) {
 		t.Fatalf("%+v %v", m, err)
 	}
 }
+
+// A keyword with a line break in it (a file can hold one) is one keyword,
+// the break a space: read back as one, counted as one, and found by the
+// Keyword filter. Keywords are kept a line each.
+func TestFileMetaKeywordWithLineBreak(t *testing.T) {
+	st, rs := metaStore(t, 2)
+	id := rs[0].Photo.ID
+	if err := st.SetFileMeta(id, &FileMeta{Keywords: []string{"red\nfox", "grey \r\n wolf", "red fox", "owl", "\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.FileMetaOf(id)
+	if err != nil || m == nil || !reflect.DeepEqual(m.Keywords, []string{"red fox", "grey wolf", "owl"}) {
+		t.Fatalf("%q %v", m.Keywords, err)
+	}
+	ks, err := st.KeywordCounts(10)
+	if err != nil || !reflect.DeepEqual(ks, []KeywordCount{{"grey wolf", 1}, {"owl", 1}, {"red fox", 1}}) {
+		t.Fatalf("%+v %v", ks, err)
+	}
+	for _, k := range m.Keywords { // as a photo's page links them
+		ps, _, err := st.Browse(Filter{Keyword: k, Limit: 10})
+		if err != nil || len(ps) != 1 || ps[0].ID != id {
+			t.Errorf("keyword %q finds %d photos (%v)", k, len(ps), err)
+		}
+	}
+}

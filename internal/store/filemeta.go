@@ -22,7 +22,8 @@ type FileMeta struct {
 	People                   []FileRegion // named faces
 	Sources                  []string     // "embedded XMP", "IPTC", the sidecar's name
 	// the sidecar read ("" for none), with its size and date (Unix
-	// nanoseconds)
+	// nanoseconds; 0 for one read too soon after it was saved to tell a
+	// later save by its date: it is read again)
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64
 	// every sidecar read (the shared one and the photo's own), with their
@@ -71,10 +72,14 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 		at = time.Now().Unix()
 	}
 	// keywords that differ only in case as Unicode has it (Straße,
-	// STRASSE), or in how an accent is written, are one: as first spelt
+	// STRASSE), or in how an accent is written, are one: as first spelt.
+	// They are kept a line each, so a line break in one is a space
 	var kws []string
 	seen := map[string]bool{}
 	for _, k := range m.Keywords {
+		if strings.ContainsAny(k, "\r\n") {
+			k = strings.Join(strings.Fields(k), " ")
+		}
 		if k = strings.TrimSpace(k); k != "" && !seen[NameKey(k)] {
 			seen[NameKey(k)] = true
 			kws = append(kws, k)
@@ -175,6 +180,13 @@ func (s *Store) MetaUnread(after int64, limit int) ([]MetaToRead, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// MetaUnreadCount is how many photos' file metadata was never read.
+func (s *Store) MetaUnreadCount() (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM photos p WHERE NOT EXISTS (SELECT 1 FROM photo_meta m WHERE m.photo_id = p.id)`).Scan(&n)
+	return n, err
 }
 
 // KeywordCount is a keyword and how many photos carry it.

@@ -3,11 +3,16 @@ package xmp
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Lightroom-style sidecar: properties as attributes and as elements, an
@@ -245,5 +250,253 @@ func TestReadOversizedSidecar(t *testing.T) {
 	}
 	if _, side, err := Read(photo); err == nil || side != big || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("%q %v", side, err)
+	}
+}
+
+// within fails the test if fn takes longer than d (fn is then left running:
+// the test says so at once rather than hang).
+func within(t *testing.T, d time.Duration, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { fn(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s took more than %v", what, d)
+	}
+}
+
+// Region lists nested in the regions of region lists are not walked again
+// for every list and every region above them (which took the cube of their
+// number: minutes for a packet of a few hundred kilobytes): a list's regions
+// are the items of its own Bag or Seq, and a list within a region is no
+// part of that region.
+func TestRegionsNestedLists(t *testing.T) {
+	const n = 3000
+	root := &node{}
+	at := root
+	for i := 0; i < n; i++ {
+		list := &node{name: xml.Name{Space: nsMWGRS, Local: "RegionList"}}
+		bag := &node{name: xml.Name{Space: nsRDF, Local: "Bag"}}
+		li := &node{name: xml.Name{Space: nsRDF, Local: "li"}, attrs: []xml.Attr{{Name: xml.Name{Space: nsMWGRS, Local: "Name"}, Value: fmt.Sprint("person ", i)}}}
+		at.children = append(at.children, list)
+		list.children = append(list.children, bag)
+		bag.children = append(bag.children, li)
+		at = li
+	}
+	var got []Region
+	within(t, 10*time.Second, fmt.Sprint("reading ", n, " nested region lists"), func() { got = regions(root) })
+	if len(got) != 1 || got[0] != (Region{Name: "person 0"}) {
+		t.Fatalf("%d regions, the first %+v", len(got), got[:min(len(got), 1)])
+	}
+
+	// as a packet: one nested deeper than any real packet is refused
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/">` +
+		strings.Repeat(`<mwg-rs:RegionList><rdf:Bag><rdf:li mwg-rs:Name="x">`, n) + strings.Repeat(`</rdf:li></rdf:Bag></mwg-rs:RegionList>`, n) + `</rdf:Description></rdf:RDF></x:xmpmeta>`
+	var err error
+	within(t, 10*time.Second, fmt.Sprint("reading a packet of ", n, " nested region lists"), func() { _, err = ParsePacket([]byte(p)) })
+	if err == nil || !strings.Contains(err.Error(), "nested") {
+		t.Fatalf("a packet nested %d deep: %v", 3*n, err)
+	}
+}
+
+// A region's list is read where the schema puts it: the items of the
+// RegionList's Bag or Seq. A list in a region (or an item deeper in) names
+// nobody.
+func TestRegionsOfTheListOnly(t *testing.T) {
+	inner := `<mwg-rs:Extensions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>
+	   <rdf:li rdf:parseType="Resource"><mwg-rs:Name>Nested Person</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>
+	  </rdf:Bag></mwg-rs:RegionList></mwg-rs:Extensions>`
+	p := strings.Replace(lightroom, `<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>`, `<mwg-rs:Name>Ada Lovelace</mwg-rs:Name>`+inner, 1)
+	m, err := ParsePacket([]byte(p))
+	if err != nil || len(m.People) != 1 || m.People[0].Name != "Ada Lovelace" || !near(m.People[0].X, 0.4) || !near(m.People[0].W, 0.2) {
+		t.Fatalf("%+v %v", m.People, err)
+	}
+	// a Seq is a list as a Bag is
+	seq := strings.NewReplacer(`<mwg-rs:RegionList><rdf:Bag>`, `<mwg-rs:RegionList><rdf:Seq>`, `</rdf:Bag></mwg-rs:RegionList>`, `</rdf:Seq></mwg-rs:RegionList>`).Replace(lightroom)
+	if m, err := ParsePacket([]byte(seq)); err != nil || len(m.People) != 1 || m.People[0].Name != "Ada Lovelace" {
+		t.Fatalf("a Seq: %+v %v", m.People, err)
+	}
+}
+
+// A packet of more elements than any real one has, or nested deeper, is an
+// error rather than memory without end (a 15 MB sidecar of empty elements
+// took 1.4 GB): at the limits it is read.
+func TestParsePacketLimits(t *testing.T) {
+	head := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:format="kept">`
+	tail := `</rdf:Description></rdf:RDF></x:xmpmeta>`
+	const wrap = 3 // the elements of head
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a/>", maxNodes-wrap) + tail)); err != nil {
+		t.Fatalf("%d elements: %v", maxNodes, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a/>", maxNodes-wrap+1) + tail)); err == nil || !strings.Contains(err.Error(), "elements") {
+		t.Fatalf("%d elements: %v", maxNodes+1, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a>", maxDepth-wrap) + strings.Repeat("</a>", maxDepth-wrap) + tail)); err != nil {
+		t.Fatalf("nested %d deep: %v", maxDepth, err)
+	}
+	if _, err := ParsePacket([]byte(head + strings.Repeat("<a>", maxDepth-wrap+1) + strings.Repeat("</a>", maxDepth-wrap+1) + tail)); err == nil || !strings.Contains(err.Error(), "nested") {
+		t.Fatalf("nested %d deep: %v", maxDepth+1, err)
+	}
+	// never closed: as deep
+	if _, err := ParsePacket([]byte(strings.Repeat("<a>", maxDepth+1))); err == nil {
+		t.Fatal("elements never closed were read")
+	}
+
+	// such a sidecar is an error that names it, not a photo that says nothing
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "a.jpg")
+	os.WriteFile(photo, jpegWith(darktable, nil), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.xmp"), []byte(strings.Repeat("<a/>", maxNodes+1)), 0o644)
+	if _, side, err := Read(photo); err == nil || side != filepath.Join(dir, "a.xmp") || !strings.Contains(err.Error(), "a.xmp") || !strings.Contains(err.Error(), "elements") {
+		t.Fatalf("%q %v", side, err)
+	}
+}
+
+// A photo whose name is so long that NAME.EXT.xmp can be no file's name has
+// no such sidecar: looking for one fails, but not as a lookup that could
+// not be made, so the photo's metadata is read, and its NAME.xmp found.
+func TestSidecarOfALongName(t *testing.T) {
+	dir := t.TempDir()
+	stem := filepath.Join(dir, strings.Repeat("n", 248))
+	photo := stem + ".jpg" // 252 long: with .xmp, longer than the 255 a name may be
+	if err := os.WriteFile(photo, jpegWith(darktable, nil), 0o644); err != nil {
+		t.Skipf("no names this long here: %v", err)
+	}
+	if _, err := os.Stat(photo + ".xmp"); err == nil || os.IsNotExist(err) {
+		t.Skipf("a name of 256 is not too long here: %v", err)
+	}
+	if side, fi, err := Sidecar(photo); side != "" || fi != nil || err != nil {
+		t.Fatalf("no sidecar: %q %v", side, err)
+	}
+	m, side, err := Read(photo)
+	if err != nil || side != "" || m.Rating == nil || *m.Rating != -1 {
+		t.Fatalf("%+v %q %v", m, side, err)
+	}
+	if err := os.WriteFile(stem+".xmp", []byte(lightroom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, side, err := Read(photo); err != nil || side != stem+".xmp" || m.Title != "Place de la République" {
+		t.Fatalf("with its NAME.xmp: %+v %q %v", m, side, err)
+	}
+}
+
+// failingFile is a photo file whose reading from the start fails after
+// limit bytes (reading at a place does not).
+type failingFile struct {
+	*bytes.Reader
+	limit int64
+	err   error
+}
+
+func (f *failingFile) Read(p []byte) (int, error) {
+	at, _ := f.Reader.Seek(0, io.SeekCurrent)
+	if at >= f.limit {
+		return 0, f.err
+	}
+	return f.Reader.Read(p[:min(int64(len(p)), f.limit-at)])
+}
+
+// A reader that fails while a JPEG's IPTC-IIM is looked for is an error, not
+// a JPEG that has none (which would be saved as read). Where the data just
+// ends (a file cut short) what was read stands.
+func TestReadIIMReadError(t *testing.T) {
+	rec := iimRecord([]byte{2, 120}, []byte("A caption"), []byte{2, 25}, []byte("street"))
+	b := jpegWith("", rec)
+	image := int64(bytes.Index(b, []byte{0xFF, 0xDA})) + 2 // from here no more is read
+	boom := errors.New("input/output error")
+	for cut := int64(0); cut <= int64(len(b)); cut++ {
+		m, err := ReadIIM(&failingFile{bytes.NewReader(b), cut, boom})
+		switch {
+		case cut < image && !errors.Is(err, boom):
+			t.Fatalf("failing after %d bytes: %+v %v", cut, m, err)
+		case cut >= image && (err != nil || m.Caption != "A caption"):
+			t.Fatalf("failing after %d bytes, in the image: %+v %v", cut, m, err)
+		}
+		// cut short there: no error, and no JPEG at all under two bytes
+		m, err = ReadIIM(bytes.NewReader(b[:cut]))
+		if cut < 2 && !errors.Is(err, ErrNotJPEG) || cut >= 2 && err != nil || cut >= image && m.Caption != "A caption" {
+			t.Fatalf("cut short at %d: %+v %v", cut, m, err)
+		}
+	}
+
+	// so the photo's metadata is not read at all, rather than read as empty
+	xmpOnly := jpegWith(darktable, rec)
+	if m, err := embedded(&failingFile{bytes.NewReader(xmpOnly), 20, boom}, true); !errors.Is(err, boom) {
+		t.Fatalf("a JPEG whose reading fails: %+v %v", m, err)
+	}
+	if m, err := embedded(bytes.NewReader(xmpOnly), true); err != nil || m.Caption != "A caption" || m.Rating == nil {
+		t.Fatalf("a JPEG read whole: %+v %v", m, err)
+	}
+	// what is not a JPEG under a JPEG's name has no IPTC-IIM: no error
+	if m, err := embedded(strings.NewReader("\x89PNG\r\n\x1a\nnothing"), true); err != nil || !m.Empty() {
+		t.Fatalf("not a JPEG: %+v %v", m, err)
+	}
+}
+
+// What a photo says of itself is in the descriptions of rdf:RDF. A
+// description within a property is of something else (a place shown, an
+// ingredient of a composite) and gives the photo no title, creator or place,
+// also where the photo's own says none.
+func TestParsePacketOwnDescriptionsOnly(t *testing.T) {
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+  xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmp:Rating="3">
+ <dc:subject><rdf:Bag><rdf:li>own</rdf:li></rdf:Bag></dc:subject>
+ <Iptc4xmpExt:LocationShown><rdf:Bag>
+  <rdf:li><rdf:Description photoshop:City="Shown City" photoshop:State="Shown State" Iptc4xmpCore:Location="Shown Spot" Iptc4xmpExt:Sublocation="Shown Sublocation"/></rdf:li>
+ </rdf:Bag></Iptc4xmpExt:LocationShown>
+ <xmpMM:Pantry><rdf:Bag><rdf:li>
+  <rdf:Description xmp:Label="Blue" photoshop:Headline="Ingredient headline" photoshop:Country="Ingredientland">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Ingredient title</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Ingredient caption</rdf:li></rdf:Alt></dc:description>
+   <dc:creator><rdf:Seq><rdf:li>Someone Else</rdf:li></rdf:Seq></dc:creator>
+   <dc:subject><rdf:Bag><rdf:li>theirs</rdf:li></rdf:Bag></dc:subject>
+  </rdf:Description>
+ </rdf:li></rdf:Bag></xmpMM:Pantry>
+</rdf:Description>
+<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Country="France"/>
+</rdf:RDF></x:xmpmeta>`
+	m, err := ParsePacket([]byte(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "" || m.Caption != "" || m.Headline != "" || m.Label != "" || len(m.Creator) != 0 || m.Location != "" || m.City != "" || m.State != "" {
+		t.Errorf("taken from within a property: %+v", m)
+	}
+	// its own, in whichever of its descriptions
+	if m.Rating == nil || *m.Rating != 3 || !reflect.DeepEqual(m.Keywords, []string{"own"}) || m.Country != "France" || m.Place() != "France" {
+		t.Errorf("its own: %+v", m)
+	}
+	// a packet that is rdf:RDF alone is read as one in x:xmpmeta
+	bare := p[strings.Index(p, "<rdf:RDF"):strings.Index(p, "</x:xmpmeta>")]
+	if b, err := ParsePacket([]byte(bare)); err != nil || !reflect.DeepEqual(b, m) {
+		t.Errorf("rdf:RDF alone: %+v %v", b, err)
+	}
+}
+
+// An Alt of very many x-default items is read in time that grows with their
+// number, not its square (three megabytes of them took most of a minute, a
+// sidecar's sixteen would take the night): and in the order it was.
+func TestValuesManyDefaults(t *testing.T) {
+	const n = 200000
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt>` +
+		strings.Repeat(`<rdf:li xml:lang="x-default">a</rdf:li>`, n) + `<rdf:li xml:lang="x-default">the last</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>`
+	var m Meta
+	var err error
+	within(t, 10*time.Second, fmt.Sprint("reading an Alt of ", n, " x-default items"), func() { m, err = ParsePacket([]byte(p)) })
+	if err != nil || m.Title != "the last" {
+		t.Fatalf("%q %v", m.Title, err)
+	}
+
+	root, err := parseTree([]byte(`<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Alt>
+	 <rdf:li xml:lang="fr">fr</rdf:li><rdf:li xml:lang="x-default">first default</rdf:li><rdf:li xml:lang="en">en</rdf:li><rdf:li xml:lang="x-default">second default</rdf:li><rdf:li> </rdf:li>
+	</rdf:Alt></dc:title>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(root.children[0]); !reflect.DeepEqual(got, []string{"second default", "first default", "fr", "en"}) {
+		t.Fatalf("%q", got)
 	}
 }
