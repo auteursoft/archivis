@@ -465,14 +465,11 @@ func runIndex(g *globals, args []string) error {
 	if *backfill > 0 && ctx.Err() == nil {
 		backfillMUSIQ(ctx, cat.Store, eng.MUSIQ, time.Now().Add(*backfill), max(1, *workers/2), os.Stderr)
 	}
-	var verifyErr error
-	if *verify > 0 && ctx.Err() == nil {
-		verifyErr = verifyAfterIndex(ctx, cat.Store, *verify, os.Stderr)
+	var check func() error
+	if *verify > 0 {
+		check = func() error { return verifyAfterIndex(ctx, cat.Store, *verify, os.Stderr) }
 	}
-	if ctx.Err() == nil {
-		release() // indexing is done: another index run may start while this regroups
-		regroupAndMark(ctx, g.data, cat.Store)
-	}
+	verifyErr := checkThenRegroup(ctx, release, check, func() { regroupAndMark(ctx, g.data, cat.Store) })
 	st, _ := cat.Store.Stats()
 	fmt.Fprintf(os.Stderr, "catalogue: %d photos, %d faces, %d people\n", st.Photos, st.Faces, st.People)
 	if verifyErr != nil {
@@ -974,6 +971,27 @@ func markScreenshots(ctx context.Context, st *store.Store) int {
 		fmt.Fprintf(os.Stderr, "sources: %d photos are screenshots by Apple Photos\n", n)
 	}
 	return n
+}
+
+// checkThenRegroup ends an index run that was not stopped. Its index lock
+// goes first: indexing is done, and another index run may start while
+// this one checks files (check, index --verify; nil for none), which can
+// take as long as it was given, and works out the groups. A check is
+// recorded only for a photo still catalogued as it was listed, so it needs
+// no lock (see Verify). A run that was stopped does neither, and keeps its
+// lock until it ends.
+func checkThenRegroup(ctx context.Context, release func(), check func() error, regroup func()) (checkErr error) {
+	if ctx.Err() != nil {
+		return nil
+	}
+	release()
+	if check != nil {
+		checkErr = check()
+	}
+	if ctx.Err() == nil {
+		regroup()
+	}
+	return checkErr
 }
 
 // regroupAndMark works out the groups and folders, then marks Apple

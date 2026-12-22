@@ -870,7 +870,9 @@ archivis verify status       # how much is checked, what failed, photos with onl
   is reported as **corrupted** (and the command fails). Restore it from a
   backup while the backup still has it.
 - `verify` can run while an index does (it does not take the index's
-  lock, since a long run would hold the nightly index off). A check is
+  lock, since a long run would hold the nightly index off; `index
+  --verify` gives its lock up before it checks files, for the same
+  reason). A check is
   recorded for a photo only while the catalogue still holds it as it was
   when verify listed it: one the index catalogued again or moved meanwhile
   is checked by the next run, as it is catalogued then.

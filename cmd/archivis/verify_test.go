@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,5 +281,66 @@ func TestVerifyCollectionWithNoPhotos(t *testing.T) {
 		if out, err := verifyOut(t, func() error { return runVerify(g, args) }); err != nil {
 			t.Fatalf("%v: %v\n%s", args, err, out)
 		}
+	}
+}
+
+// index --verify gives up the index lock before it checks files: another
+// index run can start while it reads them (a long pass would hold the
+// nightly index off), and the groups are worked out after it, as before.
+func TestIndexVerifyRunsWithoutTheIndexLock(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := indexer.LockIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	var order []string
+	wantErr := errors.New("a corrupted photo")
+	got := checkThenRegroup(context.Background(), release, func() error {
+		order = append(order, "verify")
+		u, err := indexer.LockIndex(dir)
+		if err != nil {
+			t.Errorf("the index lock is still held while files are checked: %v", err)
+			return wantErr
+		}
+		u()
+		return wantErr
+	}, func() { order = append(order, "regroup") })
+	if got != wantErr {
+		t.Fatalf("the check's error: %v", got)
+	}
+	if strings.Join(order, " ") != "verify regroup" {
+		t.Fatalf("order: %v", order)
+	}
+	// with no check asked for, the lock goes before the groups all the same
+	unlock2, err := indexer.LockIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release2 := sync.OnceFunc(unlock2)
+	defer release2()
+	regrouped := false
+	if err := checkThenRegroup(context.Background(), release2, nil, func() {
+		regrouped = true
+		u, err := indexer.LockIndex(dir)
+		if err != nil {
+			t.Errorf("the index lock is held while regrouping: %v", err)
+			return
+		}
+		u()
+	}); err != nil || !regrouped {
+		t.Fatalf("%v %v", err, regrouped)
+	}
+	// a run that was stopped does neither, and keeps its lock to the end
+	unlock3, err := indexer.LockIndex(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock3()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := checkThenRegroup(ctx, func() { t.Error("a stopped run released its lock early") }, func() error { t.Error("a stopped run checked files"); return nil }, func() { t.Error("a stopped run regrouped") }); err != nil {
+		t.Fatal(err)
 	}
 }
