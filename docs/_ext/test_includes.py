@@ -241,6 +241,35 @@ class CommandsTest(unittest.TestCase):
         with self.assertRaises(IncludeError):
             commands("no commands here")
 
+    def test_a_line_that_is_no_command_stops_the_build(self):
+        # a summary wrapped onto a second line: the commands after it must not be dropped
+        wrapped = USAGE.replace("  version  ", "               (incremental, resumable)\n  version  ")
+        with self.assertRaisesRegex(IncludeError, r"line 7[\s\S]*\(incremental, resumable\)"):
+            commands(wrapped)
+        for bad in ["  index catalogue photos\n", "index        catalogue photos\n", "  index        \n"]:
+            with self.subTest(bad), self.assertRaisesRegex(IncludeError, "line 6"):
+                commands(USAGE.replace("  index        catalogue photos\n", bad))
+
+    def test_the_commands_end_at_the_global_flags(self):
+        # the list is whole only if it ends where the program's usage ends it
+        with self.assertRaisesRegex(IncludeError, "Global flags"):
+            commands(USAGE.replace("Global flags (all commands):", "Examples:"))
+        with self.assertRaisesRegex(IncludeError, "Global flags"):
+            commands(USAGE.partition("\nGlobal flags")[0])  # cut short, with or without the empty line
+        with self.assertRaisesRegex(IncludeError, "Global flags"):
+            commands(USAGE.partition("\n\nGlobal flags")[0])
+        with self.assertRaisesRegex(IncludeError, "twice"):
+            commands(USAGE.replace("  version  ", "  index        again\n  version  "))
+
+    def test_a_command_without_its_help_stops_the_build(self):
+        helps = {"index": "Usage of index:\n  -workers int\n"}  # not "archivis index — ..."
+        with self.assertRaisesRegex(IncludeError, 'archivis index -h does not start with "archivis index — "'):
+            commands_page(USAGE, helps)
+        with self.assertRaisesRegex(IncludeError, "archivis index -h"):
+            commands_page(USAGE, {})
+        # version prints itself, with or without -h
+        self.assertIn("## archivis version\n", commands_page(USAGE, {"index": "archivis index — Catalogue.\n"}))
+
     def test_page(self):
         usage = USAGE.replace("  version  ", "  quality      score photos\n  version  ")
         helps = {"quality": "archivis quality — Score.\n\nFlags:\n  -workers int\n    \tphotos at once (default 6)\n",

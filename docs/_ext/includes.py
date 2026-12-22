@@ -25,8 +25,10 @@ The build stops if a heading of an included guide is on no page (a section
 added to DEPLOY.md can't go missing from the site), or on two.
 
 The command reference (reference/commands.md) is generated from the
-program's own help, so it matches the code the pages were built from, and
-the navigation (archivis_nav in conf.py) is added to the home page as
+program's own help, so it matches the code the pages were built from (the
+build stops at a line of the command list it cannot read, or a command
+whose help it does not recognise, rather than leave commands out), and the
+navigation (archivis_nav in conf.py) is added to the home page as
 toctrees, so the pages read cleanly on GitHub too.
 """
 
@@ -328,19 +330,27 @@ def run(args: list[str], cwd: str, env: dict | None = None) -> str:
 
 
 def commands(usage: str) -> list[tuple[str, str]]:
-    """The (command, summary) pairs under "Commands:" in the program's usage."""
-    out, on = [], False
-    for line in usage.splitlines():
-        if line.strip() == "Commands:":
-            on = True
-            continue
-        if on:
-            m = re.match(r"^  (\S+)\s{2,}(.*)$", line)
-            if not m:
-                break
-            out.append((m.group(1), m.group(2).strip()))
+    """The (command, summary) pairs under "Commands:" in the program's usage.
+
+    Every line from "Commands:" to the empty line before "Global flags" must
+    be one command, or the reference would be missing some and still build."""
+    lines = usage.splitlines()
+    out: list[tuple[str, str]] = []
+    end = next((i for i, line in enumerate(lines) if line.strip() == "Commands:"), len(lines)) + 1
+    while end < len(lines) and lines[end].strip():
+        m = re.match(r"^  (\S+)\s{2,}(\S.*)$", lines[end])
+        if not m:
+            raise IncludeError(f'line {end + 1} of the output of archivis help is under "Commands:" but is not '
+                               f'"  NAME  summary" on one line:\n{lines[end]}')
+        if m.group(1) in dict(out):
+            raise IncludeError(f"archivis help lists the command {m.group(1)} twice")
+        out.append((m.group(1), m.group(2).strip()))
+        end += 1
     if not out:
         raise IncludeError("found no commands in the output of archivis help")
+    if not "".join(lines[end + 1:end + 2]).startswith("Global flags"):
+        raise IncludeError('the commands in the output of archivis help do not end with an empty line and '
+                           '"Global flags": the command reference could be missing some')
     return out
 
 
@@ -363,6 +373,9 @@ def commands_page(usage: str, helps: dict[str, str]) -> str:
         if text.startswith(f"archivis {name} — "):
             text = WORKERS.sub(r"\1 (default: depends on the computer)", text)
             md += ["", "```text", text.rstrip(), "```"]
+        elif name != "version":  # which prints itself, with or without -h
+            raise IncludeError(f'archivis {name} -h does not start with "archivis {name} — ": the command '
+                               f"reference would show the command without its flags. It printed:\n{text}")
     return "\n".join(md) + "\n"
 
 
