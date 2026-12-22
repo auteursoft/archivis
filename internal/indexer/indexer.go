@@ -44,7 +44,8 @@ type Stats struct {
 	// Gaps counts what the run could not read or record: folders and
 	// files it could not read (or that went between listing and reading),
 	// catalogue lookups that failed, failed files, moves or photos it could
-	// not save, and catalogued photos moved to a file under --min-bytes. A run with gaps cannot show which files were deleted (a
+	// not save, catalogued photos moved to a file under --min-bytes, and
+	// relocated photos that were not the files at their new paths. A run with gaps cannot show which files were deleted (a
 	// photo moved where it could not look still has its old path), so
 	// index --prune waits for one without.
 	Gaps     atomic.Int64
@@ -78,8 +79,9 @@ func New(cfg Config, st *store.Store, eng *Engines, layout Layout) *Indexer {
 }
 
 type job struct {
-	path string
-	info os.FileInfo
+	path  string
+	info  os.FileInfo
+	known *store.Known // as catalogued at path, if it is
 }
 
 type outcome struct {
@@ -89,12 +91,25 @@ type outcome struct {
 	info  os.FileInfo
 	err   error
 	faces int
+	// the relocated photo catalogued at path, still to be confirmed, when
+	// the file is its content (confirm) or is not (other): see relocatedDone
+	confirm, other int64
+	// with other, for a file whose content the catalogue does not know
+	// (no photo's moved or copied there): what it holds, and what the
+	// relocated photo was catalogued with, for verify
+	otherGot, otherWas string
+	// with other: the file has the size and edges the photo was catalogued
+	// with (an earlier fingerprint), but is not the same as the photo's
+	// file, still where it was relocated from (unprovenBy)
+	unproven   bool
+	unprovenBy string
 }
 
 type moveOp struct {
 	id    int64
 	path  string
 	mtime int64
+	same  bool // not moved: the file at its path, confirmed by its content
 }
 
 var skipDirNames = map[string]bool{
@@ -208,12 +223,19 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					return nil
 				}
 				ix.Stats.Seen.Add(1)
-				if !ix.cfg.Force {
-					k, err := ix.store.Lookup(p)
-					if err != nil { // analysed again; whether it moved is checked then
-						ix.logf("warning: looking up %s: %v\n", p, err)
-						ix.Stats.Gaps.Add(1)
-					}
+				// as catalogued at p, if it is; with --force, looked up only
+				// to know a relocated photo still to be confirmed
+				var known *store.Known
+				k, err := ix.store.Lookup(p)
+				if err != nil { // analysed again; whether it moved is checked then
+					ix.logf("warning: looking up %s: %v\n", p, err)
+					ix.Stats.Gaps.Add(1)
+				} else {
+					known = k
+				}
+				// a relocated photo is read, whatever its date and whatever
+				// failed there before, until its content confirms it
+				if !ix.cfg.Force && (known == nil || !known.Unconfirmed) {
 					if err == nil && k != nil && k.Size == info.Size() && k.MTime == info.ModTime().Unix() && k.Version >= store.SchemaVersion {
 						ix.Stats.Unchanged.Add(1)
 						return nil
@@ -227,7 +249,7 @@ func (ix *Indexer) Run(ctx context.Context) error {
 				}
 				ix.Stats.Queued.Add(1)
 				select {
-				case jobs <- job{p, info}:
+				case jobs <- job{p, info, known}:
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -307,6 +329,9 @@ loop:
 			if !ok {
 				break loop
 			}
+			if (o.confirm != 0 || o.other != 0) && !ix.relocatedDone(o, flush) {
+				continue
+			}
 			switch {
 			case o.err != nil:
 				ix.Stats.Errors.Add(1)
@@ -316,7 +341,11 @@ loop:
 					ix.logf("\nerror recording failure of %s: %v\n", o.path, err)
 				}
 			case o.move != nil:
-				ix.Stats.Moved.Add(1)
+				if o.move.same {
+					ix.Stats.Unchanged.Add(1)
+				} else {
+					ix.Stats.Moved.Add(1)
+				}
 				if err := ix.store.MovePath(o.move.id, o.move.path, o.move.mtime); err != nil {
 					ix.Stats.Gaps.Add(1)
 					ix.logf("\nerror recording move of %s: %v\n", o.path, err)
@@ -354,7 +383,33 @@ func (ix *Indexer) process(j job) (o outcome) {
 		o.err = err
 		return
 	}
+	// whether the file is the content catalogued at its path: asked of a
+	// relocated photo still to be confirmed, and of an analysis to keep
+	k := j.known
+	keep := k != nil && !ix.cfg.Force && k.Version >= store.SchemaVersion
+	same := k != nil && (k.Unconfirmed || keep) && k.Size == j.info.Size() && sameAsKnown(j, k, fp)
+	// a relocated photo is confirmed by its content, or found not to be
+	// the file at its new path, whatever is then done with the file
+	if k != nil && k.Unconfirmed {
+		// an earlier fingerprint, of the size and edges only, is no proof
+		// of a copy that the photo's own file, still there, differs from
+		if same && len(k.Fingerprint) == 24 && !legacyProven(j, k) {
+			same, o.unproven, o.unprovenBy = false, true, k.OldPath
+		}
+		if same {
+			o.confirm = k.ID
+		} else {
+			o.other = k.ID
+		}
+	}
 	if !ix.cfg.Force {
+		// the file catalogued at this path, its date changed (or left to
+		// be confirmed, as relocating leaves it) but its content the same:
+		// its date is noted, and its analysis kept
+		if same && keep {
+			o.move = &moveOp{k.ID, j.path, j.info.ModTime().Unix(), true}
+			return
+		}
 		if ix.reuse(j, fp, false, &o) {
 			return
 		}
@@ -365,6 +420,13 @@ func (ix *Indexer) process(j job) (o outcome) {
 				return
 			}
 		}
+	}
+	if o.other != 0 && !o.unproven {
+		// not the relocated photo, nor any other the catalogue knows by
+		// this content: the photo's own file, damaged or changed (one
+		// with the size and edges of a photo catalogued by those is not
+		// noted: a check by those would pass it)
+		o.otherGot, o.otherWas = fp, k.Fingerprint
 	}
 	a, err := AnalyzeFile(j.path, j.info, fp, ix.eng, ix.layout)
 	if err != nil {
@@ -377,6 +439,96 @@ func (ix *Indexer) process(j job) (o outcome) {
 	ix.Stats.Indexed.Add(1)
 	o.res, o.faces = a.Result, len(a.Faces)
 	return
+}
+
+// relocatedDone settles the relocated photo catalogued at o.path, which
+// was still to be confirmed, before anything is recorded for the file
+// found there, and reports whether that may go ahead. A photo the file is
+// (o.confirm) is confirmed. One it is not (o.other) is never saved over:
+// it goes back to where it was relocated from, with everything people gave
+// it, and the file is then catalogued as any new one; if it can't go back
+// it stays, without its flags, and the file is not catalogued. Either way
+// that is a gap: a photo is not where the relocation said. A file with
+// the size and edges of a photo catalogued by those, but not the same as
+// that photo's file at the old path, is not it either (o.unproven). A file
+// catalogued so with content of its own is noted for
+// verify (o.otherGot): the collection's file, no longer what it was. What
+// waits to be saved is saved first, so the path it goes back to is seen as
+// it is.
+func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
+	if o.confirm != 0 {
+		if o.move != nil {
+			return true // recording its date confirms it (MovePath)
+		}
+		if err := ix.store.ConfirmRelocated(o.confirm); err != nil {
+			ix.Stats.Gaps.Add(1)
+			ix.logf("\nerror confirming the relocated photo at %s: %v (tried again next run)\n", o.path, err)
+			return false
+		}
+		return true
+	}
+	flush()
+	ix.Stats.Gaps.Add(1)
+	r, err := ix.store.ReturnRelocated(o.other)
+	not := "is not the photo that was relocated there (its content differs)"
+	if o.unproven {
+		not = fmt.Sprintf("is not the photo that was relocated there (it has that photo's size and its first and last 64 KiB, which is all the photo was catalogued by, before Archivis read whole files; but it is not the same as the file still at %s, where the photo was relocated from)", o.unprovenBy)
+	}
+	switch {
+	case err != nil:
+		ix.logf("\nerror: %s %s, and that photo's record could not be put back: %v (tried again next run; the file is not catalogued)\n", o.path, not, err)
+	case r.Back != "":
+		// content no photo is catalogued with, found in place of the
+		// photo's: the file, catalogued with it, is a failure for verify
+		// until it is put right or accepted
+		verify := ""
+		if o.otherGot != "" {
+			verify = ", which archivis verify reports until it is put right or accepted (archivis verify accept): a relocated collection holds the same files, so this one was damaged on the way or changed since"
+			if err := ix.store.NoteRot(o.otherGot, o.otherWas, o.path, o.info.ModTime().Unix()); err != nil {
+				verify = fmt.Sprintf(" (it could not be noted for archivis verify: %v)", err)
+			}
+		}
+		ix.logf("\nwarning: %s %s: that photo is catalogued at %s again, where it was relocated from, with everything it was given, outside any collection (as after Stop indexing); the file found is catalogued as a new photo%s\n", o.path, not, r.Back, verify)
+		return true
+	case r.Taken != "":
+		ix.logf("\nwarning: %s %s, and another photo is now catalogued at %s, where it was relocated from: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not, r.Taken)
+	default:
+		ix.logf("\nwarning: %s %s, and where it was relocated from was not recorded: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not)
+	}
+	return false
+}
+
+// legacyProven reports whether the file, which has the size and edges a
+// relocated photo was catalogued with before whole files were read, passes
+// for that photo. Those are all such a photo is known by, and what a moved
+// file catalogued so is taken for it by (reuse); but another picture can
+// share them. So where this file's date is not the one the photo's had (a
+// copy that did not keep dates) and that file is still where the photo was
+// relocated from, as catalogued, the two are compared byte for byte, and
+// one that differs is not the photo. With nothing to compare it with (the
+// old file gone or changed, or where from not noted) it passes: the record
+// sent back to a path with no file would only be pruned, with everything
+// the photo was given.
+func legacyProven(j job, k *store.Known) bool {
+	if k.OldPath == "" || j.info.ModTime().Unix() == k.OldMTime {
+		return true
+	}
+	fi, err := os.Stat(k.OldPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != k.Size || fi.ModTime().Unix() != k.OldMTime {
+		return true
+	}
+	same, err := sameContent(k.OldPath, j.path)
+	return err != nil || same
+}
+
+// sameAsKnown reports whether the file's content is the one catalogued at
+// its path, by the kind of fingerprint it was catalogued with.
+func sameAsKnown(j job, k *store.Known, fp string) bool {
+	if len(k.Fingerprint) == 24 {
+		lfp, err := LegacyFingerprint(j.path, j.info.Size())
+		return err == nil && lfp == k.Fingerprint
+	}
+	return k.Fingerprint == fp
 }
 
 // skippedMove says why a file skipped for its size may be a catalogued
@@ -429,7 +581,7 @@ func (ix *Indexer) reuse(j job, fp string, legacy bool, o *outcome) bool {
 		}
 		if _, err := os.Stat(p.Path); os.IsNotExist(err) {
 			// The file was moved or renamed: keep its record.
-			o.move = &moveOp{p.ID, j.path, j.info.ModTime().Unix()}
+			o.move = &moveOp{p.ID, j.path, j.info.ModTime().Unix(), false}
 			return true
 		}
 		if legacy {

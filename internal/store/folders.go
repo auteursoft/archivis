@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -126,7 +127,9 @@ func (s *Store) PhotosUnder(dir string) (bool, error) {
 // the top of Albums.
 func (s *Store) RecordRoots(paths []string) error {
 	for _, p := range paths {
-		p = rootPath(p)
+		if p = rootPath(p); p == "" {
+			return errors.New("no folder given")
+		}
 		if _, err := s.DB.Exec(`INSERT OR IGNORE INTO roots (path, added_at) VALUES (?, ?)`, p, time.Now().Unix()); err != nil {
 			return err
 		}
@@ -134,8 +137,13 @@ func (s *Store) RecordRoots(paths []string) error {
 	return nil
 }
 
-// rootPath is how a root is recorded: absolute, no trailing separator.
+// rootPath is how a root is recorded: absolute, no trailing separator. No
+// name is no root ("", which none is recorded as), not the folder the
+// program runs in.
 func rootPath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
@@ -157,6 +165,16 @@ func (s *Store) RemoveRoot(path string) (bool, error) {
 func (s *Store) Roots() ([]string, error) {
 	return s.strings(`SELECT path FROM roots ORDER BY path`)
 }
+
+// MetaIndexNamedFolders holds the folders the last full index run was
+// given (one per line), or "" if it indexed the collections: a nightly job
+// naming its folders re-adds collections removed in the web interface.
+const MetaIndexNamedFolders = "index_named_folders"
+
+// MetaIndexOptions holds the options of the last index run without --only
+// that change what is catalogued (as JSON; see archivis index): a run with
+// --only, as Index now starts one, uses them for any it was not given.
+const MetaIndexOptions = "index_options"
 
 // IPhoneAlbum is the album SetAlbumName and AlbumNames call the Apple
 // Photos libraries' (a root's path is absolute, so never this).
@@ -592,4 +610,235 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 	}
 	st.Took = time.Since(start)
 	return st, nil
+}
+
+// RelocatePrefix re-points what the catalogue has below the folder old to
+// the same place below new, where the files now are (a drive mounted
+// elsewhere, a collection copied to another disk): photos, the indexed
+// folders, the files that failed, moves under way, the moves made and the
+// deleted photos to restore there. Nothing is checked on disk. It refuses
+// (ErrPathsTaken) when photos are already catalogued below new, and
+// returns how many photos it re-pointed. Albums are worked
+// out again afterwards (the photos' paths changed). Callers hold the index
+// lock.
+//
+// The new folder is not known to hold the same files (a sample is read, at
+// most), so each photo re-pointed is left to be confirmed by its content
+// when it is next indexed: where it was, and its file's date there, are
+// noted (photo_relocated), and its date is set to 0, so that no file is
+// moved for it meanwhile. It keeps its record at the new path only if the
+// file there is the same; else it goes back (ReturnRelocated). One
+// relocated again before it is confirmed keeps what was noted first, and
+// one relocated back to where it was is as it was.
+func (s *Store) RelocatePrefix(old, new string) (int64, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, r := range underRanges(TrimDir(old)) {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO photo_relocated (photo_id, old_path, old_mtime)
+			SELECT id, path, mtime FROM photos WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
+			return 0, err
+		}
+	}
+	n, err := relocateIn(tx, old, new)
+	if err != nil {
+		return 0, err
+	}
+	for _, q := range []string{
+		`UPDATE photos SET mtime = (SELECT r.old_mtime FROM photo_relocated r WHERE r.photo_id = photos.id)
+			WHERE id IN (SELECT r.photo_id FROM photo_relocated r JOIN photos p ON p.id = r.photo_id WHERE p.path = r.old_path)`,
+		`DELETE FROM photo_relocated WHERE photo_id IN (SELECT p.id FROM photos p WHERE p.path = photo_relocated.old_path)`,
+		`UPDATE photos SET mtime = 0 WHERE id IN (SELECT photo_id FROM photo_relocated)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit()
+}
+
+// noteRelocated notes, in a catalogue from before photo_relocated, the
+// photos a relocation left to be confirmed (their date 0): where from is
+// not known.
+func noteRelocated(db *sql.DB) error {
+	_, err := db.Exec(`INSERT OR IGNORE INTO photo_relocated (photo_id, old_path, old_mtime) SELECT id, '', 0 FROM photos WHERE mtime = 0`)
+	return err
+}
+
+// ConfirmRelocated notes that the file at a relocated photo's path was
+// found to be it, by its content.
+func (s *Store) ConfirmRelocated(id int64) error {
+	_, err := s.DB.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id)
+	return err
+}
+
+// Returned says what ReturnRelocated did with a photo.
+type Returned struct {
+	At string // where the relocation had left it
+	// Back is where it is catalogued again, as it was: the path it was
+	// relocated from. "" if it could not go back, and stays at At.
+	Back string
+	// Taken is the path it was relocated from, when it could not go back
+	// because another photo is catalogued there now ("" when that path
+	// was never noted).
+	Taken string
+}
+
+// ReturnRelocated deals with a relocated photo, still to be confirmed,
+// whose file at the new path turned out to be other content: its record is
+// not that file's. It goes back to the path it was relocated from, with
+// its date there and everything people gave it (outside any collection
+// now, as after Stop indexing), and the note of a move under way goes back
+// with it. If another photo is catalogued at that path now, or the path
+// was never noted, it stays where it is, still to be confirmed, but loses
+// its flags and the note of a move: a flag given to it must never move the
+// file found in its place. Callers hold the index lock.
+func (s *Store) ReturnRelocated(id int64) (Returned, error) {
+	var r Returned
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return r, err
+	}
+	defer tx.Rollback()
+	var old string
+	var mtime int64
+	if err := tx.QueryRow(`SELECT p.path, r.old_path, r.old_mtime FROM photos p JOIN photo_relocated r ON r.photo_id = p.id WHERE p.id = ?`, id).
+		Scan(&r.At, &old, &mtime); err != nil {
+		return r, fmt.Errorf("photo %d is not a relocated photo to be confirmed: %w", id, err)
+	}
+	taken := 0
+	if old != "" {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM photos WHERE path = ? AND id != ?`, old, id).Scan(&taken); err != nil {
+			return r, err
+		}
+	}
+	if old == "" || taken > 0 {
+		for _, q := range []string{`DELETE FROM flags WHERE photo_id = ?`, `DELETE FROM flag_moving WHERE photo_id = ?`} {
+			if _, err := tx.Exec(q, id); err != nil {
+				return r, err
+			}
+		}
+		r.Taken = old
+		return r, tx.Commit()
+	}
+	if _, err := tx.Exec(`UPDATE photos SET path = ?, mtime = ? WHERE id = ?`, old, mtime, id); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`UPDATE flag_moving SET from_path = ? WHERE photo_id = ? AND from_path = ?`, old, id, r.At); err != nil {
+		return r, err
+	}
+	if _, err := tx.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id); err != nil {
+		return r, err
+	}
+	r.Back = old
+	return r, tx.Commit()
+}
+
+func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
+	old, new = TrimDir(old), TrimDir(new)
+	if old == "" || new == "" || old == "/" || new == "/" {
+		return 0, fmt.Errorf("can't relocate %q to %q", old, new)
+	}
+	if InDir(new, old) || InDir(old, new) {
+		return 0, fmt.Errorf("%s and %s are one inside the other", old, new)
+	}
+	for _, r := range underRanges(new) {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM photos WHERE (path >= ? AND path < ?) OR path = ?`, r[0], r[1], new).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			return 0, fmt.Errorf("%w: %d photos below %s (indexed there already?)", ErrPathsTaken, n, new)
+		}
+	}
+	var moved int64
+	for _, r := range underRanges(old) {
+		sep := r[0][len(r[0])-1:]
+		to := new + sep
+		res, err := tx.Exec(`UPDATE photos SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`, to, r[0], r[0], r[1])
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		moved += n
+		for _, q := range []string{
+			`UPDATE OR REPLACE errors SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE OR REPLACE roots SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE flag_moving SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
+			`UPDATE flag_moving SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
+		} {
+			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := relocateMoved(tx, old, new); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`UPDATE OR REPLACE roots SET path = ? WHERE path = ?`, new, old); err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
+
+// relocateMoved re-points, from below the folder old to the same place
+// below new, what is kept of the moves made: the moves themselves (the
+// Moved list), and the deleted photos they stand for, which are found by
+// those paths: where each goes back to (a collection relocated), where its
+// file is in the delete location, and where it was moved from (a location
+// set again where its drive is now). Nothing of it is a catalogued photo's
+// path, so nothing is in its way below new.
+func relocateMoved(tx *sql.Tx, old, new string) error {
+	old, new = TrimDir(old), TrimDir(new)
+	for _, r := range underRanges(old) {
+		to := new + r[0][len(r[0])-1:]
+		for _, q := range []string{
+			`UPDATE flag_moves SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
+			`UPDATE flag_moves SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
+			`UPDATE deleted_photos SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE deleted_photos SET deleted_path = ? || substr(deleted_path, length(?) + 1) WHERE deleted_path >= ? AND deleted_path < ?`,
+			`UPDATE deleted_photos SET moved_from = ? || substr(moved_from, length(?) + 1) WHERE moved_from >= ? AND moved_from < ?`,
+		} {
+			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// PathSize is a catalogued file's path and size.
+type PathSize struct {
+	Path        string
+	Size        int64
+	Fingerprint string
+}
+
+// SampleUnder picks up to n photos catalogued below dir, at random.
+func (s *Store) SampleUnder(dir string, n int) ([]PathSize, error) {
+	var out []PathSize
+	for _, r := range underRanges(dir) {
+		rows, err := s.DB.Query(`SELECT path, size, fingerprint FROM photos WHERE path >= ? AND path < ? ORDER BY random() LIMIT ?`, r[0], r[1], n)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p PathSize
+			if err := rows.Scan(&p.Path, &p.Size, &p.Fingerprint); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out, nil
 }

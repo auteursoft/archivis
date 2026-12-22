@@ -1109,3 +1109,49 @@ func TestAcceptFixityKeepsOthersOfAnEarlierMarker(t *testing.T) {
 		t.Fatalf("the other, not accepted, reads checked at %d, ok %v (%v): want still a failure", at, ok, err)
 	}
 }
+
+// Content found in a file otherwise than by a check (a relocated
+// collection's file that is not the photo relocated there) marks that
+// file, which has no record yet, by its name and date: the photo it is
+// catalogued as is a failure until accepted, and another photo properly
+// catalogued with the same content is not. Nothing is noted of a
+// fingerprint that is not of whole content.
+func TestNoteRot(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "n.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.NoteRot(full('2'), full('1'), "/new/a.jpg", 7); err != nil {
+		t.Fatal(err)
+	}
+	for _, none := range [][2]string{{full('2')[:24], full('1')}, {full('3'), ""}, {full('4'), full('4')}} {
+		if err := st.NoteRot(none[0], none[1], "/new/a.jpg", 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	var name string
+	if err := st.DB.QueryRow(`SELECT COUNT(*), MAX(name) FROM fixity_rot WHERE photo_id = 0 AND mtime = 7`).Scan(&n, &name); err != nil || n != 1 || name != "a.jpg" {
+		t.Fatalf("%d markers, of %q (%v): want one, of a.jpg", n, name, err)
+	}
+	rs := []*Result{
+		{Photo: Photo{Path: "/new/a.jpg", Size: 1, MTime: 7, Fingerprint: full('2'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/new/own.jpg", Size: 1, MTime: 7, Fingerprint: full('2'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	if fs, err := st.FixityFailures(10); err != nil || len(fs) != 1 || fs[0].ID != rs[0].Photo.ID {
+		t.Fatalf("failures: %+v %v, want the file the content was found in alone", fs, err)
+	}
+	if was, err := st.RotOf(full('2')); err != nil || len(was) != 1 || was[0] != full('1') {
+		t.Fatalf("found in place of %v %v", was, err)
+	}
+	if err := st.AcceptFixity(rs[0].Photo.ID, full('2')); err != nil {
+		t.Fatal(err)
+	}
+	if fs, err := st.FixityFailures(10); err != nil || len(fs) != 0 {
+		t.Fatalf("after accepting it: %+v %v", fs, err)
+	}
+}

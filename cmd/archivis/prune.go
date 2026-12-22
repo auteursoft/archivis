@@ -4,42 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/indexer"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-// folderProblem says why a folder to index can't be trusted to show which
-// of its files were deleted, or "" if it can. A drive that isn't mounted
-// leaves its folder gone, or an empty mount point; one the service may not
-// read (no Full Disk Access) can't be listed. A folder that is a link is
-// judged by the folder it points to, which the indexer walks.
-func folderProblem(dir string) string {
-	st, err := os.Stat(dir)
-	switch {
-	case err != nil && os.IsNotExist(err):
-		return "is not there (drive not mounted?)"
-	case err != nil:
-		return fmt.Sprintf("can't be read: %v", err)
-	case !st.IsDir():
-		return "is not a folder"
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return fmt.Sprintf("can't be read: %v (Full Disk Access?)", err)
-	}
-	defer f.Close()
-	names, err := f.Readdirnames(1)
-	if len(names) == 0 {
-		if err != nil && err != io.EOF {
-			return fmt.Sprintf("can't be read: %v (Full Disk Access?)", err)
-		}
-		return "is empty (drive not mounted?)"
-	}
-	return ""
-}
+// folderProblem: see indexer.FolderProblem.
+func folderProblem(dir string) string { return indexer.FolderProblem(dir) }
 
 // pruneAfterIndex (index --prune) removes the catalogue entries of files
 // deleted from the folders just indexed. It runs after a complete index and
@@ -80,6 +52,9 @@ func pruneAfterIndex(st *store.Store, folders []string, atStart map[string]strin
 	}
 	if len(res.Spared) > 0 {
 		fmt.Fprintf(w, "; kept %d copies photo apps made, whose hand-given names, ratings or stars would go with them (archivis prune removes them)", len(res.Spared))
+	}
+	if len(res.Unconfirmed) > 0 {
+		fmt.Fprintf(w, "; %s", keptUnconfirmed(res))
 	}
 	if len(res.Held) > 0 {
 		fmt.Fprintf(w, "; kept %d folders whose files are all missing and that are gone or empty, as an offline drive looks (archivis prune --all-missing removes them): %s",
@@ -145,6 +120,12 @@ func cleanUpAfterIndex(ctx context.Context, st *store.Store, pj *pruneJob, w io.
 	if pj != nil && ctx.Err() == nil {
 		pruneAfterIndex(st, pj.folders, pj.notReady, pj.gaps, w, failed...)
 	}
+}
+
+// keptUnconfirmed says how many missing photos prune kept because their
+// collection was relocated and no index has confirmed them since, and why.
+func keptUnconfirmed(res store.PruneResult) string {
+	return fmt.Sprintf("kept %d photos whose files are not there, because their collection was relocated and they were never found at the new path: their files may still be where they were (copy them over, and the next index finds them)", len(res.Unconfirmed))
 }
 
 // movedToTwins says what prune handed from removed photos to identical

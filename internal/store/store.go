@@ -331,6 +331,34 @@ CREATE TABLE IF NOT EXISTS flag_moving (
 	token TEXT NOT NULL DEFAULT ''
 );
 
+-- Photos a collection's relocation re-pointed (folders.go), until an index
+-- confirms each by its content: where it was catalogued before (old_path;
+-- '' if a version that did not keep it relocated the photo), and its file's
+-- date there. A photo that turns out not to be the file at its new path
+-- goes back there.
+CREATE TABLE IF NOT EXISTS photo_relocated (
+	photo_id  INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	old_path  TEXT NOT NULL,
+	old_mtime INTEGER NOT NULL
+);
+
+-- The folders flagged files are moved to (locations.go): for slow storage
+-- (kind 2) and deletion (kind 3), the current one of each kind and those
+-- used before. A past slow-storage location still holds catalogued photos.
+-- token is what the folder's marker file holds: the same token found in
+-- another folder means the same storage, moved or mounted elsewhere.
+CREATE TABLE IF NOT EXISTS storage_locations (
+	id          INTEGER PRIMARY KEY,
+	kind        INTEGER NOT NULL,
+	dir         TEXT NOT NULL,
+	token       TEXT NOT NULL,
+	system_disk INTEGER NOT NULL DEFAULT 0,
+	current     INTEGER NOT NULL DEFAULT 0,
+	added_at    INTEGER NOT NULL,
+	retired_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS storage_locations_current ON storage_locations(kind) WHERE current = 1;
+
 -- Photos moved to the delete location (deleted.go): what people gave each
 -- (named faces, ratings and verdicts, stars) is kept here when it leaves
 -- the catalogue, so that restoring it brings that back. A restore is
@@ -484,6 +512,10 @@ func Open(path string) (*Store, error) {
 	if strings.Contains(oldDef, "camera_make, camera_model, taken_at") {
 		db.Exec(`DROP INDEX photos_burst`)
 	}
+	// before the schema makes it: a catalogue from before relocated photos
+	// were noted there
+	var noted int
+	db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'photo_relocated'`).Scan(&noted)
 	// a fixity_rot made before it kept the file it was found in (its key
 	// was the two fingerprints alone, then those and the file's date) is
 	// made anew, its rows kept with what they have
@@ -498,6 +530,16 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
+	}
+	if noted == 0 {
+		if err := noteRelocated(db); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
+	}
+	if err := migrateFlagLocations(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
 	// failures recorded before fixity_rot was kept, each for its own photo.
 	// Looked for first: an open with nothing to carry over writes nothing,
@@ -861,16 +903,28 @@ var updatePhotoSQL = func() string {
 
 // Known describes what the catalogue already has for a path.
 type Known struct {
-	ID      int64
-	Size    int64
-	MTime   int64
-	Version int
+	ID          int64
+	Size        int64
+	MTime       int64 // 0 for a relocated photo, until it is confirmed
+	Version     int
+	Fingerprint string
+	// Unconfirmed: a relocation re-pointed the photo to this path, and no
+	// index has yet found the file there to be it, by its content. Until
+	// then it never passes for unchanged, and is never saved over.
+	Unconfirmed bool
+	// of an unconfirmed photo: where it was relocated from, and its file's
+	// date there ("" and 0 where that was not noted)
+	OldPath  string
+	OldMTime int64
 }
 
 // Lookup returns the catalogue state of a path, if any.
 func (s *Store) Lookup(path string) (*Known, error) {
 	var k Known
-	err := s.DB.QueryRow(`SELECT id, size, mtime, version FROM photos WHERE path = ?`, path).Scan(&k.ID, &k.Size, &k.MTime, &k.Version)
+	err := s.DB.QueryRow(`SELECT p.id, p.size, p.mtime, p.version, p.fingerprint,
+		r.photo_id IS NOT NULL, COALESCE(r.old_path, ''), COALESCE(r.old_mtime, 0)
+		FROM photos p LEFT JOIN photo_relocated r ON r.photo_id = p.id WHERE p.path = ?`, path).
+		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.Fingerprint, &k.Unconfirmed, &k.OldPath, &k.OldMTime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -964,8 +1018,16 @@ type Result struct {
 	NamesLost []string
 }
 
+// ErrUnconfirmed: the photo catalogued at a path was relocated there and is
+// still to be confirmed, and what was to be saved there is other content.
+var ErrUnconfirmed = errors.New("the photo relocated there is still to be confirmed, and this file is not it: nothing is saved over it")
+
 // Save writes results in a single transaction, replacing earlier versions of
-// the same paths. It fills in the assigned photo and face IDs.
+// the same paths. It fills in the assigned photo and face IDs. A relocated
+// photo still to be confirmed (see RelocatePrefix) is replaced only by its
+// own content, which confirms it; any other is refused (ErrUnconfirmed), so
+// that what people gave the photo never passes to another picture: the
+// indexer puts such a photo back first (ReturnRelocated).
 func (s *Store) Save(results []*Result) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -973,7 +1035,9 @@ func (s *Store) Save(results []*Result) error {
 	}
 	defer tx.Rollback()
 	ps := &prepared{tx: tx}
-	find := ps.prep(`SELECT id, fingerprint FROM photos WHERE path = ?`)
+	find := ps.prep(`SELECT p.id, p.fingerprint, EXISTS (SELECT 1 FROM photo_relocated r WHERE r.photo_id = p.id)
+		FROM photos p WHERE p.path = ?`)
+	confirm := ps.prep(`DELETE FROM photo_relocated WHERE photo_id = ?`)
 	upd := ps.prep(updatePhotoSQL)
 	clearF := ps.prep(`DELETE FROM faces WHERE photo_id = ?`)
 	clearT := ps.prep(`DELETE FROM tags WHERE photo_id = ?`)
@@ -1006,14 +1070,24 @@ func (s *Store) Save(results []*Result) error {
 		var back *DeletedPhoto
 		var unnamed []GivenFace // of back's named faces, those not found again
 		r.NamesLost = nil
+		var existing int64
+		var oldFP string
+		var unconfirmed bool
+		found := find.QueryRow(p.Path).Scan(&existing, &oldFP, &unconfirmed) == nil
+		if found && unconfirmed {
+			if oldFP != p.Fingerprint {
+				return fmt.Errorf("%s: %w", p.Path, ErrUnconfirmed)
+			}
+			if _, err := confirm.Exec(existing); err != nil {
+				return err
+			}
+		}
 		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
 			return err
 		}
 		// Re-indexing updates the row in place so photo IDs (and the URLs
 		// built from them) stay stable; faces and tags are replaced.
-		var existing int64
-		var oldFP string
-		if err := find.QueryRow(p.Path).Scan(&existing, &oldFP); err == nil {
+		if found {
 			// other content at a path catalogued: it may be the photo
 			// deleted from this very path, its file put back by hand over
 			// that of a photo catalogued here since. It comes back onto
@@ -1135,10 +1209,22 @@ func (p *prepared) prep(q string) *sql.Stmt {
 	return st
 }
 
-// MovePath updates a photo's path in place (the file was moved/renamed).
+// MovePath updates a photo's path in place (the file was moved/renamed, or
+// found at its path with another date). The file was known by its content,
+// so a relocated photo is confirmed by it.
 func (s *Store) MovePath(id int64, newPath string, mtime int64) error {
-	_, err := s.DB.Exec(`UPDATE photos SET path = ?, mtime = ? WHERE id = ?`, newPath, mtime, id)
-	return err
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE photos SET path = ?, mtime = ? WHERE id = ?`, newPath, mtime, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecordError remembers that a file failed so unchanged files aren't retried.

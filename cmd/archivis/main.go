@@ -16,6 +16,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -132,6 +134,23 @@ func (g *globals) register(fs *flag.FlagSet) {
 
 func (g *globals) modelsDir() string { return filepath.Join(g.data, "models") }
 
+// args are the global options as given, for a command this one starts.
+func (g *globals) args() []string {
+	a := []string{"--data", g.data}
+	for _, o := range []struct{ name, v, def string }{
+		{"provider", g.provider, "auto"}, {"clip-provider", g.clipProvider, ""},
+		{"face-provider", g.faceProvider, ""}, {"ort-lib", g.ortLib, ""},
+	} {
+		if o.v != o.def {
+			a = append(a, "--"+o.name, o.v)
+		}
+	}
+	if g.threads != 0 {
+		a = append(a, "--threads", strconv.Itoa(g.threads))
+	}
+	return a
+}
+
 func newFlagSet(name, help string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	fs.Usage = func() {
@@ -193,6 +212,10 @@ func (g *globals) modelOptions(opts ml.Options) (faces, clip ml.Options) {
 	}
 	return faces, clip
 }
+
+// loadEngines loads the models an index run asks for (a variable so tests
+// can run one without them).
+var loadEngines = (*globals).engines
 
 // engines loads the requested models.
 func (g *globals) engines(n need, workers int) (*indexer.Engines, error) {
@@ -364,7 +387,7 @@ func recordOfflineRoots(data string, roots []string) {
 }
 
 func runIndex(g *globals, args []string) error {
-	fs := newFlagSet("index", "Catalogue photos under the given folders.")
+	fs := newFlagSet("index", "Catalogue photos under the given folders; without folders, under every collection (archivis roots, or the web interface's Storage page).")
 	workers := fs.Int("workers", runtime.NumCPU(), "parallel photos in flight")
 	force := fs.Bool("force", false, "re-analyse photos even if unchanged")
 	retry := fs.Bool("retry-errors", false, "retry files that failed before")
@@ -376,14 +399,52 @@ func runIndex(g *globals, args []string) error {
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
 	verify := fs.Duration("verify", 0, "afterwards, spend up to this long (e.g. 30m) reading photos again and comparing their content with the catalogue, the ones checked longest ago first; the run ends with an error if a photo is found corrupted or can't be read (archivis verify does it on demand)")
 	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
+	only := fs.String("only", "", "index just this collection (one of those archivis roots lists), with the --exclude, --min-bytes, --no-faces and --no-match of the last run without --only for any of them not given; the Storage page's Index now runs this")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)
 	roots := parseInterleaved(fs, args)
 	if *prune && *force {
 		return fmt.Errorf("--prune can't be used with --force: re-analysing every photo doesn't recognise moved ones, so pruning would drop their old records with their names and ratings; run --force without --prune, and --prune on a later run")
 	}
-	if len(roots) == 0 {
-		return fmt.Errorf("give at least one folder to index")
+	named := len(roots) > 0 // the folders given, not the collections
+	for _, r := range roots {
+		if strings.TrimSpace(r) == "" {
+			return fmt.Errorf("an empty folder name was given (a variable not set in the job's command?): it would be taken for the folder archivis runs in")
+		}
+	}
+	switch {
+	case *only != "" && named:
+		return fmt.Errorf("--only takes one collection: give no other folders")
+	case *only != "":
+		c, err := recordedCollection(g.data, *only)
+		if err != nil {
+			return err
+		}
+		roots = []string{c}
+		// catalogued as the last run without --only did, which Index now
+		// knows nothing of: what the nightly job excludes stays out
+		last, err := recordedIndexOptions(g.data)
+		if err != nil {
+			return err
+		}
+		if last != nil {
+			given := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+			o := indexOptions{Exclude: excludes, MinBytes: *minBytes, NoFaces: *noFaces, NoMatch: *noMatch}
+			if used := o.fill(*last, given); len(used) > 0 {
+				fmt.Fprintf(os.Stderr, "with the options of the last run without --only: %s\n", strings.Join(used, " "))
+			}
+			excludes, *minBytes, *noFaces, *noMatch = o.Exclude, o.MinBytes, o.NoFaces, o.NoMatch
+		}
+	case !named:
+		rs, err := recordedCollections(g.data)
+		if err != nil {
+			return err
+		}
+		if len(rs) == 0 {
+			return fmt.Errorf("no collections yet: give the folders to index (archivis index /Volumes/Archive1), or add them with archivis roots add or on the web interface's Storage page")
+		}
+		roots = rs
 	}
 	fmt.Fprintf(os.Stderr, "%s %s: indexing %s\n", time.Now().Format("2006-01-02 15:04:05"), versionInfo(), strings.Join(roots, ", "))
 	// A drive that isn't mounted shouldn't stop the others from being
@@ -415,7 +476,7 @@ func runIndex(g *globals, args []string) error {
 	}
 	release := sync.OnceFunc(unlock)
 	defer release()
-	eng, err := g.engines(need{faces: !*noFaces, clip: true, musiq: true}, *workers)
+	eng, err := loadEngines(g, need{faces: !*noFaces, clip: true, musiq: true}, *workers)
 	if err != nil {
 		return err
 	}
@@ -424,8 +485,28 @@ func runIndex(g *globals, args []string) error {
 		return err
 	}
 	defer cat.Close()
-	if err := cat.Store.RecordRoots(asked); err != nil {
+	if *only != "" {
+		// looked up before the lock was taken: the Storage page (or
+		// archivis roots remove) may have stopped indexing it since. It
+		// is not recorded again, and not indexed
+		rs, err := cat.Store.Roots()
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(rs, asked[0]) {
+			return fmt.Errorf("%s is no longer a collection (indexing it was stopped as this run started): nothing was indexed", asked[0])
+		}
+	} else if err := cat.Store.RecordRoots(asked); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
+	}
+	if *only == "" {
+		// a job that names its folders re-adds those removed on the
+		// Storage page, and misses those added there: the page says so
+		cat.Store.SetMeta(store.MetaIndexNamedFolders, map[bool]string{true: strings.Join(asked, "\n"), false: ""}[named])
+		// and what it catalogues, for a run with --only to do the same
+		if err := recordIndexOptions(cat.Store, indexOptions{Exclude: excludes, MinBytes: *minBytes, NoFaces: *noFaces, NoMatch: *noMatch}); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: recording this run's options for Index now: %v\n", err)
+		}
 	}
 	if *applyFl {
 		// photos asked back from the delete location go back before the
@@ -488,6 +569,77 @@ func runIndex(g *globals, args []string) error {
 	return nil
 }
 
+// indexOptions are the index options that change what is catalogued:
+// which files (--exclude, --min-bytes), their faces (--no-faces) and the
+// names put on them (--no-match). A run without --only records its own
+// (store.MetaIndexOptions).
+type indexOptions struct {
+	Exclude  []string `json:"exclude"`
+	MinBytes int64    `json:"min_bytes"`
+	NoFaces  bool     `json:"no_faces"`
+	NoMatch  bool     `json:"no_match"`
+}
+
+// fill takes from last each option that was not given on the command line
+// (given, by flag name), and returns those it took that say something, as
+// they would be written there.
+func (o *indexOptions) fill(last indexOptions, given map[string]bool) []string {
+	var used []string
+	if !given["exclude"] {
+		o.Exclude = last.Exclude
+		for _, e := range last.Exclude {
+			used = append(used, "--exclude", strconv.Quote(e))
+		}
+	}
+	if !given["min-bytes"] {
+		o.MinBytes = last.MinBytes
+		used = append(used, "--min-bytes", strconv.FormatInt(last.MinBytes, 10))
+	}
+	if !given["no-faces"] {
+		if o.NoFaces = last.NoFaces; o.NoFaces {
+			used = append(used, "--no-faces")
+		}
+	}
+	if !given["no-match"] {
+		if o.NoMatch = last.NoMatch; o.NoMatch {
+			used = append(used, "--no-match")
+		}
+	}
+	return used
+}
+
+func recordIndexOptions(st *store.Store, o indexOptions) error {
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return st.SetMeta(store.MetaIndexOptions, string(b))
+}
+
+// recordedIndexOptions are the options the last index run without --only
+// recorded in the catalogue in data (nil if none has), read without
+// creating one.
+func recordedIndexOptions(data string) (*indexOptions, error) {
+	db := indexer.Layout{Dir: data}.DB()
+	if _, err := os.Stat(db); err != nil {
+		return nil, nil
+	}
+	st, err := store.Open(db)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	v := st.GetMeta(store.MetaIndexOptions)
+	if v == "" {
+		return nil, nil
+	}
+	var o indexOptions
+	if err := json.Unmarshal([]byte(v), &o); err != nil {
+		return nil, fmt.Errorf("the index options recorded by the last run can't be read (%v): give --exclude and --min-bytes with --only, or run archivis index without --only first", err)
+	}
+	return &o, nil
+}
+
 type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
@@ -510,6 +662,9 @@ func runServe(g *globals, args []string) error {
 	defer cat.Close()
 	srv := web.New(cat)
 	srv.Auth = *auth
+	if exe, err := os.Executable(); err == nil {
+		srv.IndexCommand = web.IndexCommandFor(exe, g.args()) // the Storage page's Index now
+	}
 	// photos catalogued before memes were told apart: worked out from their
 	// stored embeddings, in the server's background work (until then they
 	// show), which stops before the catalogue closes
@@ -1019,7 +1174,8 @@ func regroupAndMark(ctx context.Context, dir string, st *store.Store) {
 func runPrune(g *globals, args []string) error {
 	fs := newFlagSet("prune", "Remove catalogue entries for deleted files under the given folders.\n"+
 		"Folders whose files are all missing and that are themselves gone or empty look\n"+
-		"like an offline drive and are kept unless --all-missing is given.")
+		"like an offline drive and are kept unless --all-missing is given. Photos of a\n"+
+		"relocated collection that no index has found at the new path yet are always kept.")
 	dry := fs.Bool("dry-run", false, "only list what would be removed")
 	allMissing := fs.Bool("all-missing", false, "also prune folders whose files are all gone (you deleted them; the drive is not just offline)")
 	g.register(fs)
@@ -1046,6 +1202,12 @@ func runPrune(g *globals, args []string) error {
 	fmt.Fprintf(os.Stderr, "%s %d entries\n", verb, len(res.Gone))
 	if m := movedToTwins(res); m != "" {
 		fmt.Fprintln(os.Stderr, m)
+	}
+	if len(res.Unconfirmed) > 0 {
+		fmt.Fprintln(os.Stderr, keptUnconfirmed(res)+":")
+		for _, p := range res.Unconfirmed {
+			fmt.Fprintf(os.Stderr, "  %s\n", p)
+		}
 	}
 	if len(res.Held) > 0 {
 		fmt.Fprintf(os.Stderr, "kept %d folder(s) whose files are all missing and that are gone or empty — an offline drive looks the same:\n", len(res.Held))

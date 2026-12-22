@@ -532,18 +532,19 @@ func TestSetFlagDir(t *testing.T) {
 	if err := FlagDirProblem(st, store.FlagLocation{Dir: other.Dir, Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), "not the one left") {
 		t.Fatalf("another location's marker: %v", err)
 	}
+	// set again with its marker there: the same storage, unchanged, and
+	// it keeps its marker
 	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
 		t.Fatal(err)
 	}
-	// set again, it is the same storage, and keeps its marker
 	if again := st.FlagLocation(store.FlagSlow); again != loc || FlagDirProblem(st, again) != nil {
 		t.Fatalf("set again: %+v, was %+v; %v", again, loc, FlagDirProblem(st, again))
 	}
 	if ms, _ := filepath.Glob(filepath.Join(got, ".archivis-*")); len(ms) != 1 {
 		t.Fatalf("setting it again left files there: %v", ms)
 	}
-	// a marker the catalogue doesn't know (from another catalogue, or the
-	// other location's) is replaced
+	// a marker the catalogue doesn't know (from another catalogue, or a
+	// copy of the other location's) is replaced
 	for _, token := range []string{strings.Repeat("0", 32), other.Token} {
 		os.WriteFile(filepath.Join(got, StorageMarker), []byte(markerText+"token: "+token+"\n"), 0o644)
 		if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
@@ -552,6 +553,19 @@ func TestSetFlagDir(t *testing.T) {
 		if now := st.FlagLocation(store.FlagSlow); now.Token == token || now.Token == loc.Token || FlagDirProblem(st, now) != nil {
 			t.Fatalf("an unknown marker kept: %+v; %v", now, FlagDirProblem(st, now))
 		}
+	}
+	// set again without it (another drive at that mount point): a new
+	// marker, and the old one no longer checks out
+	was := st.FlagLocation(store.FlagSlow)
+	os.Remove(filepath.Join(got, StorageMarker))
+	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := st.FlagLocation(store.FlagSlow); again.Token == was.Token || FlagDirProblem(st, again) != nil || FlagDirProblem(st, was) == nil {
+		t.Fatalf("set again: %+v %v %v", again, FlagDirProblem(st, again), FlagDirProblem(st, was))
+	}
+	if ls, _ := st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("one folder, one location: %+v", ls)
 	}
 }
 
@@ -1969,7 +1983,7 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 		}
 		goes(t, f) // the same storage, though its marker is new
 	})
-	for _, table := range []string{"meta", "flag_moving"} {
+	for _, table := range []string{"storage_locations", "flag_moving"} {
 		t.Run("the same location set again, after a try that failed to save to "+table, func(t *testing.T) {
 			f, left := setup(t)
 			os.Remove(left)
@@ -1979,7 +1993,7 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 				}
 			}
 			_, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true)
-			if table == "meta" && err == nil {
+			if table == "storage_locations" && err == nil {
 				t.Fatal("the save did not fail: the test tests nothing")
 			}
 			f.st.DB.Exec(`DROP TRIGGER full_INSERT`)

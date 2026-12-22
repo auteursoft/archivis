@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -53,6 +54,14 @@ type Server struct {
 	// libraries they list, are current), as part of its background work:
 	// its context ends, and it is waited for, before ListenAndServe returns.
 	OnStart func(ctx context.Context)
+	// IndexCommand, if set, makes the command that indexes one collection
+	// (archivis index --only DIR, with the server's own options): the
+	// Storage page's Index now.
+	IndexCommand func(dir string) *exec.Cmd
+
+	imu        sync.Mutex
+	indexRun   *indexRun    // the last Index now
+	indexLoads atomic.Int64 // what Index now runs catalogued, loaded (for tests)
 
 	hasUsers           atomic.Bool
 	ipLimit, nameLimit *auth.Limiter
@@ -75,6 +84,35 @@ type Server struct {
 	lastRegroup atomic.Int64                    // unix time the last regroup started
 	background  sync.WaitGroup                  // background work in flight (waited for on shutdown, and by tests)
 	ctx         atomic.Pointer[context.Context] // the serving lifetime (nil: not serving, as in tests)
+	// bgMu guards closing: once shutting down, no background work starts
+	// (goBackground), so none can use the catalogue after it closes
+	bgMu    sync.Mutex
+	closing bool
+}
+
+// goBackground runs fn as background work, which shutting down waits for,
+// unless shutting down has begun (false: fn does not run).
+func (s *Server) goBackground(fn func()) bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.closing {
+		return false
+	}
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		fn()
+	}()
+	return true
+}
+
+// stopBackground takes no more background work and waits for what is in
+// flight: after it, nothing of the server's uses the catalogue.
+func (s *Server) stopBackground() {
+	s.bgMu.Lock()
+	s.closing = true
+	s.bgMu.Unlock()
+	s.background.Wait()
 }
 
 type queryEntry struct {
@@ -147,6 +185,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.handleSettings)
 	mux.HandleFunc("POST /admin/settings", s.saveSettings)
 	mux.HandleFunc("POST /admin/albums/name", s.renameAlbum)
+	mux.HandleFunc("GET /admin/storage", s.handleStorage)
+	mux.HandleFunc("POST /admin/storage/collection/add", s.addCollection)
+	mux.HandleFunc("POST /admin/storage/collection/name", s.nameCollection)
+	mux.HandleFunc("POST /admin/storage/collection/remove", s.removeCollection)
+	mux.HandleFunc("POST /admin/storage/collection/relocate", s.relocateCollection)
+	mux.HandleFunc("POST /admin/storage/collection/index", s.indexNow)
+	mux.HandleFunc("POST /admin/storage/location/set", s.setLocation)
+	mux.HandleFunc("POST /admin/storage/location/forget", s.forgetLocation)
 	var h http.Handler = mux
 	h = s.authenticate(h)
 	h = sameOrigin(h)
@@ -236,16 +282,10 @@ func (s *Server) ListenAndServe(addr string) error {
 	s.ctx.Store(&ctx)
 	defer func() {
 		stop() // a regroup in progress stops at its next step
-		s.background.Wait()
+		s.stopBackground()
 	}()
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
-		s.startup(ctx)
-	}()
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
+	s.goBackground(func() { s.startup(ctx) })
+	s.goBackground(func() {
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -260,7 +300,7 @@ func (s *Server) ListenAndServe(addr string) error {
 			s.expireQueries()
 			s.regroupInBackground(false)
 		}
-	}()
+	})
 	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
 }
@@ -802,9 +842,7 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &photoData{Photo: *ph}
-	if cold := s.cat.Store.FlagDir(store.FlagSlow); cold != "" {
-		d.Slow = store.InDir(ph.Path, cold)
-	}
+	d.Slow = s.cat.Store.InSlowStorage(ph.Path) // the current location, or one used before
 	var errs pageErrs
 	copies, err := s.cat.Store.CopiesOf(id)
 	errs.note("copies", err)

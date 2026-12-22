@@ -52,11 +52,7 @@ func (s *Server) regroup(now bool) {
 
 // regroupInBackground starts regroup(now) without waiting for it.
 func (s *Server) regroupInBackground(now bool) {
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
-		s.regroup(now)
-	}()
+	s.goBackground(func() { s.regroup(now) })
 }
 
 // groupPage describes a page of groups: Bursts or Duplicates.

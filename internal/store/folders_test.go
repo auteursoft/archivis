@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -332,6 +333,7 @@ func TestRoots(t *testing.T) {
 	st := folderStore(t)
 	base := t.TempDir()
 	xy, a := filepath.Join(base, "x", "y"), filepath.Join(base, "a")
+	os.MkdirAll(a, 0o755)
 	if err := st.RecordRoots([]string{xy + string(filepath.Separator), xy, a}); err != nil {
 		t.Fatal(err)
 	}
@@ -346,6 +348,20 @@ func TestRoots(t *testing.T) {
 	}
 	if ok, _ := st.RemoveRoot(xy); ok {
 		t.Fatal("removed twice")
+	}
+	// no folder name is not the working directory
+	t.Chdir(a)
+	if err := st.RecordRoots([]string{""}); err == nil {
+		t.Fatal("no folder was recorded as a root")
+	}
+	if ok, _ := st.RemoveRoot(""); ok {
+		t.Fatal("no folder removed the working directory's root")
+	}
+	if ok, _ := st.SetAlbumName(" ", "Here"); ok {
+		t.Fatal("no folder named the working directory's root")
+	}
+	if rs, _ := st.Roots(); !reflect.DeepEqual(rs, []string{a}) {
+		t.Fatalf("Roots = %v, want %v", rs, a)
 	}
 }
 
