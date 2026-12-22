@@ -64,10 +64,10 @@ func collectionPath(dir string) (string, error) {
 }
 
 // apartFromCollection checks that dir may be a collection: a folder (that
-// exists now, with mustExist) that is not the top of a disk, that neither
-// holds nor is inside another collection (but except) or a storage
-// location, current or past, and is apart from the catalogue's data
-// folder.
+// exists now, with mustExist) that is not the top of a disk, as named or
+// with links followed, that neither holds nor is inside another collection
+// (but except) or a storage location, current or past, and is apart from
+// the catalogue's data folder.
 func apartFromCollection(st *store.Store, dir, dataDir, except string, mustExist bool) error {
 	fi, err := os.Stat(dir)
 	switch {
@@ -78,6 +78,11 @@ func apartFromCollection(st *store.Store, dir, dataDir, except string, mustExist
 	}
 	if dir == string(filepath.Separator) || filepath.Dir(dir) == dir {
 		return fmt.Errorf("%s is the top of a disk: choose the folder your photos are in", dir)
+	}
+	// nor a link to one: the indexer walks the folder it leads to (not
+	// trimmed, as in collectionPath)
+	if to, err := filepath.EvalSymlinks(dir); err == nil && filepath.Dir(to) == to {
+		return fmt.Errorf("%s leads to %s, the top of a disk: choose the folder your photos are in", dir, to)
 	}
 	roots, err := st.Roots()
 	if err != nil {

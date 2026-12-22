@@ -67,6 +67,43 @@ func TestAddCollection(t *testing.T) {
 	}
 }
 
+// A link to the top of a disk is the top of a disk: as a collection, the
+// indexer would walk the whole system through it. It is refused for what it
+// leads to, whichever disk the data folder is on.
+func TestAddCollectionRefusesALinkToTheTopOfADisk(t *testing.T) {
+	base := realTempDir(t)
+	st, err := store.Open(filepath.Join(base, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	link := filepath.Join(base, "photos")
+	if err := os.Symlink(filepath.VolumeName(base)+string(filepath.Separator), link); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	data := filepath.Join(base, "data")
+	os.MkdirAll(data, 0o755)
+	for name, dataDir := range map[string]string{"the data folder on another disk": "", "the data folder on that disk": data} {
+		got, err := AddCollection(st, link, dataDir, true)
+		if err == nil || !strings.Contains(err.Error(), "top of a disk") {
+			t.Errorf("%s: a link to the top of a disk as a collection: %q %v, want it refused as the top of a disk", name, got, err)
+		}
+	}
+	if roots, _ := st.Roots(); len(roots) != 0 {
+		t.Fatalf("recorded as a collection: %v", roots)
+	}
+	// a link to a folder is a collection as before
+	photos := filepath.Join(base, "Archive")
+	os.MkdirAll(photos, 0o755)
+	linked := filepath.Join(base, "linked")
+	if err := os.Symlink(photos, linked); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := AddCollection(st, linked, data, true); err != nil || got != linked {
+		t.Fatalf("a link to a folder: %q %v", got, err)
+	}
+}
+
 // Relocating a collection: the new folder must hold its files (a sample is
 // checked, unless forced) and no catalogued photos; then every photo is
 // re-pointed, with what was given it.
