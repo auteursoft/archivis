@@ -71,10 +71,10 @@
 <p class="hint">Checked at {{.Checked.At.Format "15:04"}}: {{.Checked.Check.Samples}} judgements; a model fitted to them is off by {{printf "%.2f" .Checked.Check.RMSE}} points on judgements it did not see. Leaving a judgement out keeps it on record: it can be taken back. Train again afterwards.</p>
 {{with .Checked.Check.Raters}}<table class="users">
   <thead><tr><th scope="col">Rater</th><th scope="col">Judgements</th><th scope="col">Error on the others' judgements, with theirs</th><th scope="col">… without</th><th scope="col"></th></tr></thead>
-  <tbody>{{range .}}<tr{{if .Hurts}} class="hurts"{{end}}><td>{{.Rater}}</td><td>{{.Judgements}}</td><td>{{printf "%.2f" .With}}</td><td>{{printf "%.2f" .Without}}</td>
-    <td>{{if .Hurts}}<form method="post" action="/admin/models/exclude"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn">Leave {{.Rater}}'s judgements out</button></form>{{else}}<span class="note">helps, or makes no difference</span>{{end}}</td></tr>{{end}}</tbody>
+  <tbody>{{range .}}<tr{{if .LeaveOut}} class="hurts"{{end}}><td>{{.Rater}}</td><td>{{.Judgements}}</td><td>{{printf "%.2f" .With}}</td><td>{{printf "%.2f" .Without}}</td>
+    <td>{{if .LeaveOut}}<form method="post" action="/admin/models/exclude"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn">Leave {{.Rater}}'s judgements out</button></form>{{else if .Hurts}}<span class="note">tastes differ: {{.Rater}} has {{.Judgements}} judgements, the others {{.Others}} together</span>{{else}}<span class="note">helps, or makes no difference</span>{{end}}</td></tr>{{end}}</tbody>
 </table>
-<p class="note">A rater whose judgements make a model worse at predicting everyone else's has a taste of their own; leaving theirs out lets the shared model follow the others. (They can still train a model of their own: <code>archivis aesthetic train --rater NAME</code>.)</p>{{end}}
+<p class="note">A rater whose judgements make a model worse at predicting everyone else's has a taste of their own; leaving theirs out lets the shared model follow the others. (They can still train a model of their own: <code>archivis aesthetic train --rater NAME</code>.) Leaving a rater out is offered only when the others together have more judgements: otherwise the tastes differ, and the check cannot say whose the shared model should follow.</p>{{end}}
 {{if .Judgements}}<div class="suspects">{{range .Judgements}}
 <div class="suspect">
   <a href="/photo/{{.Feedback.PhotoID}}">{{with .Photo}}<img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="">{{end}}</a>

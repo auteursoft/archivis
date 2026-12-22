@@ -256,3 +256,78 @@ func TestCheckRatersNeedsOthersLeft(t *testing.T) {
 		t.Fatalf("checked against judgements set aside: %+v", c.Raters)
 	}
 }
+
+// With an owner's 300 judgements and a guest's 30 of another taste, "the
+// others" for the owner is the guest alone: the owner's judgements make a
+// model worse at the guest's, but leaving out most of what there is, for
+// a tenth as much, is not offered. Tastes differ, and that is all the
+// check says. The guest, the few, may be left out.
+func TestCheckRatersDoesNotOfferTheMajority(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	builtin := ml.DefaultAesthetic()
+	active := []AestheticModel{{builtin, 1}}
+	taste := randUnit(rng)
+	var fb []store.Feedback
+	var embs [][]byte
+	add := func(rater string, sign float64) {
+		x := randUnit(rng)
+		t := float32(rng.NormFloat64())
+		for j := range x {
+			x[j] += 0.5 * t * taste[j]
+		}
+		x = ml.Normalize(x)
+		y := float64(builtin.Score(x)) + sign*3*float64(ml.Dot(taste, x)) + 0.3*rng.NormFloat64()
+		id := int64(len(fb) + 1)
+		fb = append(fb, store.Feedback{ID: id, PhotoID: id, Rater: rater, Rating: sql.NullFloat64{Float64: min(max(y, 0), 10), Valid: true}})
+		embs = append(embs, vindex.EncodeF16(x))
+	}
+	for range 300 {
+		add("owner", 1)
+	}
+	for range 30 {
+		add("guest", -1)
+	}
+	c, err := CheckFeedback(fb, embs, active, TrainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]RaterCheck{}
+	for _, r := range c.Raters {
+		t.Logf("%s: %d judgements, the others %d; others' error %.2f with, %.2f without; hurts %v", r.Rater, r.Judgements, r.Others, r.With, r.Without, r.Hurts)
+		by[r.Rater] = r
+	}
+	owner, guest := by["owner"], by["guest"]
+	if owner.Rater == "" || guest.Rater == "" {
+		t.Fatalf("raters checked: %+v", c.Raters)
+	}
+	if !owner.Hurts {
+		t.Fatalf("the statistics changed: the owner's judgements no longer make the guest's predictions worse: %+v", owner)
+	}
+	if owner.Others != guest.Judgements || guest.Others != owner.Judgements || owner.Others >= owner.Judgements {
+		t.Fatalf("the others' judgements: owner %+v, guest %+v", owner, guest)
+	}
+	if owner.LeaveOut() {
+		t.Fatalf("leaving out the owner's %d judgements is offered, for the guest's %d", owner.Judgements, owner.Others)
+	}
+	if guest.Hurts && !guest.LeaveOut() {
+		t.Fatalf("the guest's few judgements hurt, and leaving them out is not offered: %+v", guest)
+	}
+}
+
+// Leaving a rater out is offered only when the others together have more
+// judgements than the rater.
+func TestRaterLeaveOut(t *testing.T) {
+	for _, c := range []struct {
+		r    RaterCheck
+		want bool
+	}{
+		{RaterCheck{Judgements: 30, Others: 300, Hurts: true}, true},
+		{RaterCheck{Judgements: 300, Others: 30, Hurts: true}, false},
+		{RaterCheck{Judgements: 50, Others: 50, Hurts: true}, false}, // even: neither is "the others"
+		{RaterCheck{Judgements: 30, Others: 300}, false},
+	} {
+		if got := c.r.LeaveOut(); got != c.want {
+			t.Errorf("%d judgements, the others %d, hurts %v: offered %v", c.r.Judgements, c.r.Others, c.r.Hurts, got)
+		}
+	}
+}

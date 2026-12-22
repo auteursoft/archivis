@@ -41,7 +41,15 @@ type RaterCheck struct {
 	Judgements    int
 	With, Without float64 // RMSE, points
 	Hurts         bool    // without them is clearly better (a tenth less error, beyond noise)
+	Others        int     // the other raters' judgements, together, that they were checked against
 }
+
+// LeaveOut says whether leaving the rater's judgements out is to be
+// offered: they hurt, and the others together have more judgements. A
+// rater with as many as all the others, or more, is not "pulling the
+// wrong way" for hurting predictions of the few: the tastes differ, and
+// the check cannot say whose the shared model should follow.
+func (r RaterCheck) LeaveOut() bool { return r.Hurts && r.Others > r.Judgements }
 
 // FeedbackCheck is what CheckFeedback found.
 type FeedbackCheck struct {
@@ -279,7 +287,8 @@ func checkRaters(samples []Sample, from []int, fb []store.Feedback, aside []bool
 				bo = li
 			}
 		}
-		rc := RaterCheck{Rater: rater, Judgements: byRater[rater], With: wrmse(with[bw], y, c), Without: wrmse(without[bo], y, c)}
+		rc := RaterCheck{Rater: rater, Judgements: byRater[rater], Others: usable - byRater[rater],
+			With: wrmse(with[bw], y, c), Without: wrmse(without[bo], y, c)}
 		gain, se := pairedGain(with[bw], without[bo], y, c)
 		// clearly: a tenth less error, and twice its standard error (a
 		// rater with a taste of their own shows far more; small gaps are

@@ -448,3 +448,25 @@ func TestPeopleMatchesTakeTurns(t *testing.T) {
 		}
 	}
 }
+
+// The raters' check offers to leave out a rater who hurts only when the
+// others together have more judgements: for an owner with most of them it
+// says that tastes differ, with the numbers, and offers nothing.
+func TestModelsRaterCheckDoesNotOfferTheMajority(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.mmu.Lock()
+	s.feedbackChecked = &feedbackChecked{At: time.Now(), Check: &indexer.FeedbackCheck{Samples: 370, RMSE: 1, Raters: []indexer.RaterCheck{
+		{Rater: "owner", Judgements: 300, Others: 70, With: 0.75, Without: 0.41, Hurts: true},
+		{Rater: "guest", Judgements: 30, Others: 340, With: 0.80, Without: 0.40, Hurts: true},
+		{Rater: "pal", Judgements: 40, Others: 330, With: 0.50, Without: 0.50},
+	}}}
+	s.mmu.Unlock()
+	page := (&browser{t: t, h: s.Handler()}).do("GET", "/admin/models", nil).Body.String()
+	mustContain(t, "raters", page, `name="rater" value="guest"`, `<tr class="hurts"><td>guest</td>`,
+		"tastes differ", "300 judgements", "the others 70", "helps, or makes no difference")
+	for _, not := range []string{`name="rater" value="owner"`, `<tr class="hurts"><td>owner</td>`, "Leave owner", `name="rater" value="pal"`} {
+		if strings.Contains(page, not) {
+			t.Errorf("the page has %q", not)
+		}
+	}
+}

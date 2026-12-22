@@ -373,14 +373,22 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			s.mmu.Lock()
 			s.feedbackChecked = &feedbackChecked{At: time.Now(), Check: c}
 			s.mmu.Unlock()
-			hurts := 0
+			hurts, differ := 0, 0
 			for _, rc := range c.Raters {
-				if rc.Hurts {
+				switch {
+				case rc.LeaveOut():
 					hurts++
+				case rc.Hurts:
+					differ++
 				}
 			}
-			return []string{fmt.Sprintf("Checked %d judgements: %d far from what the others teach, %d photos rated far apart, %d raters whose judgements make predictions of the others' worse.",
-				c.Samples, len(c.Judgements), len(c.Conflicts), hurts)}, nil
+			lines := []string{fmt.Sprintf("Checked %d judgements: %d far from what the others teach, %d photos rated far apart, %d raters whose judgements make predictions of the others' worse.",
+				c.Samples, len(c.Judgements), len(c.Conflicts), hurts)}
+			if differ > 0 {
+				// as many judgements as all the others, or more: not theirs to leave out
+				lines = append(lines, "The raters' tastes differ: one with as many judgements as all the others together, or more, makes predictions of the others' worse (below). Nothing is recommended.")
+			}
+			return lines, nil
 		})
 		done = "started"
 	case "exclude", "include":

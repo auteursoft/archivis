@@ -29,7 +29,9 @@ active models.
   aesthetic suspects              judgements and raters that pull the model
                                   the wrong way (what the others' predict
                                   far from them; raters whose judgements make
-                                  predictions of the others' worse)
+                                  predictions of the others' worse; leaving a
+                                  rater out is recommended only when the others
+                                  together have more judgements)
   aesthetic exclude ID...         leave judgements out of training (the IDs
   aesthetic exclude --rater NAME  suspects lists), or every one of a rater
   aesthetic include ID...         take them back (or --rater NAME)
@@ -347,8 +349,12 @@ func printFeedbackCheck(c *indexer.FeedbackCheck) {
 		fmt.Println("\nraters (error on the other raters' judgements, with this rater's and without):")
 		for _, r := range c.Raters {
 			verdict := "helps, or makes no difference"
-			if r.Hurts {
+			switch {
+			case r.LeaveOut():
 				verdict = "MAKES IT WORSE: archivis aesthetic exclude --rater " + r.Rater
+			case r.Hurts:
+				// as many judgements as all the others, or more: not theirs to leave out
+				verdict = fmt.Sprintf("tastes differ (against the others' %d judgements): nothing is recommended", r.Others)
 			}
 			fmt.Printf("  %-20s %4d judgements  %.2f with, %.2f without  %s\n", r.Rater, r.Judgements, r.With, r.Without, verdict)
 		}

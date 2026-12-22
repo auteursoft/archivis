@@ -177,3 +177,27 @@ func TestPeopleMatchWaitsForIndex(t *testing.T) {
 		t.Errorf("match after the index: %v", err)
 	}
 }
+
+// aesthetic suspects names the command that leaves a rater out only when
+// the others together have more judgements than that rater; for the one
+// with most of them it says that tastes differ, and recommends nothing.
+func TestSuspectsDoesNotRecommendLeavingOutTheMajority(t *testing.T) {
+	out, _ := stdout(t, func() error {
+		printFeedbackCheck(&indexer.FeedbackCheck{Samples: 330, RMSE: 1, Raters: []indexer.RaterCheck{
+			{Rater: "owner", Judgements: 300, Others: 30, With: 0.75, Without: 0.41, Hurts: true},
+			{Rater: "guest", Judgements: 30, Others: 300, With: 0.80, Without: 0.40, Hurts: true},
+		}})
+		return nil
+	})
+	if strings.Contains(out, "exclude --rater owner") || !strings.Contains(out, "exclude --rater guest") {
+		t.Fatalf("what is recommended:\n%s", out)
+	}
+	for _, want := range []string{"tastes differ", "300 judgements", "the others' 30"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("suspects lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing pulls the model the wrong way") {
+		t.Errorf("a rater hurts, yet:\n%s", out)
+	}
+}

@@ -1302,7 +1302,11 @@ page lists:
   - photos two people rated four or more points apart;
   - raters whose judgements make a model *worse* at predicting everyone
     else's. Such a rater has a taste of their own; they can still have
-    a model trained on theirs alone (`--rater NAME`).
+    a model trained on theirs alone (`--rater NAME`). Leaving a rater
+    out is offered only when the others together have more judgements
+    than that rater. Otherwise (you with 300 judgements, a guest with
+    30) the page and `aesthetic suspects` say that tastes differ, with
+    the numbers, and recommend nothing.
 
   **Leave it out** takes a judgement (that rater's every judgement of that
   photo) or a rater out of training. It stays on record under *Left out
