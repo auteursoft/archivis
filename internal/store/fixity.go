@@ -10,6 +10,28 @@ import (
 // and date are unchanged but whose content differs has been corrupted on
 // disk (or altered without its date changing): only a backup can bring it
 // back, and it should be known before the backup ages out.
+//
+// A failure stays when the index reads the corrupted file again (forced, its
+// date touched, its folder renamed) and catalogues the photo with the
+// fingerprint of what the file holds now: content found in place of what was
+// catalogued is remembered apart from the photo's check (fixity_rot), and a
+// photo catalogued with it is failed until a check finds the content first
+// catalogued again (restored from a backup), or its owner accepts it.
+
+// How a photo p stands, in SQL, where its own check is joined as x (LEFT
+// JOIN fixity x ON x.photo_id = p.id).
+const (
+	// p is catalogued with content found in place of what was catalogued
+	fixityRot = `EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = p.fingerprint)`
+	// x is a check of the content p should have: what p is catalogued
+	// with, or, where that was found in place of other content, that
+	fixityMine = `(x.fingerprint = p.fingerprint OR EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = p.fingerprint AND r.fingerprint = x.fingerprint))`
+	// p's content was checked, and failed (a check of its own decides)
+	fixityChecked = `(` + fixityMine + ` OR ` + fixityRot + `)`
+	fixityFailed  = `(CASE WHEN ` + fixityMine + ` THEN x.ok = 0 ELSE ` + fixityRot + ` END)`
+	// when (NULL: never)
+	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE r.got = p.fingerprint) END)`
+)
 
 // ToVerify is a photo to check, with its place in the queue (Key: when it
 // was last checked with its content, or tried and could not be, whichever
@@ -20,6 +42,10 @@ type ToVerify struct {
 	Size, MTime int64
 	Fingerprint string
 	Key         int64
+	// Rot: it is catalogued with content found in place of what was
+	// catalogued (RotOf says what), and has not been accepted so: reading
+	// that content again is no check that passed
+	Rot bool
 }
 
 // VerifyQueue lists up to limit photos to check (below dir, if given) that
@@ -30,8 +56,9 @@ type ToVerify struct {
 // tried longest ago. A photo that can't be checked (on a drive not
 // mounted, say) is tried and goes to the end, so it doesn't hold every run.
 func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int) ([]ToVerify, error) {
-	const key = `MAX(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at ELSE 0 END,
+	const key = `MAX(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE 0 END,
 		CASE WHEN t.fingerprint = p.fingerprint THEN t.tried_at ELSE 0 END)`
+	const rot = fixityRot + ` AND NOT COALESCE(x.fingerprint = p.fingerprint AND x.ok, 0)`
 	where, args := []string{"(" + key + ", p.id) > (?, ?)", key + " < ?"}, []any{after.Key, after.ID, before}
 	if dir != "" {
 		var parts []string
@@ -41,7 +68,7 @@ func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int)
 		}
 		where = append(where, "("+strings.Join(parts, " OR ")+")")
 	}
-	rows, err := s.DB.Query(`SELECT p.id, p.path, p.size, p.mtime, p.fingerprint, `+key+` FROM photos p
+	rows, err := s.DB.Query(`SELECT p.id, p.path, p.size, p.mtime, p.fingerprint, `+key+`, `+rot+` FROM photos p
 		LEFT JOIN fixity x ON x.photo_id = p.id LEFT JOIN fixity_tries t ON t.photo_id = p.id
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY `+key+`, p.id LIMIT ?`, append(args, limit)...)
@@ -52,7 +79,7 @@ func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int)
 	var out []ToVerify
 	for rows.Next() {
 		var v ToVerify
-		if err := rows.Scan(&v.ID, &v.Path, &v.Size, &v.MTime, &v.Fingerprint, &v.Key); err != nil {
+		if err := rows.Scan(&v.ID, &v.Path, &v.Size, &v.MTime, &v.Fingerprint, &v.Key, &v.Rot); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -60,13 +87,66 @@ func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int)
 	return out, rows.Err()
 }
 
-// RecordFixity records a check of the photo id, catalogued with
-// fingerprint: its content matched (got "") or did not (got: what it is
-// now).
+// RecordFixity records a check of the photo id, which should have the
+// content fingerprint (what it is catalogued with, or what it was first
+// catalogued with where the catalogue now holds corrupted content): it
+// matched (got "") or did not (got: the whole-content fingerprint of what
+// the file holds now, which is remembered as found in place of it).
 func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
-	_, err := s.DB.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, ?, ?, ?, ? FROM photos WHERE id = ?`,
-		fingerprint, time.Now().Unix(), got == "", got, id)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, ?, ?, ?, ? FROM photos WHERE id = ?`,
+		fingerprint, now, got == "", got, id); err != nil {
+		return err
+	}
+	if len(got) == 32 && got != fingerprint {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) VALUES (?, ?, ?)`, got, fingerprint, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RotOf lists what the content got was found in place of: the fingerprints
+// photos were catalogued with when a check found got in their files.
+func (s *Store) RotOf(got string) ([]string, error) {
+	return s.strings(`SELECT fingerprint FROM fixity_rot WHERE got = ? ORDER BY found_at, fingerprint`, got)
+}
+
+// RotAgain records that a file catalogued with the content was, itself
+// found in place of what was catalogued, now holds got: got stands in
+// place of the same content.
+func (s *Store) RotAgain(was, got string) error {
+	if len(got) != 32 {
+		return nil
+	}
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) SELECT ?, fingerprint, ? FROM fixity_rot WHERE got = ? AND fingerprint != ?`,
+		got, time.Now().Unix(), was, got)
 	return err
+}
+
+// AcceptFixity records that the photo id's owner accepts the content it is
+// catalogued with, fingerprint, read again just now: it is checked, and
+// that content is no longer held to be corruption (of this photo or
+// another catalogued with it).
+func (s *Store) AcceptFixity(id int64, fingerprint string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM fixity_rot WHERE got = ?`, fingerprint); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, fingerprint, ?, 1, '' FROM photos WHERE id = ? AND fingerprint = ?`,
+		time.Now().Unix(), id, fingerprint); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // TriedFixity records that verify tried the photo id and could not check it
@@ -81,8 +161,8 @@ func (s *Store) TriedFixity(id int64) error {
 // FixityOf is a photo's last check: when, and whether its content matched
 // (checked 0: never checked with its current content).
 func (s *Store) FixityOf(id int64) (checked int64, ok bool, err error) {
-	err = s.DB.QueryRow(`SELECT x.checked_at, x.ok FROM fixity x JOIN photos p ON p.id = x.photo_id
-		WHERE x.photo_id = ? AND x.fingerprint = p.fingerprint`, id).Scan(&checked, &ok)
+	err = s.DB.QueryRow(`SELECT COALESCE(`+fixityAt+`, 0), COALESCE(`+fixityChecked+` AND NOT `+fixityFailed+`, 0)
+		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id WHERE p.id = ?`, id).Scan(&checked, &ok)
 	if err != nil && strings.Contains(err.Error(), "no rows") {
 		return 0, false, nil
 	}
@@ -114,8 +194,8 @@ func (s *Store) FixityFailuresUnder(dir string, limit int) ([]FixityFailure, err
 		}
 		where = " AND (" + strings.Join(parts, " OR ") + ")"
 	}
-	rows, err := s.DB.Query(`SELECT p.id, p.path, x.checked_at FROM fixity x JOIN photos p ON p.id = x.photo_id
-		WHERE x.ok = 0 AND x.fingerprint = p.fingerprint`+where+` ORDER BY x.checked_at DESC, p.id LIMIT ?`, append(args, limit)...)
+	rows, err := s.DB.Query(`SELECT p.id, p.path, `+fixityAt+` FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id
+		WHERE `+fixityFailed+where+` ORDER BY 3 DESC, p.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +235,11 @@ func (s *Store) FixityStatusOf(dir string) (FixityStatus, error) {
 		where = "WHERE " + strings.Join(parts, " OR ")
 	}
 	err := s.DB.QueryRow(`SELECT COUNT(*),
-		COALESCE(SUM(x.fingerprint = p.fingerprint), 0),
-		COALESCE(MIN(CASE WHEN x.fingerprint = p.fingerprint THEN x.checked_at END), 0),
-		COALESCE(SUM(x.fingerprint = p.fingerprint AND x.ok = 0), 0),
+		COALESCE(SUM(`+fixityChecked+`), 0),
+		COALESCE(MIN(`+fixityAt+`), 0),
+		COALESCE(SUM(`+fixityFailed+`), 0),
 		COALESCE(SUM(length(p.fingerprint) != 32 OR NOT EXISTS (SELECT 1 FROM photos q WHERE q.fingerprint = p.fingerprint AND q.id != p.id)), 0),
-		COALESCE(SUM(x.fingerprint = p.fingerprint AND x.checked_at >= ?1), 0)
+		COALESCE(SUM(`+fixityAt+` >= ?1), 0)
 		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id `+where, args...).
 		Scan(&st.Photos, &st.Checked, &st.Since, &st.Failed, &st.OneCopy, &st.Checked7)
 	return st, err

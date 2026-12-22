@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +154,187 @@ func TestVerifyFileChangedWhileRead(t *testing.T) {
 	}
 	if at, _, _ := f.st.FixityOf(f.ids["a.jpg"]); at != 0 {
 		t.Fatal("recorded as checked")
+	}
+}
+
+// rewrite gives the file other content, its date kept (as a failing drive
+// does, or a tool that keeps dates).
+func rewrite(t *testing.T, path, body string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// indexAgain catalogues the file at path as the index does when it reads it
+// again (forced, or its date touched): with what it holds now.
+func indexAgain(t *testing.T, st *store.Store, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := Fingerprint(path, fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &store.Result{Photo: store.Photo{Path: path, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := st.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	return r.Photo.ID
+}
+
+// verifyLater is Verify of everything a while after the last run (a run
+// does not check again what was checked in its own second).
+func verifyLater(t *testing.T, st *store.Store) (VerifyResult, error) {
+	t.Helper()
+	for _, q := range []string{`UPDATE fixity SET checked_at = checked_at - 100`, `UPDATE fixity_tries SET tried_at = tried_at - 100`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Verify(context.Background(), st, VerifyOptions{})
+}
+
+// A corrupted photo stays corrupted when the index reads its file again
+// (forced, its date touched, its folder renamed) and catalogues it with
+// what it holds now: verify does not then find it "as catalogued". Only the
+// content first catalogued, back in the file, clears it.
+func TestVerifyFailureStaysWhenIndexedAgain(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"ok.jpg": "aaaa", "rot.jpg": "bbbb"})
+	p := f.src("rot.jpg")
+	id := f.ids["rot.jpg"]
+	rewrite(t, p, "BBBB")
+	corrupt := func(when, path string, id int64) {
+		t.Helper()
+		res, err := verifyLater(t, f.st)
+		if err != nil || res.Checked != 2 || res.OK != 1 || len(res.Corrupt) != 1 || res.Corrupt[0].Path != path {
+			t.Fatalf("%s: %+v %v", when, res, err)
+		}
+		if at, ok, _ := f.st.FixityOf(id); at == 0 || ok {
+			t.Fatalf("%s: recorded %d %v, want a failure", when, at, ok)
+		}
+	}
+	corrupt("found", p, id)
+	indexAgain(t, f.st, p)
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || ok {
+		t.Fatalf("indexed again: recorded %d %v, want a failure", at, ok)
+	}
+	corrupt("indexed again", p, id)
+	corrupt("and checked once more", p, id)
+	// its folder renamed: catalogued anew under the new name, the old pruned
+	moved := filepath.Join(f.root, "moved", "rot.jpg")
+	os.MkdirAll(filepath.Dir(moved), 0o755)
+	if err := os.Rename(p, moved); err != nil {
+		t.Fatal(err)
+	}
+	p, id = moved, indexAgain(t, f.st, moved)
+	if id == f.ids["rot.jpg"] {
+		t.Fatal("the renamed file kept its row")
+	}
+	f.st.DB.Exec(`DELETE FROM photos WHERE id = ?`, f.ids["rot.jpg"])
+	corrupt("renamed", p, id)
+	// it goes on changing, and is indexed again
+	rewrite(t, p, "XXXX")
+	corrupt("changed again", p, id)
+	indexAgain(t, f.st, p)
+	corrupt("changed and indexed again", p, id)
+	// restored from a backup, its date as it was
+	rewrite(t, p, "bbbb")
+	for _, when := range []string{"restored", "restored, checked again"} {
+		res, err := verifyLater(t, f.st)
+		if err != nil || res.OK != 2 || len(res.Corrupt) != 0 {
+			t.Fatalf("%s: %+v %v", when, res, err)
+		}
+		if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
+			t.Fatalf("%s: recorded %d %v, want a check that passed", when, at, ok)
+		}
+	}
+	indexAgain(t, f.st, p)
+	if res, err := verifyLater(t, f.st); err != nil || res.OK != 2 || len(res.Corrupt) != 0 {
+		t.Fatalf("restored and indexed again: %+v %v", res, err)
+	}
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 0 {
+		t.Fatalf("failures left: %+v", fs)
+	}
+}
+
+// A photo catalogued with the earlier size-and-edges fingerprint, found
+// corrupted, stays so when indexed again (with a whole-content fingerprint,
+// as the index gives), and is cleared when its content is back.
+func TestVerifyLegacyFailureStaysWhenIndexedAgain(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"old.jpg": "aaaa"})
+	p, id := f.src("old.jpg"), f.ids["old.jpg"]
+	legacy, err := LegacyFingerprint(p, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.st.DB.Exec(`UPDATE photos SET fingerprint = ? WHERE id = ?`, legacy, id)
+	rewrite(t, p, "AAAA")
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	indexAgain(t, f.st, p)
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 1 {
+		t.Fatalf("indexed again: %+v %v", res, err)
+	}
+	rewrite(t, p, "aaaa")
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 0 {
+		t.Fatalf("restored: %+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("restored: recorded %d %v", at, ok)
+	}
+}
+
+// The owner accepts a photo found changed (edited on purpose with its date
+// kept): only once it is catalogued with what it holds, and then it is
+// checked against that from there on.
+func TestVerifyAccept(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"edit.jpg": "aaaa", "ok.jpg": "bbbb"})
+	p, id := f.src("edit.jpg"), f.ids["edit.jpg"]
+	if err := Accept(f.st, p); err == nil {
+		t.Fatal("accepted a photo never found changed")
+	}
+	rewrite(t, p, "AAAA")
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if err := Accept(f.st, p); err == nil || !strings.Contains(err.Error(), "index") {
+		t.Fatalf("accepted while catalogued with its earlier content: %v", err)
+	}
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || ok {
+		t.Fatal("a refusal cleared the failure")
+	}
+	indexAgain(t, f.st, p)
+	if _, ok, _ := f.st.FixityOf(id); ok {
+		t.Fatal("indexing it again cleared the failure")
+	}
+	if err := Accept(f.st, p); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("accepted: recorded %d %v", at, ok)
+	}
+	for range 2 {
+		if res, err := verifyLater(t, f.st); err != nil || res.OK != 2 || len(res.Corrupt) != 0 {
+			t.Fatalf("after accepting: %+v %v", res, err)
+		}
+	}
+	// what is accepted is that content: changed again, it is corrupted
+	rewrite(t, p, "ZZZZ")
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 1 {
+		t.Fatalf("changed after accepting: %+v %v", res, err)
+	}
+	if err := Accept(f.st, filepath.Join(f.root, "none.jpg")); err == nil {
+		t.Fatal("accepted a file not catalogued")
 	}
 }

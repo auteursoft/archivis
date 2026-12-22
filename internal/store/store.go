@@ -331,6 +331,17 @@ CREATE TABLE IF NOT EXISTS fixity (
 	ok          INTEGER NOT NULL,
 	got         TEXT NOT NULL DEFAULT ''
 );
+-- content a check found in a file (got, a whole-content fingerprint) in
+-- place of what its photo was catalogued with (fingerprint). A photo
+-- catalogued with it (the corrupted file indexed again) is still failed.
+-- Not tied to the photo's row: a renamed folder's file is catalogued anew.
+CREATE TABLE IF NOT EXISTS fixity_rot (
+	got         TEXT NOT NULL,
+	fingerprint TEXT NOT NULL,
+	found_at    INTEGER NOT NULL,
+	PRIMARY KEY (got, fingerprint)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS fixity_failed ON fixity(photo_id) WHERE ok = 0;
 -- when verify last tried a photo it could not check (not there, edited
 -- since, unreadable): it goes to the end of the queue all the same, while
 -- it is catalogued with the content it had then (fingerprint)
@@ -413,6 +424,12 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
+	}
+	// failures recorded before fixity_rot was kept
+	if _, err := db.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at)
+		SELECT got, fingerprint, checked_at FROM fixity WHERE ok = 0 AND length(got) = 32 AND got != fingerprint`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating catalogue: %w", err)
 	}
 	return &Store{DB: db}, nil
 }

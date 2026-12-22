@@ -869,6 +869,16 @@ archivis verify status       # how much is checked, what failed, photos with onl
 - A photo whose size and date are as catalogued but whose content is not
   is reported as **corrupted** (and the command fails). Restore it from a
   backup while the backup still has it.
+- A corrupted photo stays corrupted when it is indexed again as it is
+  (`index --force`, its date touched, its folder renamed): the catalogue
+  then holds the fingerprint of the damaged file, and that is no check
+  passed. It is cleared when a check finds the content first catalogued
+  again, that is, once you have restored it.
+- If you changed the photo yourself with a tool that kept its date, it is
+  not damaged, but Archivis can't tell. Index its folder again with
+  `--force`, then say so: `archivis verify accept /path/to/photo.jpg`. The
+  file is read once more, and from then on is checked against what it
+  holds now.
 - A photo edited since it was indexed (its size or date changed) is not a
   failure: the next index reads it again.
 - A missing photo, or one on a drive that isn't plugged in, is skipped and

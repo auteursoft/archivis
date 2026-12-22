@@ -210,3 +210,155 @@ func TestFixityTriedThenIndexedAgain(t *testing.T) {
 		t.Fatalf("new content held back by a try of the old: %+v", q)
 	}
 }
+
+// A failure stays when the photo is indexed again with the content that was
+// found in place of what was catalogued (forced, its date touched): the
+// catalogue then holds the fingerprint of the corrupted file, which is not a
+// check that passed. It stays for a photo with another row too (the file's
+// folder renamed, its old name pruned). It is not for new content indexed
+// (an edit), nor once a check finds the content first catalogued again.
+func TestFixityFailureStaysWhenIndexedAgain(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/a/2.jpg", Size: 1, MTime: 1, Fingerprint: full('2'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	id := rs[0].Photo.ID
+	if err := st.RecordFixity(id, full('1'), full('r')); err != nil {
+		t.Fatal(err)
+	}
+	failed := func(when string, id int64, path string) {
+		t.Helper()
+		if at, ok, err := st.FixityOf(id); err != nil || at == 0 || ok {
+			t.Fatalf("%s: the photo reads %d %v %v, want a failure", when, at, ok, err)
+		}
+		if fs, err := st.FixityFailures(10); err != nil || len(fs) != 1 || fs[0].ID != id || fs[0].Path != path || fs[0].CheckedAt == 0 {
+			t.Fatalf("%s: failures %+v %v", when, fs, err)
+		}
+		if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 1 || s.Checked != 1 {
+			t.Fatalf("%s: status %+v %v", when, s, err)
+		}
+	}
+	failed("found", id, "/a/1.jpg")
+	// indexed again, the corrupted content fingerprinted
+	if err := st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('r'), Version: SchemaVersion}}}); err != nil {
+		t.Fatal(err)
+	}
+	failed("indexed again", id, "/a/1.jpg")
+	q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+	if err != nil || len(q) != 2 || q[0].Rot || q[1].ID != id || !q[1].Rot {
+		t.Fatalf("queue: %+v %v", q, err)
+	}
+	if was, err := st.RotOf(full('r')); err != nil || len(was) != 1 || was[0] != full('1') {
+		t.Fatalf("what the corrupted content replaced: %v %v", was, err)
+	}
+	// its folder renamed: the file is catalogued under its new name, and
+	// the old name pruned
+	moved := &Result{Photo: Photo{Path: "/b/1.jpg", Size: 1, MTime: 1, Fingerprint: full('r'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{moved}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`DELETE FROM photos WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	id = moved.Photo.ID
+	failed("renamed", id, "/b/1.jpg")
+	// a check that finds the content first catalogued (restored from a
+	// backup) clears it, though the catalogue still holds the other
+	if err := st.RecordFixity(id, full('1'), ""); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("restored: %d %v", at, ok)
+	}
+	if fs, _ := st.FixityFailures(10); len(fs) != 0 {
+		t.Fatalf("restored: failures %+v", fs)
+	}
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 2 || q[0].ID == id {
+		t.Fatalf("restored and checked, still first in the queue: %+v", q)
+	}
+	// and indexed again with its content, it is still checked
+	st.Save([]*Result{{Photo: Photo{Path: "/b/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}}})
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("restored, indexed again: %d %v", at, ok)
+	}
+}
+
+// The owner accepts a photo's content (edited on purpose with its date
+// kept, and indexed again): it is no failure any more, also for another
+// photo catalogued with that content, and stays none when a later check of
+// another photo finds the same content in place of its own.
+func TestAcceptFixity(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}},
+		{Photo: Photo{Path: "/a/2.jpg", Size: 1, MTime: 1, Fingerprint: full('2'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	id := rs[0].Photo.ID
+	st.RecordFixity(id, full('1'), full('e'))
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('e'), Version: SchemaVersion}}})
+	if _, ok, _ := st.FixityOf(id); ok {
+		t.Fatal("not a failure before it is accepted")
+	}
+	if err := st.AcceptFixity(id, full('e')); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("accepted: %d %v", at, ok)
+	}
+	if fs, _ := st.FixityFailures(10); len(fs) != 0 {
+		t.Fatalf("accepted: failures %+v", fs)
+	}
+	// the same content found in place of another photo's
+	st.RecordFixity(rs[1].Photo.ID, full('2'), full('e'))
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("accepted, then found elsewhere: %d %v", at, ok)
+	}
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 2 || q[0].Rot || q[1].Rot {
+		t.Fatalf("queue: %+v", q)
+	}
+}
+
+// Failures recorded before corrupted content was remembered apart from the
+// photo's check (fixity_rot) are carried over when the catalogue is opened.
+func TestFixityFailuresOfEarlierCatalogue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "o.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	// as the earlier version recorded a failure, and its tables
+	for _, q := range []string{`DROP TABLE IF EXISTS fixity_rot`,
+		`INSERT INTO fixity (photo_id, fingerprint, checked_at, ok, got) VALUES (` + fmt.Sprint(r.Photo.ID) + `, '` + full('1') + `', 5, 0, '` + full('r') + `')`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('r'), Version: SchemaVersion}}})
+	if at, ok, err := st.FixityOf(r.Photo.ID); err != nil || at != 5 || ok {
+		t.Fatalf("%d %v %v", at, ok, err)
+	}
+}

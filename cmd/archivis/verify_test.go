@@ -86,3 +86,47 @@ func TestVerifyAfterIndex(t *testing.T) {
 		t.Fatalf("a run stopped: %v", err)
 	}
 }
+
+// A corrupted photo indexed again as it is stays corrupted in verify and in
+// verify status; verify accept clears it, once the catalogue holds what the
+// file does, and not before.
+func TestVerifyAcceptCommand(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	p := filepath.Join(root, "a.jpg")
+	fi, _ := os.Stat(p)
+	os.WriteFile(p, []byte("PHOTO a.jpg"), 0o644)
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	if _, err := verifyOut(t, func() error { return runVerify(g, nil) }); err == nil {
+		t.Fatal("a corrupted photo passed")
+	}
+	if out, err := verifyOut(t, func() error { return runVerify(g, []string{"accept", p}) }); err == nil || !strings.Contains(out, "index --force") {
+		t.Fatalf("accepted before it was indexed again: %v\n%s", err, out)
+	}
+	withStore(t, g, func(st *store.Store) { // index --force, a while later
+		fp, _ := indexer.Fingerprint(p, fi.Size())
+		if err := st.Save([]*store.Result{{Photo: store.Photo{Path: p, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}}); err != nil {
+			t.Fatal(err)
+		}
+		st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	})
+	out, err := verifyOut(t, func() error { return runVerify(g, nil) })
+	if err == nil || !strings.Contains(out, "error: verify: "+p) {
+		t.Fatalf("indexed again, it passed: %v\n%s", err, out)
+	}
+	if out, _ := verifyOut(t, func() error { return runVerify(g, []string{"status"}) }); !strings.Contains(out, "CORRUPT  "+p) {
+		t.Fatalf("status after indexing again:\n%s", out)
+	}
+	if _, err := verifyOut(t, func() error { return runVerify(g, []string{"accept"}) }); err == nil {
+		t.Fatal("accept without a photo")
+	}
+	out, err = verifyOut(t, func() error { return runVerify(g, []string{"accept", p}) })
+	if err != nil || !strings.Contains(out, p) {
+		t.Fatalf("accept: %v\n%s", err, out)
+	}
+	if out, _ := verifyOut(t, func() error { return runVerify(g, []string{"status"}) }); !strings.Contains(out, "no photo's content was found changed") {
+		t.Fatalf("status after accepting:\n%s", out)
+	}
+	if _, err := verifyOut(t, func() error { return runVerify(g, []string{"accept", p}) }); err == nil {
+		t.Fatal("accepted a photo not corrupted")
+	}
+}

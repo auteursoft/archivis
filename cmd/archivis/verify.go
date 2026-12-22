@@ -22,6 +22,12 @@ backup ages out. Those checked longest ago (or never) go first.
   verify --collection DIR   only photos below DIR
   verify status             how much is checked, what failed, and how many
                             photos have no other copy catalogued
+  verify accept FILE...     a photo found corrupted is as you want it (you
+                            changed it yourself, keeping its date): once its
+                            folder is indexed again with --force, check it
+                            against what it holds now
+A corrupted photo stays corrupted when it is indexed again as it is: until
+its content is back (restored from a backup), or you accept it.
 index --verify 30m does the same after each nightly index.`
 
 func runVerify(g *globals, args []string) error {
@@ -48,8 +54,14 @@ func runVerify(g *globals, args []string) error {
 	if len(pos) == 1 && pos[0] == "status" {
 		return verifyStatus(st, under, os.Stdout)
 	}
+	if len(pos) > 0 && pos[0] == "accept" {
+		if len(pos) == 1 {
+			return fmt.Errorf("usage: verify accept FILE...")
+		}
+		return verifyAccept(st, pos[1:], os.Stdout)
+	}
 	if len(pos) != 0 {
-		return fmt.Errorf("usage: verify [--all | --limit N] [--for DURATION] [--collection DIR] | verify status")
+		return fmt.Errorf("usage: verify [--all | --limit N] [--for DURATION] [--collection DIR] | verify status | verify accept FILE...")
 	}
 	o := indexer.VerifyOptions{Dir: under, Limit: *limit, Progress: os.Stderr}
 	if *all {
@@ -105,6 +117,28 @@ func verifyAfterIndex(ctx context.Context, st *store.Store, budget time.Duration
 	return nil
 }
 
+// verifyAccept is the owner's word that the photos at paths, found
+// corrupted, hold what they want. Each is accepted or refused by itself.
+func verifyAccept(st *store.Store, paths []string, w io.Writer) error {
+	refused := 0
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err == nil {
+			err = indexer.Accept(st, abs)
+		}
+		if err != nil {
+			fmt.Fprintf(w, "error: verify: %v\n", err)
+			refused++
+			continue
+		}
+		fmt.Fprintf(w, "accepted: %s (checked against what it holds now from here on)\n", abs)
+	}
+	if refused > 0 {
+		return fmt.Errorf("%d of %d not accepted (see above)", refused, len(paths))
+	}
+	return nil
+}
+
 // verifyStatus says how much is checked, below a folder or in all.
 func verifyStatus(st *store.Store, under string, w io.Writer) error {
 	s, err := st.FixityStatusOf(under)
@@ -137,5 +171,6 @@ func verifyStatus(st *store.Store, under string, w io.Writer) error {
 	for _, f := range fs {
 		fmt.Fprintf(w, "CORRUPT  %s  (found %s): restore it from a backup\n", f.Path, time.Unix(f.CheckedAt, 0).Format("2006-01-02"))
 	}
+	fmt.Fprintln(w, "(a photo you changed yourself, keeping its date: archivis verify accept FILE)")
 	return nil
 }

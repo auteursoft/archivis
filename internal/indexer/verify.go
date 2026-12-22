@@ -15,7 +15,9 @@ import (
 // date changed) is the next index's to read again, not a failure; a file
 // whose size and date are as catalogued but whose content is not has been
 // corrupted (or altered without its date changing), and only a backup can
-// bring it back.
+// bring it back. It stays corrupted when the index reads it again and
+// catalogues what it holds now: until its content is back, or its owner
+// accepts what it holds (Accept).
 
 // VerifyOptions say what Verify checks.
 type VerifyOptions struct {
@@ -88,13 +90,22 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				}
 				return "", false
 			}
+			// a photo catalogued with corrupted content (indexed again
+			// since it was found): what that was found in place of
+			var was []string
+			if v.Rot {
+				var err error
+				if was, err = st.RotOf(v.Fingerprint); err != nil {
+					return res, err
+				}
+			}
 			ok := false
-			var got string
+			var got, want string
 			if absentDir(v.Path, absent) {
 				res.Missing++
 			} else if _, ok = same(); ok {
 				var err error
-				got, err = fingerprintOf(v.Path, v.Size, v.Fingerprint)
+				got, want, err = contentOf(v, was)
 				if err != nil {
 					res.Unreadable = append(res.Unreadable, VerifyProblem{v.Path, err.Error()})
 					ok = false
@@ -109,19 +120,106 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				continue
 			}
 			res.Checked++
-			if got == v.Fingerprint {
+			var err error
+			switch {
+			case got == want:
 				res.OK++
-				got = ""
-			} else {
+				err = st.RecordFixity(v.ID, want, "")
+			case v.Rot:
+				// the failure stands as recorded: the catalogue holding
+				// the fingerprint of what the file holds is no check
+				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "it was found corrupted, and indexed again as it is: restore it from a backup (or, if you changed it yourself, archivis verify accept)"})
+				logf("CORRUPT: %s\n", v.Path)
+				if got != v.Fingerprint {
+					err = st.RotAgain(v.Fingerprint, got)
+				}
+			default:
 				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "its content is not what was catalogued, though its size and date are: restore it from a backup"})
 				logf("CORRUPT: %s\n", v.Path)
+				err = st.RecordFixity(v.ID, want, got)
 			}
-			if err := st.RecordFixity(v.ID, v.Fingerprint, got); err != nil {
+			if err != nil {
 				return res, err
 			}
 		}
 	}
 	return res, nil
+}
+
+// contentOf reads the file of v. want is the fingerprint of what it should
+// hold: the one v is catalogued with, or, where that is of corrupted content
+// (found in place of was), the one of was the file holds again ("" if none:
+// it is still corrupted). got is the fingerprint of what it holds: want, or
+// else that of its whole content, as the index would catalogue it.
+func contentOf(v store.ToVerify, was []string) (got, want string, err error) {
+	if got, err = fingerprintOf(v.Path, v.Size, v.Fingerprint); err != nil {
+		return "", "", err
+	}
+	if !v.Rot {
+		if got != v.Fingerprint && len(v.Fingerprint) == 24 {
+			got, err = fingerprintOf(v.Path, v.Size, "")
+		}
+		return got, v.Fingerprint, err
+	}
+	for _, w := range was {
+		g := got
+		if len(w) == 24 {
+			if g, err = fingerprintOf(v.Path, v.Size, w); err != nil {
+				return "", "", err
+			}
+		}
+		if g == w {
+			return w, w, nil
+		}
+	}
+	return got, "", nil
+}
+
+// Accept is the owner's word that the photo at path, found corrupted, holds
+// what they want (changed on purpose, its date kept). It is refused unless
+// the file holds what the photo is catalogued with now (indexed again since
+// it changed); the photo is then checked against that from here on.
+func Accept(st *store.Store, path string) error {
+	k, err := st.Lookup(path)
+	if err != nil {
+		return err
+	}
+	if k == nil {
+		return fmt.Errorf("%s is not catalogued", path)
+	}
+	ph, err := st.Photo(k.ID)
+	if err != nil {
+		return err
+	}
+	if at, ok, err := st.FixityOf(k.ID); err != nil {
+		return err
+	} else if at == 0 || ok {
+		return fmt.Errorf("%s is not recorded as corrupted", path)
+	}
+	same := func() error {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() || fi.Size() != ph.Size || fi.ModTime().Unix() != ph.MTime {
+			return fmt.Errorf("%s has changed since it was indexed (its size or date): the next index reads it, and it is checked anew", path)
+		}
+		return nil
+	}
+	if err := same(); err != nil {
+		return err
+	}
+	got, err := fingerprintOf(path, ph.Size, ph.Fingerprint)
+	if err != nil {
+		return err
+	}
+	if err := same(); err != nil {
+		return err
+	}
+	if got != ph.Fingerprint {
+		return fmt.Errorf("%s is still catalogued with the content it had before: index its folder again first (archivis index --force %s), then accept it", path, store.ParentDir(path))
+	}
+	return st.AcceptFixity(k.ID, ph.Fingerprint)
 }
 
 // fingerprintOf is fingerprintLike (a variable so tests can change the file
