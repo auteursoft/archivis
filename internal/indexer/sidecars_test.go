@@ -992,3 +992,83 @@ func TestWriteSidecarsLeavesAnEmptySidecar(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+// A new sidecar can always be written by its owner, whatever the photo's
+// permissions (a read-only photo gave a read-only sidecar), and is still no
+// more open to others than the photo. A sidecar that is read-only is not
+// rewritten or removed: it is left as it is, and said.
+func TestWriteSidecarsReadOnly(t *testing.T) {
+	t.Run("a read-only photo", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg", "b.jpg": "../imageio/testdata/coffee.jpg",
+			"c.jpg": "../imageio/testdata/orient6.jpg"}, 300, 400)
+		want := map[string]os.FileMode{"a.jpg": 0o444, "b.jpg": 0o400, "c.jpg": 0o440}
+		for name, mode := range want {
+			r.label(name, "Ada", 0)
+			if err := os.Chmod(r.path(name), mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(r.path(name), 0o644) })
+		}
+		if res := r.write(SidecarOptions{}); len(res.Written) != 3 {
+			t.Fatalf("%+v", res)
+		}
+		for name, mode := range want {
+			fi, err := os.Stat(r.path(name + ".xmp"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm()&0o200 == 0 {
+				t.Errorf("%s.xmp can't be written by its owner: %v", name, fi.Mode().Perm())
+			}
+			if runtime.GOOS != "windows" && fi.Mode().Perm() != mode|0o200 { // Windows has no such permissions
+				t.Errorf("%s.xmp: %v, want %v", name, fi.Mode().Perm(), mode|0o200)
+			}
+		}
+		// and so can be written again
+		r.label("a.jpg", "Bob", 1)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || len(res.Skipped) != 0 || !strings.Contains(read(t, r.path("a.jpg.xmp")), "Bob") {
+			t.Fatalf("again: %+v", res)
+		}
+	})
+	t.Run("a read-only sidecar", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg", "b.jpg": "../imageio/testdata/coffee.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.label("b.jpg", "Bob", 0)
+		theirs, mine := r.path("a.jpg.xmp"), r.path("b.jpg.xmp")
+		os.WriteFile(theirs, []byte(theirSidecar), 0o644)
+		lock := func(p string) {
+			t.Helper()
+			if err := os.Chmod(p, 0o444); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(p, 0o644) })
+		}
+		lock(theirs)
+		for _, o := range []SidecarOptions{{DryRun: true}, {}} {
+			res := r.write(o)
+			if len(res.Written) != 1 || res.Written[0] != mine || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Why, "read-only") || len(res.Failed) != 0 {
+				t.Fatalf("dry %v: %+v", o.DryRun, res)
+			}
+			if read(t, theirs) != theirSidecar {
+				t.Fatalf("dry %v: a read-only sidecar was rewritten", o.DryRun)
+			}
+		}
+		if fi, _ := os.Stat(theirs); fi.Mode().Perm()&0o200 != 0 {
+			t.Fatalf("its permissions changed: %v", fi.Mode().Perm())
+		}
+		// one Archivis made, made read-only since, is not emptied and
+		// removed either
+		lock(mine)
+		was := read(t, mine)
+		res := r.write(SidecarOptions{Remove: true})
+		if len(res.Written) != 0 || len(res.Skipped) != 1 || read(t, mine) != was {
+			t.Fatalf("remove: %+v", res)
+		}
+		// writable again, each is written
+		os.Chmod(theirs, 0o644)
+		os.Chmod(mine, 0o644)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, theirs), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("writable again: %+v", res)
+		}
+	})
+}

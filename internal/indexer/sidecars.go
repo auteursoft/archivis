@@ -331,6 +331,11 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	}
 	gone := len(names.Faces) == 0 && xmp.Bare(after) // one Archivis made, emptied
 	if string(after) != string(before) || gone {
+		// whoever made a sidecar read-only wants it as it is
+		if was != nil && readOnly(was) {
+			note(&res.Skipped, "its sidecar %s is read-only: left as it is", side)
+			return nil
+		}
 		if dry {
 			res.Written = append(res.Written, side)
 			if len(w.Faces) == 0 {
@@ -717,13 +722,17 @@ func foldsCase(path string) bool {
 
 // photoMode is the mode a new sidecar of the photo at path gets: its own
 // read and write bits, so the names beside a photo are no more open than
-// the photo (0600 if it can't be told).
+// the photo (0600 if it can't be told), and always its owner's to write: a
+// read-only photo's sidecar must not be one Archivis can't change again.
 func photoMode(path string) fs.FileMode {
 	if fi, err := os.Stat(path); err == nil {
-		return fi.Mode().Perm() & 0o666
+		return fi.Mode().Perm()&0o666 | 0o200
 	}
 	return 0o600
 }
+
+// readOnly reports whether a file is one its owner may not write.
+func readOnly(fi os.FileInfo) bool { return fi.Mode().Perm()&0o200 == 0 }
 
 // besidePhoto reports whether side is in the photo's folder under one of
 // the names a sidecar of it has (NAME.EXT.xmp, NAME.xmp, in either case).

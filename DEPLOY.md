@@ -1170,7 +1170,9 @@ back in its place all the same, and keeps half a file beside it as
 `.NAME.xmp.archivis-cut-short-NNN`.
 
 **Who can read them:** a new sidecar gets its photo's permissions, so the
-names written beside a photo are no more readable than the photo itself.
+names written beside a photo are no more readable than the photo itself;
+its owner can always write it, also beside a read-only photo. A sidecar
+that is read-only is not changed: it is listed as not written now.
 
 ### Flags and slow storage
 
