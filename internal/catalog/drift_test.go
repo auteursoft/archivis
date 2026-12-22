@@ -260,3 +260,134 @@ func TestSuspectLabelsLikeAMatch(t *testing.T) {
 		}
 	}
 }
+
+// The list of suspect labels is costly on a large catalogue (every named
+// face against every other of its person's, and every person's examples),
+// and the Models page asks for it on every load: it is worked out once for
+// a state of the labels, and again only when something it is made from
+// has changed, by whatever hand (the page, the People page, a command or
+// an index run in another process): names given or taken off, automatic
+// labels, people's names, the faces themselves, the match settings. A
+// face kept is left out of the list without working it out again. A list
+// from before a change is never returned after it.
+func TestSuspectLabelsWorkedOutOncePerState(t *testing.T) {
+	c := open(t)
+	_, _, carol, carolAsAda, adaAsBob := driftPeople(t, c)
+	o := DefaultMatch
+	if _, err := c.AutoMatch(o); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	// list asks for the list, twice: worked out anew the first time if
+	// changed says so, and never the second time
+	list := func(what string, changed bool, o MatchOptions) map[int64]SuspectLabel {
+		t.Helper()
+		if changed {
+			runs++
+		}
+		var first []SuspectLabel
+		for i := range 2 {
+			sus, err := c.SuspectLabels(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.suspectRuns != runs {
+				t.Fatalf("%s (asked %d times): the list was worked out %d times, not %d", what, i+1, c.suspectRuns, runs)
+			}
+			if i == 0 {
+				first = sus
+				continue
+			}
+			if fmt.Sprintf("%+v", sus) != fmt.Sprintf("%+v", first) {
+				t.Fatalf("%s: the list kept differs:\n%+v\n%+v", what, first, sus)
+			}
+			for j := range sus { // what a caller does to its list stays its own
+				sus[j].Person, sus[j].Reasons = "changed by the caller", nil
+			}
+		}
+		got := map[int64]SuspectLabel{}
+		for _, s := range first {
+			if s.PhotoID == 0 || s.PhotoID != c.PhotoOfFace(s.FaceID) {
+				t.Fatalf("%s: face %d is of photo %d, listed with %d", what, s.FaceID, c.PhotoOfFace(s.FaceID), s.PhotoID)
+			}
+			got[s.FaceID] = s
+		}
+		return got
+	}
+	got := list("at first", true, o)
+	if len(got) != 2 || got[carolAsAda].AutoLabels != len(carol) || got[adaAsBob].Like != "Ada" {
+		t.Fatalf("suspects: %+v", got)
+	}
+	if got = list("nothing changed", false, o); len(got) != 2 || got[carolAsAda].Person != "Ada" {
+		t.Fatalf("suspects: %+v", got)
+	}
+	// a refresh that finds nothing new changes nothing
+	if err := c.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	list("after a refresh with nothing new", false, o)
+	// the match settings
+	strict := o
+	strict.Margin = 0.99
+	if got = list("a wider margin", true, strict); got[adaAsBob].LikeID != 0 {
+		t.Fatalf("with a margin nobody has: %+v", got[adaAsBob])
+	}
+	list("the settings as before", true, o)
+	// a person's name
+	ada, _ := c.Store.PersonByName("Ada")
+	if err := c.Store.RenamePerson(ada.ID, "Ada L"); err != nil {
+		t.Fatal(err)
+	}
+	if got = list("a person renamed", true, o); got[carolAsAda].Person != "Ada L" || got[adaAsBob].Like != "Ada L" {
+		t.Fatalf("after renaming Ada: %+v", got)
+	}
+	// automatic labels
+	if err := c.Store.ClearAutoLabels(0); err != nil {
+		t.Fatal(err)
+	}
+	if got = list("automatic labels cleared", true, o); got[carolAsAda].AutoLabels != 0 {
+		t.Fatalf("no automatic labels, yet: %+v", got[carolAsAda])
+	}
+	// the faces themselves: Ada's face named Bob is found anew, and now
+	// looks like Bob's (its photo indexed again: the name is carried, and
+	// being the newest face it has the same number)
+	bob, _ := c.Store.PersonByName("Bob")
+	p, err := c.Store.Photo(c.PhotoOfFace(adaAsBob))
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	v := make([]float32, 512)
+	v[1] = 1
+	again := &store.Result{Photo: *p, Faces: []store.Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: vindex.EncodeF16(v)}}}
+	if err := c.Store.Save([]*store.Result{again}); err != nil {
+		t.Fatal(err)
+	}
+	if again.Faces[0].ID != adaAsBob || again.Faces[0].PersonID.Int64 != bob.ID {
+		t.Fatalf("the face found anew: %d (was %d), named %+v", again.Faces[0].ID, adaAsBob, again.Faces[0].PersonID)
+	}
+	list("saved, not yet loaded", false, o) // the faces loaded are as before
+	if err := c.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got = list("a face changed", true, o); len(got) != 1 || got[carolAsAda].FaceID == 0 {
+		t.Fatalf("the face looks like Bob's now, yet: %+v", got)
+	}
+	// a face kept
+	if err := c.Store.KeepLabel(carolAsAda, ada.ID, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if got = list("a face kept", false, o); len(got) != 0 { // only left out of the list
+		t.Fatalf("after keeping Carol's face named Ada: %+v", got)
+	}
+	// a name taken off, and given
+	if err := c.Store.UnassignFaces([]int64{again.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	list("a name taken off", true, o)
+	if _, err := c.Store.LabelFaces("Ada L", []int64{again.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got = list("a name given", true, o); len(got) != 1 || got[adaAsBob].Like != "Bob" {
+		t.Fatalf("a face like Bob's named Ada: %+v", got)
+	}
+}

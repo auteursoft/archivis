@@ -2,10 +2,12 @@ package catalog
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 
 	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/vindex"
 )
 
 // Auto-labelling learns from the faces people name: they are the examples
@@ -46,32 +48,110 @@ type SuspectLabel struct {
 // ones out can be told.
 const MinNamedForSuspects = 3
 
+// suspectInputs is everything a list of suspect labels is worked out
+// from: the same inputs give the same list.
+type suspectInputs struct {
+	o MatchOptions
+	// which face index (it is replaced by a rebuild), and its change
+	// number, read before anything else: together they say what faces it
+	// held. The index itself is not kept: one replaced is to be let go
+	faceSwaps   int
+	faceChanges uint64
+	labels      map[int64]int64  // faces named by hand, with their person
+	auto        map[int64]int64  // faces labelled automatically, with their person
+	names       map[int64]string // people
+}
+
+func (a *suspectInputs) same(b *suspectInputs) bool {
+	return a.o == b.o && a.faceSwaps == b.faceSwaps && a.faceChanges == b.faceChanges &&
+		maps.Equal(a.labels, b.labels) && maps.Equal(a.auto, b.auto) && maps.Equal(a.names, b.names)
+}
+
 // SuspectLabels lists named faces that look unlike the person's other
 // named faces (well below the person's usual likeness, or below the match
 // threshold), or more like another named person: the most harmful first
 // (those that look like someone else, then those whose mistake spread to
 // the most auto-labelled faces). Faces kept by an admin (store.KeepLabel)
 // are left out while named the same.
+//
+// Working the list out compares every named face with every other of its
+// person's and with every person's examples: seconds on a large catalogue.
+// The last list is kept, with all it was worked out from, and returned
+// while none of that has changed. What it is worked out from is read anew
+// on every call (a few quick queries and the faces' change number), so a
+// change by anyone (a page, a command or an index run in another process)
+// is seen at once: a list from before a change is never returned after it.
+// Faces kept are only left out of the list, so keeping one (what the
+// Models page is mostly used for) does not have it worked out again.
 func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 	if o.MaxPerPerson <= 0 {
 		o.MaxPerPerson = DefaultMatch.MaxPerPerson
 	}
-	labels, err := c.Store.AllManualLabels()
-	if err != nil {
+	// one at a time: a second caller waits for the list, not works it out too
+	c.suspectMu.Lock()
+	defer c.suspectMu.Unlock()
+	in := &suspectInputs{o: o, names: map[int64]string{}}
+	c.mu.RLock()
+	faces := c.faces
+	in.faceSwaps = c.faceSwaps
+	c.mu.RUnlock()
+	// before the vectors are read: if they change meanwhile, the number
+	// kept is from before, and the next call works the list out again
+	in.faceChanges = faces.Changes()
+	var err error
+	if in.labels, err = c.Store.AllManualLabels(); err != nil {
 		return nil, err
 	}
-	kept, err := c.Store.KeptLabels()
-	if err != nil {
+	if in.auto, err = c.Store.AutoLabelled(); err != nil {
 		return nil, err
 	}
 	people, err := c.Store.People()
 	if err != nil {
 		return nil, err
 	}
-	names := map[int64]string{}
 	for _, p := range people {
-		names[p.ID] = p.Name
+		in.names[p.ID] = p.Name
 	}
+	if c.suspectsOf == nil || !c.suspectsOf.same(in) {
+		c.suspectsOf, c.suspects = in, suspectLabels(in, faces)
+		c.suspectRuns++
+	}
+	// the caller's own list, without the faces kept as they are named
+	kept, err := c.Store.KeptLabels()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SuspectLabel, 0, len(c.suspects))
+	for _, s := range c.suspects {
+		if kp, ok := kept[s.FaceID]; !ok || kp != s.PersonID {
+			out = append(out, s)
+		}
+	}
+	// each face's photo, as it is now
+	if len(out) > 0 {
+		ids := make([]int64, len(out))
+		for i, s := range out {
+			ids[i] = s.FaceID
+		}
+		fs, err := c.Store.FacesByID(ids)
+		if err != nil {
+			return nil, err
+		}
+		photo := map[int64]int64{}
+		for _, f := range fs {
+			photo[f.ID] = f.PhotoID
+		}
+		for i := range out {
+			out[i].PhotoID = photo[out[i].FaceID]
+		}
+	}
+	return out, nil
+}
+
+// suspectLabels works the list out: with the faces kept, and without the
+// faces' photos.
+func suspectLabels(in *suspectInputs, faces *vindex.Index) []SuspectLabel {
+	o, labels, names, auto := in.o, in.labels, in.names, in.auto
 	// each person's named faces with their vectors, in id order (as
 	// AutoMatch takes them)
 	type face struct {
@@ -80,7 +160,7 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 	}
 	byPerson := map[int64][]face{}
 	for f, p := range labels {
-		if v, ok := c.FaceIndex().Vector(f); ok {
+		if v, ok := faces.Vector(f); ok {
 			byPerson[p] = append(byPerson[p], face{f, v})
 		}
 	}
@@ -112,13 +192,9 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 			isExemplar[fs[i].id] = true
 		}
 	}
-	auto, err := c.Store.AutoLabelled()
-	if err != nil {
-		return nil, err
-	}
 	draws := map[int64]int{}
 	for f, p := range auto {
-		v, ok := c.FaceIndex().Vector(f)
+		v, ok := faces.Vector(f)
 		if !ok || len(exemplars[p]) == 0 {
 			continue
 		}
@@ -146,9 +222,6 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 		}
 		typical, spread := medianAndMAD(own)
 		for i, f := range fs {
-			if kp, ok := kept[f.id]; ok && kp == p {
-				continue
-			}
 			sl := SuspectLabel{FaceID: f.id, PersonID: p, Person: names[p], Own: own[i], Typical: typical,
 				Exemplar: isExemplar[f.id], AutoLabels: draws[f.id]}
 			// whom matching would take it for, were it not named, as
@@ -208,24 +281,7 @@ func (c *Catalog) SuspectLabels(o MatchOptions) ([]SuspectLabel, error) {
 		}
 		return a.Typical-a.Own > b.Typical-b.Own
 	})
-	if len(out) > 0 {
-		ids := make([]int64, len(out))
-		for i, s := range out {
-			ids[i] = s.FaceID
-		}
-		faces, err := c.Store.FacesByID(ids)
-		if err != nil {
-			return nil, err
-		}
-		photo := map[int64]int64{}
-		for _, f := range faces {
-			photo[f.ID] = f.PhotoID
-		}
-		for i := range out {
-			out[i].PhotoID = photo[out[i].FaceID]
-		}
-	}
-	return out, nil
+	return out
 }
 
 func normalized(v []float32) []float32 {

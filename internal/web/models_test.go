@@ -587,3 +587,56 @@ func TestModelsStaleExclusion(t *testing.T) {
 		t.Fatalf("%d in training; the page lists a judgement as left out: %v", inTraining(), strings.Contains(page, "Left out of training"))
 	}
 }
+
+// The Models page keeps its list of faces that may be misnamed while
+// nothing has changed, and shows it as the labels are after every change:
+// by the People page, by a command (another process, writing the
+// catalogue directly), and by the page's own actions.
+func TestModelsSuspectsFollowEveryChange(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	misnamed, carol := misnamedFaces(t, cat)
+	b := &browser{t: t, h: s.Handler()}
+	form := `name="face" value="` + fmt.Sprint(misnamed) + `"`
+	listed := func(what string, want bool) string {
+		t.Helper()
+		var page string
+		for range 2 { // the second time from the list kept
+			page = b.do("GET", "/admin/models", nil).Body.String()
+			if got := strings.Contains(page, form); got != want {
+				t.Fatalf("%s: the misnamed face listed: %v", what, got)
+			}
+		}
+		return page
+	}
+	listed("at first", true)
+	if rec := jsonPost(s.Handler(), "/api/unassign", fmt.Sprintf(`{"faces":[%d]}`, misnamed)); rec.Code != http.StatusOK {
+		t.Fatalf("unassign: %d %s", rec.Code, rec.Body)
+	}
+	listed("the name taken off on the People page", false)
+	ada, err := cat.Store.LabelFaces("Ada", []int64{misnamed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := listed("named again by a command", true); strings.Contains(page, "faces were auto-labelled Ada") {
+		t.Fatal("auto-labelled before matching")
+	}
+	if rec := b.do("POST", "/admin/models/match", nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("match: %d", rec.Code)
+	}
+	if j := waitJob(t, s); j.Err != "" {
+		t.Fatalf("match job: %+v", j)
+	}
+	mustContain(t, "after matching", listed("after matching", true), fmt.Sprintf("<b>%d</b> faces were auto-labelled Ada", len(carol)))
+	if rec := b.do("POST", "/admin/models/keep", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(ada)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("keep: %d %s", rec.Code, rec.Body)
+	}
+	listed("kept", false)
+	if _, err := cat.Store.DB.Exec(`DELETE FROM label_reviews`); err != nil { // as if never kept
+		t.Fatal(err)
+	}
+	listed("no longer kept", true)
+	if rec := b.do("POST", "/admin/models/unlabel", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(ada)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("unlabel: %d %s", rec.Code, rec.Body)
+	}
+	listed("the name taken off", false)
+}

@@ -27,6 +27,7 @@ type Catalog struct {
 	faces        *vindex.Index   // ArcFace embeddings by face id
 	facePhoto    map[int64]int64 // face id -> photo id
 	maxFacePhoto int64           // highest photo id in facePhoto
+	faceSwaps    int             // times faces was replaced by a rebuilt one
 
 	// owned by Refresh (under refreshMu)
 	refreshMu   sync.Mutex
@@ -36,6 +37,13 @@ type Catalog struct {
 	rebuilds    int    // full reloads (counted for tests)
 	afterLoad   func() // test hook: runs between loading and checking counts
 	loaded      bool   // the first (full) load has happened
+
+	// the last list of suspect labels, and what it was worked out from
+	// (drift.go)
+	suspectMu   sync.Mutex
+	suspectsOf  *suspectInputs
+	suspects    []SuspectLabel
+	suspectRuns int // times the list was worked out (counted for tests)
 }
 
 // Open opens the catalogue in dataDir and loads the vector indexes.
@@ -140,6 +148,7 @@ func (c *Catalog) Refresh() error {
 		}
 		c.mu.Lock()
 		c.photos, c.faces, c.facePhoto, c.maxFacePhoto = np, nf, map[int64]int64{}, 0
+		c.faceSwaps++
 		c.addFacePhotos(nm)
 		c.mu.Unlock()
 		c.lastPhotoID, c.lastFaceID = lastP, lastF

@@ -114,8 +114,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Checked = s.feedbackChecked
 	s.mmu.Unlock()
-	// faces that may be misnamed: worked out now (quick: one pass over
-	// the named and the auto-labelled faces)
+	// faces that may be misnamed, as the labels are now (the catalogue
+	// keeps the list while nothing it is made from has changed: working it
+	// out takes seconds with thousands of named faces)
 	sus, err := s.cat.SuspectLabels(catalog.MatchFromSettings(d.Settings))
 	errs.note("faces to look at", err)
 	if len(sus) > suspectsShown {
