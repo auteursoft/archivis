@@ -243,8 +243,16 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	}
 	var before []byte
 	var was os.FileInfo
-	recoverAside(side)
-	if fi, err := os.Lstat(side); err == nil {
+	from := side // where it is read
+	if aside := leftAside(side); aside != "" {
+		// a dry run reads it where it is, and changes nothing
+		if dry {
+			from = aside
+		} else {
+			putAside(aside, side)
+		}
+	}
+	if fi, err := os.Lstat(from); err == nil {
 		if !fi.Mode().IsRegular() {
 			note(&res.Failed, "%s is not a regular file (a link?): left alone", side)
 			return nil
@@ -253,13 +261,16 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			note(&res.Failed, "%s is over 16 MB: left alone", side)
 			return nil
 		}
-		if before, err = os.ReadFile(side); err != nil {
+		if before, err = os.ReadFile(from); err != nil {
 			note(&res.Failed, "its sidecar %s can't be read: %v", side, err)
 			return nil
 		}
 		was = fi
 	} else if len(names.Faces) == 0 {
 		// nothing to take out of a sidecar that has gone
+		if dry {
+			return nil
+		}
 		return st.RecordSidecar(c.ID, "", "", nil)
 	}
 	after, w, err := xmp.Merge(before, names)
@@ -424,17 +435,13 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte, mode fs.File
 // or, on a disk without hard links, as a file made there anew.
 func publish(tmp, path string, b []byte, mode fs.FileMode) error {
 	err := linkFile(tmp, path)
-	switch {
-	case err == nil:
-		return nil
-	case os.IsExist(err):
+	if err != nil && !os.IsExist(err) {
+		err = createExcl(path, b, mode) // no hard links there
+	}
+	if os.IsExist(err) {
 		return errAppeared
 	}
-	if err := createExcl(path, b, mode); os.IsExist(err) {
-		return errAppeared
-	} else {
-		return err
-	}
+	return err
 }
 
 // createExcl makes path holding b, only if nothing is there; one left half
@@ -512,17 +519,18 @@ func putAside(aside, path string) bool {
 	return true
 }
 
-// recoverAside puts back a sidecar left aside by a write cut short (power
-// lost between moving it aside and putting the new one in place), if its
-// place is free and there is one such file to tell.
-func recoverAside(side string) {
+// leftAside is where a write cut short (power lost between moving a sidecar
+// aside and putting the new one in place) left the sidecar side: "" if
+// there is something at side, or not one such file to tell.
+func leftAside(side string) string {
 	if _, err := os.Lstat(side); !os.IsNotExist(err) {
-		return
+		return ""
 	}
 	pattern := filepath.Join(filepath.Dir(side), "."+globEscape(filepath.Base(side))+asideMark+"*")
 	if ms, _ := filepath.Glob(pattern); len(ms) == 1 {
-		putAside(ms[0], side)
+		return ms[0]
 	}
+	return ""
 }
 
 // globEscape escapes what filepath.Match takes for patterns.

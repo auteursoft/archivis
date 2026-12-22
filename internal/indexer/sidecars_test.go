@@ -599,3 +599,45 @@ func TestWriteSidecarsPutsBackOneLeftAside(t *testing.T) {
 		t.Fatalf("left aside: %v\n%s", regular(left), got)
 	}
 }
+
+// A dry run changes nothing, in the catalogue or on disk, also where a
+// write or remove settles what it finds: a sidecar gone since it was
+// written, one left aside by a write cut short.
+func TestSidecarsDryRunChangesNothing(t *testing.T) {
+	t.Run("remove, the sidecar gone since", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		side := r.path("a.jpg.xmp")
+		os.Remove(side)
+		r.write(SidecarOptions{Remove: true, DryRun: true})
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || w.Sidecar != side {
+			t.Fatalf("a dry run dropped the record of %s: %+v", side, w)
+		}
+		r.write(SidecarOptions{Remove: true})
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w != nil && w.Sidecar != "" {
+			t.Fatalf("still recorded after a remove: %+v", w)
+		}
+	})
+	t.Run("one left aside", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		side := r.path("a.jpg.xmp")
+		left := filepath.Join(filepath.Dir(side), ".a.jpg.xmp"+asideMark+"12345")
+		if err := os.Rename(side, left); err != nil {
+			t.Fatal(err)
+		}
+		// Archivis's names are in it: a remove takes them out, and a dry
+		// run says so, with the file still where it is
+		if res := r.write(SidecarOptions{Remove: true, DryRun: true}); len(res.Written) != 1 || res.Written[0] != side {
+			t.Fatalf("a dry run does not say what a remove would do: %+v", res)
+		}
+		if regular(side) || !regular(left) {
+			t.Fatalf("a dry run put it back: in place %v, aside %v", regular(side), regular(left))
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || w.Sidecar != side {
+			t.Fatalf("a dry run dropped the record: %+v", w)
+		}
+	})
+}
