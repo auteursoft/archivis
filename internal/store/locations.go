@@ -193,7 +193,8 @@ var ErrPathsTaken = errors.New("photos are already catalogued there")
 
 // RelocateStorage re-points the location id to dir, where the operator
 // moved its files (or mounted its drive): the photos catalogued under its
-// old folder are now under dir, and it becomes the current location of its
+// old folder are now under dir, and so are the deleted photos' files and
+// the moves recorded there, and it becomes the current location of its
 // kind (systemDisk: dir is on the system's own disk, as the operator said).
 // It returns how many photos were re-pointed. Callers hold the index lock.
 func (s *Store) RelocateStorage(id int64, dir string, systemDisk bool) (int64, error) {
@@ -224,7 +225,8 @@ func (s *Store) RelocateStorage(id int64, dir string, systemDisk bool) (int64, e
 // TakeOverStorage makes the past location id, which was the other kind's,
 // the current location for kind, at dir (where its marker was found): it
 // is the same storage, one location and not two (a location of kind
-// already at dir is replaced by it). A location in use is refused, and so
+// already at dir is replaced by it), and what is recorded of the files
+// moved to it follows it there. A location in use is refused, and so
 // is slow storage photos are still catalogued in, or a stopped move to
 // slow storage may have left a file in (they are not deleted files).
 // Callers hold the index lock.
@@ -274,6 +276,13 @@ func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool)
 			if d == dir {
 				break
 			}
+		}
+	}
+	// found elsewhere than it was: what is kept of the files moved to it
+	// (deleted photos' copies, where photos deleted from it were) follows
+	if l.Dir != dir {
+		if err := relocateMoved(tx, l.Dir, dir); err != nil {
+			return err
 		}
 	}
 	// one folder, one location of a kind

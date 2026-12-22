@@ -615,8 +615,8 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // RelocatePrefix re-points what the catalogue has below the folder old to
 // the same place below new, where the files now are (a drive mounted
 // elsewhere, a collection copied to another disk): photos, the indexed
-// folders, the files that failed, moves under way. Nothing is checked on
-// disk. It refuses (ErrPathsTaken) when photos are already catalogued
+// folders, the files that failed, moves under way, the moves made and the
+// deleted photos to restore there. Nothing is checked on disk. It refuses (ErrPathsTaken) when photos are already catalogued
 // below new, and returns how many photos it re-pointed. Albums are worked
 // out again afterwards (the photos' paths changed). Callers hold the index
 // lock.
@@ -773,10 +773,39 @@ func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
 			}
 		}
 	}
+	if err := relocateMoved(tx, old, new); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(`UPDATE OR REPLACE roots SET path = ? WHERE path = ?`, new, old); err != nil {
 		return 0, err
 	}
 	return moved, nil
+}
+
+// relocateMoved re-points, from below the folder old to the same place
+// below new, what is kept of the moves made: the moves themselves (the
+// Moved list), and the deleted photos they stand for, which are found by
+// those paths: where each goes back to (a collection relocated), where its
+// file is in the delete location, and where it was moved from (a location
+// set again where its drive is now). Nothing of it is a catalogued photo's
+// path, so nothing is in its way below new.
+func relocateMoved(tx *sql.Tx, old, new string) error {
+	old, new = TrimDir(old), TrimDir(new)
+	for _, r := range underRanges(old) {
+		to := new + r[0][len(r[0])-1:]
+		for _, q := range []string{
+			`UPDATE flag_moves SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
+			`UPDATE flag_moves SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
+			`UPDATE deleted_photos SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			`UPDATE deleted_photos SET deleted_path = ? || substr(deleted_path, length(?) + 1) WHERE deleted_path >= ? AND deleted_path < ?`,
+			`UPDATE deleted_photos SET moved_from = ? || substr(moved_from, length(?) + 1) WHERE moved_from >= ? AND moved_from < ?`,
+		} {
+			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // PathSize is a catalogued file's path and size.

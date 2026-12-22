@@ -1200,7 +1200,8 @@ how many photos it holds, and whether it is there now.
   path (same size), reads 20 of those to check they are the same files,
   and shows what it found. Once you confirm, every photo is re-pointed
   there, keeping its names, ratings, stars, flags and scores; nothing is
-  copied. If fewer than 80% are found, or any read is another file of the
+  copied. A photo deleted from the collection before is restored into it
+  where it is now, and the Moved list shows its new path. If fewer than 80% are found, or any read is another file of the
   same size, it asks you to confirm again. The next index then reads each
   relocated photo once (as long as copying it would take) to confirm it is
   the same file: one that is gets its date noted and nothing more. One
@@ -1232,7 +1233,8 @@ does one of three things:
 - If the folder holds that location's `.archivis-storage` file, it is the
   same storage, moved or mounted elsewhere (a drive renamed, or its files
   copied to a new disk with the marker file). The location is re-pointed
-  there, with every photo catalogued in it.
+  there, with every photo catalogued in it, and every deleted photo's
+  file recorded in it: a restore finds it there.
 - If it holds the file of a location of the other kind that is no longer
   in use (the delete location before, set for slow storage now), it is that
   storage too, taken over for this kind with its file: one location, not
@@ -1405,7 +1407,8 @@ archivis flags apply               # move it
     It is moved back only from the delete location as it is set now,
     through real folders (never through a link put in their place): for
     a photo still in a delete location used before, set that folder as
-    the delete location again first.
+    the delete location again first (where its drive is mounted now: it
+    is found by its marker file, and its deleted photos follow it).
     A restore that can't be done yet stays asked for, and the log says
     why.
   - A file that does not have the content its photo was catalogued with
