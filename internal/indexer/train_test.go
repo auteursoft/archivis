@@ -1,12 +1,15 @@
 package indexer
 
 import (
+	"database/sql"
 	"math"
 	"math/rand"
 	"strings"
 	"testing"
 
 	"github.com/auteursoft/archivis/internal/ml"
+	"github.com/auteursoft/archivis/internal/store"
+	"github.com/auteursoft/archivis/internal/vindex"
 )
 
 func randUnit(rng *rand.Rand) []float32 {
@@ -124,5 +127,73 @@ func TestRetrainSameModelKeepsWeight(t *testing.T) {
 	}
 	if len(res.Weights) != 1 || math.Abs(res.Weights[user.ID]-(1-res.Mix)-max(res.Mix, 0.1)) > 1e-12 {
 		t.Fatalf("weights %v (mix %.1f)", res.Weights, res.Mix)
+	}
+}
+
+// Two people who rate the same photos alike, by nothing a model could
+// learn from the photos: a model that saw one's rating of a photo is not
+// "held out" on the other's rating of it. Training holds every judgement
+// of a photo out together, so such a model is not reported better.
+func TestTrainHoldsOutByPhoto(t *testing.T) {
+	builtin := ml.DefaultAesthetic()
+	active := []AestheticModel{{builtin, 1}}
+	for seed := int64(1); seed <= 3; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		var samples []Sample
+		for photo := int64(1); photo <= 150; photo++ {
+			x := randUnit(rng)
+			y := float64(builtin.Score(x)) + 2*rng.NormFloat64() // nothing to do with the photo
+			for range 2 {
+				samples = append(samples, Sample{X: x, Y: y + 0.1*rng.NormFloat64(), C: 1, Rating: true, Photo: photo})
+			}
+		}
+		res, err := TrainAesthetic(samples, active, TrainOptions{Seed: seed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("seed %d: λ %.2g, held-out error %.3f -> %.3f, mix %.1f", seed, res.Lambda, res.PriorRMSE, res.BlendRMSE, res.Mix)
+		if res.Better {
+			t.Fatalf("seed %d: a model that had seen the other rater's rating of each photo is reported better: held-out error %.2f -> %.2f",
+				seed, res.PriorRMSE, res.BlendRMSE)
+		}
+		// each photo's two out-of-fold predictions come from one model
+		for i := 0; i < len(samples); i += 2 {
+			if res.OOF[i] != res.OOF[i+1] {
+				t.Fatalf("seed %d: photo %d was predicted by two models (%.3f, %.3f): its judgements were in different folds",
+					seed, samples[i].Photo, res.OOF[i], res.OOF[i+1])
+			}
+		}
+	}
+}
+
+// Judgements of one photo alone cannot be held out from one another.
+func TestTrainNeedsTwoPhotos(t *testing.T) {
+	b := ml.DefaultAesthetic()
+	x := randUnit(rand.New(rand.NewSource(1)))
+	var samples []Sample
+	for i := 0; i < 3; i++ {
+		samples = append(samples, Sample{X: x, Y: float64(4 + i), C: 1, Rating: true, Photo: 7})
+	}
+	_, err := TrainAesthetic(samples, []AestheticModel{{b, 1}}, TrainOptions{MinSamples: 1})
+	if err == nil || !strings.Contains(err.Error(), "two photos") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+// Feedback becomes samples that say which photo each judges.
+func TestFeedbackSamplesCarryThePhoto(t *testing.T) {
+	x := vindex.EncodeF16(randUnit(rand.New(rand.NewSource(1))))
+	fb := []store.Feedback{
+		{ID: 1, PhotoID: 11, Rater: "ann", Rating: sql.NullFloat64{Float64: 7, Valid: true}},
+		{ID: 2, PhotoID: 12, Rater: "ann"}, // neither a rating nor a verdict: no sample
+		{ID: 3, PhotoID: 13, Rater: "bob", Verdict: "high", Shown: 6},
+	}
+	embs := [][]byte{x, x, x}
+	a := FeedbackSamples(fb, embs)
+	b, _ := feedbackSamples(fb, embs)
+	for _, ss := range [][]Sample{a, b} {
+		if len(ss) != 2 || ss[0].Photo != 11 || ss[1].Photo != 13 {
+			t.Fatalf("%d samples, of photos %d and %d", len(ss), ss[0].Photo, ss[len(ss)-1].Photo)
+		}
 	}
 }

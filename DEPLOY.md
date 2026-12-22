@@ -1244,8 +1244,9 @@ archivis aesthetic train     # fits, tests on held-out judgements, adopts it onl
 archivis aesthetic models    # every model used, its blend weight and how it was evaluated
 ```
 
-This takes seconds, plus about 30 s per million photos to score them with
-the new model. The web interface shows the new scores straight away; there
+A photo several people judged is held out whole: a model is never tested
+on a photo it has seen someone's judgement of. This takes seconds, plus
+about 30 s per million photos to score them with the new model. The web interface shows the new scores straight away; there
 is no need to restart it. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
 trains on one person's judgements only. `train` and `use` wait for a running index to finish (they say so;

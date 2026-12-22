@@ -67,7 +67,7 @@ func feedbackSamples(fb []store.Feedback, embs [][]byte) ([]Sample, []int) {
 	var out []Sample
 	var from []int
 	for i, f := range fb {
-		s := Sample{X: vindex.DecodeF16(embs[i]), C: 1}
+		s := Sample{X: vindex.DecodeF16(embs[i]), C: 1, Photo: f.PhotoID}
 		switch {
 		case f.Rating.Valid:
 			s.Y, s.Rating = f.Rating.Float64, true
@@ -186,7 +186,6 @@ func checkRaters(samples []Sample, from []int, fb []store.Feedback, aside []bool
 	if err != nil {
 		return nil, err
 	}
-	n := len(samples)
 	// judgements set aside count for nothing: not toward a rater's
 	// minimum, nor in the count shown
 	byRater := map[string]int{}
@@ -204,11 +203,7 @@ func checkRaters(samples []Sample, from []int, fb []store.Feedback, aside []bool
 	if folds <= 1 {
 		folds = 5
 	}
-	photos := make([]int64, n)
-	for i := range samples {
-		photos[i] = fb[from[i]].PhotoID
-	}
-	fold := raterFolds(photos, folds, opt.Seed+1)
+	fold, _ := sampleFolds(samples, folds, opt.Seed+1)
 	var raters []string
 	for r, k := range byRater {
 		if k >= MinRaterSamples && usable-k >= MinRaterSamples {
