@@ -1156,9 +1156,12 @@ archivis flags apply               # move it
     an index that reads the photo again (`archivis index --force`) finds
     it.
   - A file you copy back yourself, anywhere, gets them too: it is known by
-    its content. One you move back to its place counts as restored once
-    its copy is gone from the delete location; if a copy is still there,
-    remove one of the two.
+    its content. Not while a restore of it is asked for (it is then
+    expected at its own place), and not while an identical copy is still
+    catalogued: that copy was passed them when the photo was deleted, and
+    a restore does not give them a second time. One you move back to its
+    place counts as restored once its copy is gone from the delete
+    location; if a copy is still there, remove one of the two.
   - A photo deleted from slow storage goes back to the collection it came
     from (slow storage is never indexed, so it could not be catalogued
     there).

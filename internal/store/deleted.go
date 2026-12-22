@@ -198,7 +198,12 @@ func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 // at its old path with its size and date (moved back as a restore does),
 // or anywhere with its content (copied back by hand), which only a
 // whole-content fingerprint shows (an old size-and-edges one, 24 digits,
-// can be shared by other pictures). At its old path, when both have a
+// can be shared by other pictures). Elsewhere than at its old path, content
+// tells only while nothing else says where the photo is: not while a
+// restore of it is asked for or its file was moved back (it is expected at
+// its path, and another copy must not use the restore up), and not while
+// an identical photo is catalogued (one more copy of that is not the
+// deleted one coming back). At its old path, when both have a
 // whole-content fingerprint, they must match too: another file of the same
 // size and date put there is not it. Of several (identical photos, each
 // deleted), the one deleted from this path comes first, and one moved back
@@ -208,9 +213,10 @@ func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
 		WHERE restored_at = 0 AND (
 			(path = ? AND size = ? AND mtime = ? AND (fingerprint = ? OR length(fingerprint) != 32 OR length(?) != 32))
-			OR (fingerprint = ? AND length(?) = 32))
+			OR (fingerprint = ? AND length(?) = 32 AND (path = ? OR (restore_requested_at = 0 AND moved_back_at = 0
+				AND NOT EXISTS (SELECT 1 FROM photos WHERE fingerprint = ?)))))
 		ORDER BY path = ? DESC, moved_back_at > 0 DESC, deleted_at DESC, id DESC LIMIT 1`,
-		p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Path))
+		p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Path, p.Fingerprint, p.Path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -321,15 +327,23 @@ func personIn(tx *sql.Tx, name string) (int64, error) {
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
 // ratings and stars it had, and marks it restored; unnamed are its named
-// faces not found again, whose names are still to come to it.
+// faces not found again, whose names are still to come to it. A judgement
+// an identical catalogued photo holds (the twin it passed to when the
+// photo was deleted; a whole-content fingerprint shows it identical) is
+// not given a second time.
 func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace) error {
 	for _, f := range d.Given.Feedback {
 		var rating sql.NullFloat64
 		if f.Rating != nil {
 			rating = sql.NullFloat64{Float64: *f.Rating, Valid: true}
 		}
-		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt); err != nil {
+		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at)
+			SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+				SELECT 1 FROM aesthetic_feedback f JOIN photos p ON p.id = f.photo_id
+				WHERE p.id != ? AND p.fingerprint = (SELECT fingerprint FROM photos WHERE id = ?) AND length(p.fingerprint) = 32
+					AND f.rater = ? AND f.rating IS ? AND COALESCE(f.verdict, '') = ? AND f.created_at = ?)`,
+			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt,
+			id, id, f.Rater, rating, f.Verdict, f.CreatedAt); err != nil {
 			return err
 		}
 	}

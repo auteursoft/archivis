@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -482,4 +483,129 @@ func TestDeletedReturningTakesItsOwnRecord(t *testing.T) {
 	if err := st.RequestRestore(ids[1], "root"); err != nil {
 		t.Fatalf("the other can't be asked back: %v", err)
 	}
+}
+
+// duplicateDeleted is a catalogue of two identical photos, files that are
+// there, of which a, rated 8 by ann, was deleted: its rating passed to its
+// twin b, as a prune passes it. It returns a and its deleted photo's id.
+func duplicateDeleted(t *testing.T) (*Store, Photo, int64) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "dup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	var rs []*Result
+	for i, name := range []string{"a.jpg", "b.jpg"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("same"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rs = append(rs, &Result{Photo: Photo{Path: path, Size: 4, MTime: int64(100 + i), Fingerprint: sameContent, Version: SchemaVersion}})
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	a := rs[0].Photo
+	if _, err := st.AddFeedback(Feedback{PhotoID: a.ID, Rater: "ann", Rating: sql.NullFloat64{Float64: 8, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	st.SetFlag(0, a.ID, FlagDelete)
+	if res, err := st.MovedToDelete(a.ID, a.Path, filepath.Join(dir, "trash", "a.jpg"), "root"); err != nil || res.RatingsMoved != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	ds, _, _ := st.DeletedPhotos(1, 0)
+	return st, a, ds[0].ID
+}
+
+// ratingsBy counts the judgements a rater has in the catalogue.
+func ratingsBy(t *testing.T, st *Store, rater string) int {
+	t.Helper()
+	var n int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM aesthetic_feedback WHERE rater = ?`, rater).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A deleted photo is known elsewhere by its content only while nothing else
+// says where it is: not while a restore of it is asked for or its file was
+// moved back (it is expected at its own path), and not while an identical
+// photo is catalogued (another copy tells nothing). And what its twin was
+// passed when it was deleted is not given a second time.
+func TestDeletedReturningNotByAnyIdenticalCopy(t *testing.T) {
+	another := func(t *testing.T, st *Store) *Result {
+		t.Helper()
+		r := &Result{Photo: Photo{Path: "/elsewhere/c.jpg", Size: 4, MTime: 555, Fingerprint: sameContent, Version: SchemaVersion}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	state := func(t *testing.T, st *Store, id int64, want string) {
+		t.Helper()
+		if d, err := st.DeletedPhoto(id); err != nil || d == nil || d.State() != want {
+			t.Fatalf("want %s: %+v %v", want, d, err)
+		}
+	}
+	t.Run("a third copy while a restore is asked for", func(t *testing.T) {
+		st, _, id := duplicateDeleted(t)
+		if err := st.RequestRestore(id, "root"); err != nil {
+			t.Fatal(err)
+		}
+		another(t, st)
+		state(t, st, id, "restore asked") // its file is still to be moved back
+		if n := ratingsBy(t, st, "ann"); n != 1 {
+			t.Fatalf("ann has %d ratings", n)
+		}
+	})
+	t.Run("a third copy while its twin is catalogued", func(t *testing.T) {
+		st, _, id := duplicateDeleted(t)
+		another(t, st)
+		state(t, st, id, "deleted")
+		if n := ratingsBy(t, st, "ann"); n != 1 {
+			t.Fatalf("ann has %d ratings", n)
+		}
+	})
+	t.Run("the duplicate restored", func(t *testing.T) {
+		st, a, id := duplicateDeleted(t)
+		st.RequestRestore(id, "root")
+		if err := st.MovedBack(id, "root"); err != nil {
+			t.Fatal(err)
+		}
+		r := &Result{Photo: Photo{Path: a.Path, Size: a.Size, MTime: a.MTime, Fingerprint: sameContent, Version: SchemaVersion}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		state(t, st, id, "restored")
+		if n := ratingsBy(t, st, "ann"); n != 1 { // its twin has it
+			t.Fatalf("ann has %d ratings", n)
+		}
+	})
+	t.Run("a copy elsewhere while a restore is asked for", func(t *testing.T) {
+		st, _, id := deletedFixture(t) // no twin
+		st.RequestRestore(id, "root")
+		r := &Result{Photo: Photo{Path: "/elsewhere/c.jpg", Size: 10, MTime: 555, Fingerprint: sameContent, Version: SchemaVersion}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		state(t, st, id, "restore asked")
+		if n := ratingsBy(t, st, "ann"); n != 0 {
+			t.Fatalf("ann has %d ratings", n)
+		}
+	})
+	t.Run("moved back with another date", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		st.RequestRestore(id, "root")
+		st.MovedBack(id, "root")
+		r := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime + 1, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		state(t, st, id, "restored, names to come")
+		if n := ratingsBy(t, st, "ann"); n != 1 {
+			t.Fatalf("ann has %d ratings", n)
+		}
+	})
 }

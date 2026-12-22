@@ -50,7 +50,9 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			}
 		}
 		if root == "" {
-			why := "its folder is no longer in a collection: add the collection again (Storage page, or archivis roots add), or copy the file back yourself"
+			// by hand only with the restore taken back: while one is asked
+			// for, the photo is expected at its path (store: deletedReturning)
+			why := "its folder is no longer in a collection: add the collection again (Storage page, or archivis roots add), or take the restore back and copy the file into a collection yourself"
 			if said := fromSlowStorage(st, d); said != "" {
 				why = said
 			}
@@ -99,7 +101,7 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 				res.Restored = append(res.Restored, d.Path)
 				continue
 			}
-			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("something is already at %s: move it away, or copy the file from %s yourself", d.Path, d.DeletedPath)})
+			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("something is already at %s: move it away, or take the restore back and copy the file from %s elsewhere yourself", d.Path, d.DeletedPath)})
 			continue
 		}
 		if _, err := os.Lstat(d.DeletedPath); err != nil {
@@ -218,8 +220,6 @@ func fromSlowStorage(st *store.Store, d store.DeletedPhoto) string {
 		why = "it was deleted from slow storage, and is not moved back there (slow storage is never indexed)"
 		to = fmt.Sprintf("to %s, where it came from, or into another collection", from)
 	}
-	// by hand, with the restore taken back: while one is asked for, the
-	// photo is expected at its path only
 	why += fmt.Sprintf(": take this restore back, and copy it from %s %s yourself", d.DeletedPath, to)
 	if len(d.Fingerprint) == 32 {
 		why += " (the index knows it by its content, and gives it back what it had been given, unless an identical photo is catalogued already)"
