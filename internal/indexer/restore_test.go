@@ -1373,3 +1373,45 @@ func TestRestorePutBackNotWhenTheLocationGoesAwayMeanwhile(t *testing.T) {
 		t.Fatalf("taken as restored though the location went away: %+v", res)
 	}
 }
+
+// A judgement an admin left out of training stays left out when its photo
+// is deleted, restored and catalogued again; one that counted still counts.
+func TestJudgementLeftOutStaysOutThroughDeleteAndRestore(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	out, err := f.st.AddFeedback(store.Feedback{PhotoID: f.ids["2024/a.jpg"], Rater: "bea", Rating: sql.NullFloat64{Float64: 2, Valid: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.st.ExcludeFeedback([]int64{out}, "root"); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	var at int64
+	if err := f.st.DB.QueryRow(`SELECT excluded_at FROM aesthetic_feedback WHERE id = ?`, out).Scan(&at); err != nil || at == 0 {
+		t.Fatalf("%d %v", at, err)
+	}
+	f.deleteAndAsk("2024/a.jpg") // adds ann's rating, which counts
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 {
+		t.Fatalf("%+v", a.Restores)
+	}
+	back := catalogueAgain(t, f.st, f.src("2024/a.jpg"))
+	rows, err := f.st.DB.Query(`SELECT rater, excluded_at, excluded_by FROM aesthetic_feedback WHERE photo_id = ? ORDER BY rater`, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string][2]any{}
+	for rows.Next() {
+		var rater, by string
+		var when int64
+		if err := rows.Scan(&rater, &when, &by); err != nil {
+			t.Fatal(err)
+		}
+		got[rater] = [2]any{when, by}
+	}
+	if len(got) != 2 || got["ann"] != [2]any{int64(0), ""} {
+		t.Fatalf("judgements back: %v", got)
+	}
+	if got["bea"] != [2]any{at, "root"} {
+		t.Fatalf("the judgement left out came back counted: %v (left out at %d by root)", got["bea"], at)
+	}
+}

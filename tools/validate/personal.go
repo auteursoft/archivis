@@ -183,7 +183,7 @@ func personalCmd(args []string) error {
 					for _, i := range train {
 						p := pool[i]
 						r := byRater[rater][p]
-						s := indexer.Sample{X: emb[p], Y: r, C: 1, Rating: true}
+						s := indexer.Sample{X: emb[p], Y: r, C: 1, Rating: true, Photo: int64(i) + 1} // one judgement a photo
 						if mode == "verdicts" {
 							shown := float64(prior.Score(emb[p]))
 							s.Rating, s.C, s.Y = false, indexer.VerdictWeight, shown

@@ -1230,7 +1230,9 @@ archivis flags apply               # move it
     place in the photo), ratings and stars come back, and so do its keep
     and slow-storage flags, with their dates. Flags for deletion do not:
     restoring the photo takes that decision back, and the next run would
-    delete it again. A named face not
+    delete it again. A judgement left out of training comes back left
+    out, as it was, and a named face you kept on the Models page is still
+    kept once it has its name back. A named face not
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds
@@ -1388,15 +1390,86 @@ archivis aesthetic train     # fits, tests on held-out judgements, adopts it onl
 archivis aesthetic models    # every model used, its blend weight and how it was evaluated
 ```
 
-This takes seconds, plus about 30 s per million photos to score them with
-the new model. The web interface shows the new scores straight away; there
+A photo several people judged is held out whole: a model is never tested
+on a photo it has seen someone's judgement of. This takes seconds, plus
+about 30 s per million photos to score them with the new model. The web interface shows the new scores straight away; there
 is no need to restart it. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
-trains on one person's judgements only. `train` and `use` wait for a running index to finish (they say so;
+trains on one person's judgements only (also those of a rater left out
+of everyone's training, below). `train` and `use` wait for a running index to finish (they say so;
 `train --dry-run` works meanwhile), since the indexer would keep scoring
 new photos with the previous models. To go back to an earlier model:
 `archivis aesthetic use eva-ridge`. IDs can be shortened to any unique
 prefix.
+
+### The Models page
+
+The **Models** page (top right, for admins; without accounts, anyone the
+server admits, as Settings) shows which models learn from people and
+which do not, and does the above from the browser.
+
+- **Aesthetic score**, which learns from ratings and verdicts:
+  - how many photos each person judged;
+  - the blend, where you tick models in or out and set their weights
+    (going back is ticking the earlier ones again);
+  - **Evaluate** (a dry run), **Train** (adds the model if it is clearly
+    better, or always with the box ticked) and **Check the feedback**.
+- **People**, whose auto-labelling learns from faces named by hand:
+  - how many faces are named and how many are labelled automatically;
+  - the two match settings: how alike a face must be (45% by default),
+    and how far ahead of the next person (8 points). They are also
+    `archivis settings set match_threshold|match_margin`, and the nightly
+    index and `archivis people match` follow them;
+  - **Match again**.
+- **Fixed models** (CLIP, MUSIQ, face detection) are listed with how to
+  change what can be changed: categories are prompts in
+  `categories.txt`, then `archivis retag`.
+
+Training, changing the blend and matching run in the background, one at a
+time, and the page shows how they went. Training, the blend and matching
+wait for a running index, as on the command line (an index run matches
+at its end anyway); Evaluate and Check the feedback change nothing, and
+run meanwhile.
+
+**Feedback that pulls the models the wrong way.** A misnamed face, or one
+person's slip or very different taste, teaches the models a mistake. The
+page lists:
+
+- **Faces that may be misnamed.** These are named faces that look unlike
+  the person's other named ones, or that would match someone else. Each
+  shows how many faces were auto-labelled because they look like it:
+  auto-labelling matches against the most unlike of each person's named
+  faces, so one misnamed face spreads. You can take the name off, give the
+  right name, or keep it (it is not listed again while named the same,
+  also after its photo is indexed again or the person is merged into
+  another).
+  If the face has been named someone else since the page was loaded,
+  the buttons change nothing and the page says so. Then **Match again**. On the server: `archivis people suspects`, `people
+  unlabel FACE_ID`, `people keep FACE_ID`.
+- **Judgements**, after **Check the feedback**:
+  - ratings far from what everyone else's judgements predict for that
+    photo (a model fitted without them, as training tests models);
+  - photos two people rated four or more points apart;
+  - raters whose judgements make a model *worse* at predicting everyone
+    else's. Such a rater has a taste of their own; they can still have
+    a model trained on theirs alone (`--rater NAME`). Leaving a rater
+    out is offered only when the others together have more judgements
+    than that rater. Otherwise (you with 300 judgements, a guest with
+    30) the page and `aesthetic suspects` say that tastes differ, with
+    the numbers, and recommend nothing.
+
+  **Leave it out** takes a judgement (that rater's every judgement of that
+  photo so far) or a rater out of training. It stays on record under *Left
+  out of training*, with who left it out, and **Take back** restores it.
+  If the rater has judged the photo again since the check, nothing is
+  left out and the page says so (as `aesthetic exclude` does): check
+  again. A judgement the rater gives after one was left out counts, and
+  the photo is then no longer listed as left out.
+  Train again afterwards. On the server: `archivis aesthetic suspects`,
+  `aesthetic exclude ID... | --rater NAME`, `aesthetic include …`,
+  `aesthetic excluded`.
+
+`archivis models` sums all of this up on the command line.
 
 ## Dependencies and fallbacks
 

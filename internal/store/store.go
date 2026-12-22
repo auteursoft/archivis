@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -279,9 +280,29 @@ CREATE TABLE IF NOT EXISTS aesthetic_feedback (
 	verdict    TEXT,
 	shown      REAL,
 	models     TEXT,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	-- set when an admin took this rater's judgement of this photo out of
+	-- training (it pulled the model the wrong way); kept for the record
+	excluded_at INTEGER NOT NULL DEFAULT 0,
+	excluded_by TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS aesthetic_feedback_photo ON aesthetic_feedback(photo_id);
+
+-- Raters whose judgements are all left out of training (models.go).
+CREATE TABLE IF NOT EXISTS feedback_excluded_raters (
+	rater TEXT PRIMARY KEY,
+	by    TEXT NOT NULL,
+	at    INTEGER NOT NULL
+);
+
+-- Named faces an admin looked at and kept, though they looked unlike the
+-- person's others: not listed as suspect again while named the same.
+CREATE TABLE IF NOT EXISTS label_reviews (
+	face_id   INTEGER PRIMARY KEY REFERENCES faces(id) ON DELETE CASCADE,
+	person_id INTEGER NOT NULL,
+	by        TEXT NOT NULL,
+	at        INTEGER NOT NULL
+);
 
 -- Photos each account has starred (user_id 0: everyone, without accounts).
 -- Accounts are never deleted (only disabled), so their stars stay theirs.
@@ -982,6 +1003,7 @@ func (s *Store) Save(results []*Result) error {
 	ins := ps.prep(insertPhotoSQL)
 	insF := ps.prep(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, score, width_px, sharpness, yaw, embedding, person_id, person_source, person_sim)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	insR := ps.prep(`INSERT OR REPLACE INTO label_reviews (face_id, person_id, by, at) VALUES (?,?,?,?)`)
 	insT := ps.prep(`INSERT OR REPLACE INTO tags (photo_id, tag, score) VALUES (?,?,?)`)
 	insC := ps.prep(`INSERT INTO photo_clip (photo_id, clip) VALUES (?,?)`)
 	insA := ps.prep(`INSERT OR REPLACE INTO aesthetic_scores (photo_id, model, score) VALUES (?,?,?)`)
@@ -1005,8 +1027,12 @@ func (s *Store) Save(results []*Result) error {
 		p := &r.Photo
 		var back *DeletedPhoto
 		var unnamed []GivenFace // of back's named faces, those not found again
+		// faces given a kept name back (of back, or one that waited) that
+		// an admin had kept as they are named, by their place in r.Faces
+		var keptBack map[int]labelReview
 		r.NamesLost = nil
-		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
+		kept, err := preserveLabels(tx, p.Path, r.Faces)
+		if err != nil {
 			return err
 		}
 		// Re-indexing updates the row in place so photo IDs (and the URLs
@@ -1025,7 +1051,7 @@ func (s *Store) Save(results []*Result) error {
 				}
 				if d != nil && d.Path == p.Path {
 					back = d
-					if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+					if unnamed, keptBack, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 						return err
 					}
 				}
@@ -1051,7 +1077,7 @@ func (s *Store) Save(results []*Result) error {
 			// a deleted photo that came back with a named face not found:
 			// an analysis with faces may find it now
 			if back == nil && len(r.Faces) > 0 {
-				if r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
+				if keptBack, r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -1061,7 +1087,7 @@ func (s *Store) Save(results []*Result) error {
 				return err
 			}
 			if back != nil {
-				if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+				if unnamed, keptBack, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -1074,6 +1100,10 @@ func (s *Store) Save(results []*Result) error {
 		if _, err := setSeq.Exec(seq, p.ID); err != nil {
 			return err
 		}
+		// kept through the delete, as those kept through an index are: a
+		// name comes back only to a face not named by hand, so no two
+		// decisions are for one face
+		maps.Copy(kept, keptBack)
 		if len(p.CLIP) > 0 {
 			if _, err := insC.Exec(p.ID, p.CLIP); err != nil {
 				return err
@@ -1087,6 +1117,11 @@ func (s *Store) Save(results []*Result) error {
 				return err
 			}
 			f.ID, _ = res.LastInsertId()
+			if k, ok := kept[i]; ok { // kept as it is named, before: still so
+				if _, err := insR.Exec(f.ID, f.PersonID, k.by, k.at); err != nil {
+					return err
+				}
+			}
 		}
 		for _, t := range r.Tags {
 			if _, err := insT.Exec(p.ID, t.Tag, t.Score); err != nil {

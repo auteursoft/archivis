@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
 // Deleting a photo (flags: moving it to the delete location) takes it out
 // of the catalogue, and with it what people gave it. That is kept here, so
 // that restoring the file brings it back: the names of faces (with their
-// boxes, to find them again), ratings and verdicts, stars.
+// boxes, to find them again, and an admin's decision to keep one as it is
+// named), ratings and verdicts (left out of training or not), stars.
 
 // Given is what people gave a photo.
 type Given struct {
@@ -34,7 +36,14 @@ type GivenFace struct {
 	PersonID       int64  `json:",omitempty"`
 	PersonSince    int64  `json:",omitempty"`
 	PersonToken    string `json:",omitempty"`
+	// an admin looked at the face and kept it as this person (KeepLabel):
+	// who, and when (nobody and 0: it was not looked at)
+	KeptBy string `json:",omitempty"`
+	KeptAt int64  `json:",omitempty"`
 }
+
+// kept reports whether the face was kept as the person it is named.
+func (gf GivenFace) kept() bool { return gf.KeptBy != "" || gf.KeptAt != 0 }
 
 // GivenFeedback is a judgement of the aesthetic score.
 type GivenFeedback struct {
@@ -44,6 +53,9 @@ type GivenFeedback struct {
 	Shown     float64
 	Models    string `json:",omitempty"`
 	CreatedAt int64
+	// left out of training by an admin (0: it counts), and by whom
+	ExcludedAt int64  `json:",omitempty"`
+	ExcludedBy string `json:",omitempty"`
 }
 
 // GivenStar is an account's star.
@@ -118,14 +130,17 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 		path = back // where a restore puts it, and the index finds it again
 	}
 	var g Given
-	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name, p.id, p.created_at, p.token FROM faces f JOIN people p ON p.id = f.person_id
+	// with the decision to keep it as that person, which goes with the face
+	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name, p.id, p.created_at, p.token, COALESCE(r.by, ''), COALESCE(r.at, 0)
+		FROM faces f JOIN people p ON p.id = f.person_id
+		LEFT JOIN label_reviews r ON r.face_id = f.id AND r.person_id = f.person_id
 		WHERE f.photo_id = ? AND f.person_source = 'manual' ORDER BY f.ordinal`, id)
 	if err != nil {
 		return err
 	}
 	if err := eachRow(rows, func() error {
 		var f GivenFace
-		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person, &f.PersonID, &f.PersonSince, &f.PersonToken); err != nil {
+		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person, &f.PersonID, &f.PersonSince, &f.PersonToken, &f.KeptBy, &f.KeptAt); err != nil {
 			return err
 		}
 		g.Faces = append(g.Faces, f)
@@ -153,15 +168,15 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 	}); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at
-		FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
+	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at,
+		excluded_at, excluded_by FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
 	if err != nil {
 		return err
 	}
 	if err := eachRow(rows, func() error {
 		var f GivenFeedback
 		var rating sql.NullFloat64
-		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.ExcludedAt, &f.ExcludedBy); err != nil {
 			return err
 		}
 		if rating.Valid {
@@ -313,13 +328,18 @@ func deletedPathsFirst(tx *sql.Tx, results []*Result) ([]*Result, error) {
 // hand since keeps that name, and the one kept for it is let go. A name
 // goes to its person as they are now, renamed or not; nobody is made: the
 // names of people removed since are returned as lost, their faces left
-// unnamed.
-func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, lost []string, err error) {
+// unnamed. A face named here that an admin had kept as that person
+// (KeepLabel) is kept still: kept returns those decisions by the faces'
+// place in faces, for Save to write once the faces have their rows
+// (preserveLabels). A decision goes with its name only: a name that waits,
+// is lost or is let go takes it along.
+func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, kept map[int]labelReview, lost []string, err error) {
 	mine := map[int]bool{} // faces named here
+	kept = map[int]labelReview{}
 	for _, gf := range g.Faces {
 		id, err := gf.person(tx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if id == 0 {
 			lost = append(lost, gf.Person)
@@ -343,18 +363,22 @@ func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, lost []
 		faces[best].PersonSource = sql.NullString{String: "manual", Valid: true}
 		faces[best].PersonSim = sql.NullFloat64{}
 		mine[best] = true
+		if gf.kept() {
+			kept[best] = labelReview{gf.KeptBy, gf.KeptAt}
+		}
 	}
-	return unnamed, lost, nil
+	return unnamed, kept, lost, nil
 }
 
 // namePending names the faces of the photo id, analysed again, that were
 // named by hand before it was deleted and not found when it came back
 // (waits lists what is still to come to a photo). What is still not found
-// goes on waiting. It returns the names lost (nameFaces).
-func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) (lost []string, err error) {
+// goes on waiting. It returns the decisions to keep the faces it named as
+// they are named, and the names lost (nameFaces).
+func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) (kept map[int]labelReview, lost []string, err error) {
 	rows, err := waits.Query(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pending := map[int64]string{}
 	if err := eachRow(rows, func() error {
@@ -366,26 +390,28 @@ func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) (lost []st
 		pending[did] = names
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	kept = map[int]labelReview{}
 	for did, names := range pending {
 		var g Given
 		if err := json.Unmarshal([]byte(names), &g.Faces); err != nil {
-			return nil, fmt.Errorf("deleted photo %d: %w", did, err)
+			return nil, nil, fmt.Errorf("deleted photo %d: %w", did, err)
 		}
-		unnamed, gone, err := g.nameFaces(tx, faces)
+		unnamed, k, gone, err := g.nameFaces(tx, faces)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := setNamesPending(tx, did, id, unnamed); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := addNamesLost(tx, did, gone); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		maps.Copy(kept, k) // each names faces no other has named
 		lost = append(lost, gone...)
 	}
-	return lost, nil
+	return kept, lost, nil
 }
 
 // addNamesLost adds to the names the deleted photo did was not given back,
@@ -452,7 +478,8 @@ func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 }
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
-// ratings, stars and flags it had (none for deletion), and marks it restored; unnamed are its named
+// ratings (those left out of training, left out still), stars and flags it
+// had (none for deletion), and marks it restored; unnamed are its named
 // faces not found again, whose names are still to come to it, lost the
 // names of people removed since. A judgement another, identical catalogued
 // photo holds (the twin it passed to when the photo was deleted; a
@@ -464,12 +491,13 @@ func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace, lo
 		if f.Rating != nil {
 			rating = sql.NullFloat64{Float64: *f.Rating, Valid: true}
 		}
-		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at)
-			SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+		// left out of training as it was: it does not come back counted
+		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at, excluded_at, excluded_by)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
 				SELECT 1 FROM aesthetic_feedback f JOIN photos p ON p.id = f.photo_id
 				WHERE p.id != ? AND p.fingerprint = (SELECT fingerprint FROM photos WHERE id = ?) AND length(p.fingerprint) = 32
 					AND f.rater = ? AND f.rating IS ? AND COALESCE(f.verdict, '') = ? AND f.created_at = ?)`,
-			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt,
+			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt, f.ExcludedAt, f.ExcludedBy,
 			id, id, f.Rater, rating, f.Verdict, f.CreatedAt); err != nil {
 			return err
 		}

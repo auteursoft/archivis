@@ -99,3 +99,30 @@ func TestFilterBeforeCutoff(t *testing.T) {
 		t.Fatalf("got %+v, want ids 2 then 3", hits)
 	}
 }
+
+// The change number grows with every change to what the index holds, and
+// with nothing else: loading a vector again as it was is no change.
+func TestChanges(t *testing.T) {
+	ix := New(4)
+	if ix.Changes() != 0 {
+		t.Fatal(ix.Changes())
+	}
+	a, b := []float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}
+	step := func(what string, changed bool, fn func()) {
+		t.Helper()
+		before := ix.Changes()
+		fn()
+		if got := ix.Changes() != before; got != changed {
+			t.Fatalf("%s: change number %d -> %d", what, before, ix.Changes())
+		}
+	}
+	step("a vector added", true, func() { ix.Add(1, a) })
+	step("the same vector again", false, func() { ix.Add(1, a) })
+	step("a search", false, func() { ix.Search([][]float32{a}, SearchOpts{K: 1}); ix.Vector(1); ix.Has(1) })
+	step("another vector for it", true, func() { ix.Add(1, b) })
+	step("a longer vector of the same direction", true, func() { ix.Add(1, []float32{0, 2, 0, 0}) })
+	step("a second vector", true, func() { ix.Add(2, a) })
+	step("one of the wrong size", false, func() { ix.Add(3, []float32{1}) })
+	step("removing one not there", false, func() { ix.Remove(9) })
+	step("removing one", true, func() { ix.Remove(1) })
+}
