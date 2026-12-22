@@ -68,7 +68,8 @@ func jpegXMP(r io.ReaderAt) ([]byte, bool, error) {
 	return nil, false, nil
 }
 
-// tiffXMP reads tag 700 (XMP) of IFD0.
+// tiffXMP reads tag 700 (XMP) of IFD0. known is false only if IFD0 can't be
+// followed.
 func tiffXMP(r io.ReaderAt, head [8]byte) ([]byte, bool, error) {
 	var bo binary.ByteOrder = binary.LittleEndian
 	if head[0] == 'M' {
@@ -96,18 +97,22 @@ func tiffXMP(r io.ReaderAt, head [8]byte) ([]byte, bool, error) {
 		if bo.Uint16(e[0:2]) != 700 {
 			continue
 		}
+		// the file says where its XMP is: one that can't be used there is
+		// none, not a reason to look through the image data, where what
+		// is like a packet is not one. It is bytes (BYTE or UNDEFINED, or
+		// from some programs ASCII or SBYTE), so size is in bytes
 		typ, size := bo.Uint16(e[2:4]), int64(bo.Uint32(e[4:8]))
-		if (typ != 1 && typ != 7) || size > MaxScan {
-			return nil, false, nil
-		}
-		if size <= 4 {
+		if (typ != 1 && typ != 2 && typ != 6 && typ != 7) || size <= 4 || size > MaxScan {
 			return nil, true, nil
 		}
 		b := make([]byte, size)
-		if _, err := r.ReadAt(b, int64(bo.Uint32(e[8:12]))); err != nil {
-			return nil, false, nil
+		switch _, err := r.ReadAt(b, int64(bo.Uint32(e[8:12]))); {
+		case err == io.EOF: // the file is cut short
+			return nil, true, nil
+		case err != nil: // not known to have none
+			return nil, true, err
 		}
-		return trimPacket(b), true, nil
+		return trimPacket(bytes.TrimRight(b, "\x00")), true, nil
 	}
 	return nil, true, nil
 }
