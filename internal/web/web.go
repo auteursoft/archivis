@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/flags", s.apiFlags)
 	mux.HandleFunc("GET /admin/flags", s.handleFlagReview)
 	mux.HandleFunc("POST /admin/flags/accept", s.acceptFlags)
+	mux.HandleFunc("POST /admin/flags/{action}", s.restoreFlag) // restore, unrestore
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
@@ -535,6 +536,9 @@ func parseFilter(r *http.Request) store.Filter {
 	}
 	f.YearFrom, f.YearTo = yearRange(q)
 	f.Source = sourceFilter(q.Get("source"))
+	if c := q.Get("copies"); c == "one" || c == "many" {
+		f.Copies = c
+	}
 	if q.Get("starred") == "1" {
 		f.Starred, f.StarredBy = true, starUser(r)
 	}
@@ -789,11 +793,41 @@ type photoData struct {
 	// Feedback is this viewer's latest judgement of the aesthetic score.
 	Feedback *store.Feedback
 	Slow     bool // its file is in slow storage (moved there on a flag)
+	// its other copies (same content), and when its content was last
+	// checked against the catalogue (0: never) and whether it matched
+	CopyPaths []string
+	LinkPaths []string // other names of its own file (links), catalogued as photos: no copies
+	CheckedAt int64
+	CheckedOK bool
+	// CheckedEdges: only its size and edges were compared (it is catalogued
+	// with an earlier, partial fingerprint)
+	CheckedEdges bool
+	// CheckedError: its file was there and could not be read (why)
+	CheckedError string
 }
 
 type metricRow struct {
 	Name, Value, Note string
 	Score             float64 // 0..1 or -1 for no bar
+}
+
+// otherFiles sorts the photos catalogued with the content of the photo at
+// path into copies, in files of their own, and links: other names of the
+// photo's own file (a symbolic or hard link to a file is catalogued as a
+// photo), which a failing drive takes with it. Where the disk can't say (a
+// file not there, a drive not mounted), a name counts as a copy.
+func otherFiles(path string, same []string) (copies, links []string) {
+	fi, err := os.Stat(path)
+	for _, p := range same {
+		if err == nil {
+			if o, oerr := os.Stat(p); oerr == nil && os.SameFile(fi, o) {
+				links = append(links, p)
+				continue
+			}
+		}
+		copies = append(copies, p)
+	}
+	return copies, links
 }
 
 func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
@@ -810,6 +844,12 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 	d := &photoData{Photo: *ph}
 	d.Slow = s.cat.Store.InSlowStorage(ph.Path) // the current location, or one used before
 	var errs pageErrs
+	copies, err := s.cat.Store.CopiesOf(id)
+	errs.note("copies", err)
+	d.CopyPaths, d.LinkPaths = otherFiles(ph.Path, copies)
+	fx, err := s.cat.Store.Fixity(id)
+	errs.note("content check", err)
+	d.CheckedAt, d.CheckedOK, d.CheckedEdges, d.CheckedError = fx.At, fx.OK, fx.Edges, fx.Error
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

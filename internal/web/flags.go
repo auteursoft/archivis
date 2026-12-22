@@ -109,7 +109,7 @@ type reviewData struct {
 	Tabs       []reviewTab
 	Kind       string
 	Items      []reviewItem
-	Moves      []store.FlagMove
+	Moves      []moveRow
 	Total      int
 	Page       int
 	Prev, Next template.URL
@@ -211,8 +211,17 @@ func (s *Server) handleFlagReview(w http.ResponseWriter, r *http.Request) {
 	pg, _ := strconv.Atoi(q.Get("page"))
 	d.Page = min(max(pg, 0), maxPage)
 	if d.Kind == "moved" {
-		d.Moves, d.Total, err = st.FlagMoves(reviewPerPage, d.Page*reviewPerPage)
+		var moves []store.FlagMove
+		moves, d.Total, err = st.FlagMoves(reviewPerPage, d.Page*reviewPerPage)
 		fail(err)
+		for _, m := range moves {
+			row := moveRow{FlagMove: m}
+			if m.Kind == store.FlagDelete {
+				row.Deleted, err = st.DeletedAt(m.From, m.To, m.At)
+				fail(err)
+			}
+			d.Moves = append(d.Moves, row)
+		}
 	} else {
 		items, total, err := st.ReviewPage(d.Kind, reviewPerPage, d.Page*reviewPerPage)
 		fail(err)
@@ -236,6 +245,55 @@ func (s *Server) handleFlagReview(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	s.render(w, r, "flags", p)
+}
+
+// moveRow is a move on the Moved list, with, for a photo deleted, what
+// was kept of it and how far its restore has got.
+type moveRow struct {
+	store.FlagMove
+	Deleted *store.DeletedPhoto
+}
+
+// restoreFlag asks for a deleted photo to be moved back (restore) or takes
+// that back (unrestore): the server moves it on its next flags apply, and
+// the index after catalogues it with what people had given it.
+func (s *Server) restoreFlag(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "could not read the form", http.StatusBadRequest)
+		return
+	}
+	action := r.PathValue("action")
+	if action != "restore" && action != "unrestore" {
+		http.NotFound(w, r)
+		return
+	}
+	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	var err error
+	if action == "unrestore" {
+		// not under an index run, which may be moving the file back now:
+		// taking the restore back then could not stop the move
+		unlock, lerr := indexer.LockIndex(s.cat.Layout.Dir)
+		if lerr != nil {
+			http.Error(w, "an index run, which may be moving this photo back now, is under way: take the restore back once it has finished ("+lerr.Error()+")", http.StatusConflict)
+			return
+		}
+		err = s.cat.Store.CancelRestore(id)
+		unlock()
+	} else {
+		err = s.cat.Store.RequestRestore(id, rater(r))
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	log.Printf("%s: %s deleted photo %d", rater(r), action, id)
+	page := strings.TrimSpace(r.PostFormValue("page"))
+	to := "/admin/flags?list=moved"
+	if n, err := strconv.Atoi(page); err == nil && n > 0 {
+		to += "&page=" + strconv.Itoa(n)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // acceptFlags gives the requesting admin's flag to each of the posted
