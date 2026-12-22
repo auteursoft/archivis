@@ -96,6 +96,35 @@ class SourceTest(unittest.TestCase):
                          [(1, "guide"), (2, "setup"), (3, "details"), (2, "same-name"),
                           (2, "same-name-1"), (2, "the-end")])
 
+    def test_emphasis_is_not_part_of_an_anchor(self):
+        # GitHub and MyST make the anchor from the words as shown: _so_ and __so__ are emphasis,
+        # an underscore inside a word or in code is a letter
+        s = Source("G.md", md("""
+            # The _best_ way
+            ## A __bold__ *move*
+            ## snake_case names and _two words_
+            ## `_private` and `__init__.py`
+            ## trailing_ and _leading
+            """))
+        self.assertEqual([h.slug for h in s.headings],
+                         ["the-best-way", "a-bold-move", "snake_case-names-and-two-words",
+                          "_private-and-__init__py", "trailing_-and-_leading"])
+        self.assertEqual(s.headings[0].text, "The best way")
+        self.assertEqual(s.headings[3].text, "_private and __init__.py")
+
+    def test_html_anchors(self):
+        s = Source("G.md", md("""
+            # G <a id="top"></a>
+
+            <a name="old-name"></a> <span id='span'>x</span> `<a id="in-code"></a>`
+
+            ```html
+            <a id="fenced"></a>
+            ```
+            <a href="#top" title="no id=here">up</a> <div class="x" id="div">
+            """))
+        self.assertEqual(sorted(s.anchors), ["div", "old-name", "span", "top"])
+
     def test_span(self):
         s = Source("GUIDE.md", GUIDE)
         start, end, inside = s.span("setup", False)
@@ -210,6 +239,50 @@ class AssembleTest(unittest.TestCase):
         site = repo.build({"g.md": page("G.md")})
         with self.assertRaisesRegex(IncludeError, "has no heading #nowhere"):
             site.render("g.md")
+
+    def test_a_link_to_a_heading_with_emphasis(self):
+        repo = Repo(self, {"G.md": "# G\n\nSee [the way](#the-best-way).\n\n## The _best_ way\n",
+                           "H.md": "# H\n\nSee [G.md](G.md#the-best-way).\n"})
+        site = repo.build({"g.md": page("G.md"), "h.md": page("H.md")})
+        self.assertIn("See [the way](#the-best-way).", site.render("g.md"))
+        self.assertIn("\n## The _best_ way\n", site.render("g.md"))  # the heading itself is as written
+        self.assertIn("See [The best way](g.md#the-best-way).", site.render("h.md"))
+
+    def test_a_link_to_an_html_anchor(self):
+        # GitHub follows a link to <a id="note">; MyST knows only headings, so the link is written
+        # as HTML too, to the page the anchor's line is on
+        repo = Repo(self, {
+            "G.md": md("""
+                # G
+
+                See [the *note*](#note), [again](#note "Why") and `[code](#note)`.
+
+                ## Part
+
+                <a id="note"></a>A note, see [G](#g).
+                """),
+            "H.md": "# H\n\nSee [the note](G.md#note) and [nothing](G.md#nowhere-else).\n",
+        })
+        site = repo.build({"g.md": page("G.md#g intro"), "sub/part.md": page("G.md#part"), "h.md": page("H.md")})
+        g = site.render("g.md")
+        self.assertIn('See <a href="sub/part.html#note">the *note*</a>, '
+                      '<a href="sub/part.html#note" title="Why">again</a> and `[code](#note)`.', g)
+        part = site.render("sub/part.md")
+        self.assertIn('<a id="note"></a>A note, see [G](../g.md#g).', part)  # the anchor stays as written
+        with self.assertRaisesRegex(IncludeError, "G.md has no heading #nowhere-else"):
+            site.render("h.md")
+        repo = Repo(self, {"G.md": "# G\n\n<a id='here'></a>\n\nBack [here](#here).\n"})
+        site = repo.build({"x/g.md": page("G.md")})
+        self.assertIn('Back <a href="#here">here</a>.', site.render("x/g.md"))  # on its own page
+
+    def test_a_skipped_heading_level_is_named(self):
+        # MyST refuses "####" directly under "##" with a warning about the page; name the guide
+        repo = Repo(self, {"G.md": "# G\n\n## Part\n\n#### Deep\n\n## Next\n"})
+        with self.assertRaisesRegex(IncludeError, r'G.md: "#### Deep" comes directly under "## Part"'):
+            repo.build({"g.md": page("G.md")})
+        repo = Repo(self, {"G.md": "# G\n\n## Part\n"})  # a page's own headings: named as the page's
+        with self.assertRaisesRegex(IncludeError, r'docs/g.md: "### Deep own" comes directly under "# Mine"'):
+            repo.build({"g.md": "# Mine\n\n### Deep own\n\n" + page("G.md")})
 
     def test_edit_links(self):
         site = self.repo.build(dict(FULL, **{"other.md": "# Mine\n\n" + page("OTHER.md")}))

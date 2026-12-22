@@ -18,11 +18,13 @@ after it stops at the first heading below.
 Headings are shifted so the first included heading is the page title (level
 1), or sits one level below the page's own heading before the directive.
 Links are rewritten: to a section on another page, to that page; to any
-other file in the repository, to GitHub. A page made from one guide gets
-that guide's edit link.
+other file in the repository, to GitHub. A link to an <a id="..."> anchor
+is written as HTML, to the page the anchor's line is on. A page made from
+one guide gets that guide's edit link.
 
 The build stops if a heading of an included guide is on no page (a section
-added to DEPLOY.md can't go missing from the site), or on two.
+added to DEPLOY.md can't go missing from the site), or on two, or skips a
+level ("####" directly under "##").
 
 The command reference (reference/commands.md) is generated from the
 program's own help, so it matches the code the pages were built from (the
@@ -34,6 +36,7 @@ toctrees, so the pages read cleanly on GitHub too.
 
 from __future__ import annotations
 
+import html
 import os
 import posixpath
 import re
@@ -50,6 +53,10 @@ END = re.compile(r"^<!--\s*end include\s*-->\s*$")
 LINK = re.compile(r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(([^()\s]+)((?:\s+\"[^\"]*\")?)\)")
 CODE = re.compile(r"(`+).+?\1", re.S)
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:|^//")
+# _so_ and __so__, but not the underscores of snake_case: those are letters
+EMPHASIS = re.compile(r"(?<![^\W_])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![^\W_])")
+# <a id="x">, <a name="x">, or any other element with an id
+HTML_ID = re.compile(r"""<(\w+)\s(?:[^<>]*?\s)?(id|name)\s*=\s*(?:"([^"\s]+)"|'([^'\s]+)')""")
 COMMANDS = "reference/commands"
 
 
@@ -58,9 +65,20 @@ class IncludeError(Exception):
 
 
 def heading_text(raw: str) -> str:
-    """The words of a heading, as MyST and GitHub make its anchor from them."""
+    """The words of a heading, as MyST and GitHub make its anchor from them:
+    without the marks of links, code and emphasis. What is in code stays as
+    written."""
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
-    return re.sub(r"[`*]", "", t).strip()
+    out, at = [], 0
+    for m in CODE.finditer(t):
+        ticks = len(m.group(1))
+        out += [_plain(t[at:m.start()]), m.group(0)[ticks:-ticks]]
+        at = m.end()
+    return "".join(out + [_plain(t[at:])]).strip()
+
+
+def _plain(t: str) -> str:
+    return EMPHASIS.sub(r"\2", re.sub(r"[`*]", "", t))
 
 
 def slug(raw: str) -> str:
@@ -102,10 +120,18 @@ class Source:
         self.name = name
         self.lines = text.split("\n")
         self.headings: list[Heading] = []
+        self.anchors: dict[str, int] = {}  # the id of each <a id="..."> and the like, and its line
         seen: set[str] = set()
         fences = Fences()
         for i, line in enumerate(self.lines):
-            h = None if fences.inside(line) else HEADING.match(line)
+            if fences.inside(line):
+                continue
+            code = [m.span() for m in CODE.finditer(line)]
+            for m in HTML_ID.finditer(line):
+                if (m.group(2) == "id" or m.group(1).lower() == "a") \
+                        and not any(a <= m.start() < b for a, b in code):
+                    self.anchors.setdefault(m.group(3) or m.group(4), i)
+            h = HEADING.match(line)
             if h:
                 s = unique_slug(slug(h.group(2)), seen)
                 seen.add(s)
@@ -157,6 +183,7 @@ class Site:
         self.sources: dict[str, Source] = {}
         self.pages: dict[str, Page] = {}
         self.where: dict[tuple[str, str], tuple[str, str]] = {}  # (guide, GitHub anchor) -> (page, anchor)
+        self.html_ids: dict[tuple[str, str], str] = {}  # (guide, the id of an <a id="...">) -> page
 
     def source(self, name: str) -> Source:
         if name not in self.sources:
@@ -205,6 +232,9 @@ class Site:
         shift = base - min((h.level for h in inside), default=base)
         by_line = {h.line: h for h in inside}
         page.sources.add(name)
+        for a, i in src.anchors.items():
+            if start <= i < end:
+                self.html_ids.setdefault((name, a), page.uri)
         for i in range(start, end):
             text, h = src.lines[i], by_line.get(i)
             if h:
@@ -215,10 +245,14 @@ class Site:
         """Give each page's headings their anchors on the site, and record where each went."""
         for page in self.pages.values():
             ids: set[str] = set()
+            above = None  # the heading before this one, and its level on the page
             for line in page.lines:
                 if not line.is_heading:
                     continue
-                raw = HEADING.match(line.text).group(2)
+                marks, raw = HEADING.match(line.text).group(1, 2)
+                if above and len(marks) > above[1] + 1:
+                    self.skipped_level(page, above[0], line)
+                above = (line, len(marks))
                 anchor = unique_slug(slug(raw), ids)
                 ids.add(anchor)
                 if not page.title:
@@ -229,6 +263,17 @@ class Site:
                         raise IncludeError(f"{key[0]}#{key[1]} is on two pages: docs/{self.where[key][0]} "
                                            f"and docs/{page.uri}")
                     self.where[key] = (page.uri, anchor)
+
+    def skipped_level(self, page: Page, above: Line, line: Line):
+        """MyST refuses "####" directly under "##", and says so of the page; say it of the guide."""
+        def shown(l: Line, in_guide: bool) -> str:
+            marks, raw = HEADING.match(l.text).group(1, 2)
+            return f'"{"#" * l.heading.level if in_guide else marks} {raw}"'
+
+        in_guide = bool(line.heading and above.heading and line.source == above.source)
+        raise IncludeError(f"{line.source if in_guide else 'docs/' + page.uri}: {shown(line, in_guide)} comes "
+                           f"directly under {shown(above, in_guide)}: a heading level is skipped, which the "
+                           "site cannot be built with. Put it one level below the heading above it.")
 
     def check_coverage(self):
         """Every heading of a guide the site includes must be on a page."""
@@ -252,7 +297,7 @@ class Site:
         if name in self.sources:
             src = self.sources[name]
             h = src.by_slug.get(frag) if frag else (src.headings[0] if src.headings else None)
-            if frag and h is None:
+            if frag and h is None and frag not in src.anchors:
                 raise IncludeError(f"{source}: a link to {target}, but {name} has no heading #{frag}")
             dest = self.where.get((name, h.slug)) if h else None
             if dest:
@@ -263,6 +308,21 @@ class Site:
                 rel = posixpath.relpath(uri, posixpath.dirname(page.uri) or ".")
                 return rel + (f"#{anchor}" if frag else ""), title
         return self.github(name, frag), None
+
+    def html_anchor(self, target: str, source: str, page: Page) -> str | None:
+        """The address from this page of the <a id="..."> a guide's link names, if it names one
+        and not a heading. MyST links only to headings, so such a link is written as HTML, like
+        the anchor: to the page the anchor's line is on, as the HTML file it is built as."""
+        path, _, frag = target.partition("#")
+        if not frag or SCHEME.match(target):
+            return None
+        name = posixpath.normpath(posixpath.join(posixpath.dirname(source), path)) if path else source
+        uri = self.html_ids.get((name, frag))
+        if uri is None or frag in self.sources[name].by_slug:
+            return None
+        if uri == page.uri:
+            return f"#{frag}"
+        return posixpath.relpath(uri[:-len(".md")] + ".html", posixpath.dirname(page.uri) or ".") + f"#{frag}"
 
     def render(self, uri: str) -> str:
         """The page's Markdown, with the guides' links rewritten paragraph by paragraph
@@ -298,6 +358,10 @@ class Site:
             if any(a <= m.start() < b for a, b in code):
                 return m.group(0)
             bang, label, target, title = m.groups()
+            href = None if bang else self.html_anchor(target, source, page)
+            if href:
+                title = f" title={title.strip()}" if title else ""
+                return f'<a href="{html.escape(href)}"{title}>{label}</a>'
             new, dest_title = self.resolve(target, source, page)
             if dest_title and label == posixpath.basename(target.partition("#")[0]):
                 label = dest_title  # "[DEPLOY.md](DEPLOY.md)" reads as the page it now is
