@@ -301,9 +301,6 @@ func TestRestoreFromSlowStorage(t *testing.T) {
 		t.Fatalf("goes back to %+v", ds)
 	}
 	f.st.RequestRestore(ds[0].ID, "root")
-	// its folder holds something else: left empty, it would wait, as an
-	// unplugged drive's mount point does
-	os.WriteFile(f.src("2024/notes.txt"), []byte("n"), 0o644)
 	a := f.apply(FlagApplyOptions{})
 	if len(a.Restores.Restored) != 1 || len(a.Restores.Failed) != 0 {
 		t.Fatalf("%+v", a.Restores)
@@ -782,23 +779,57 @@ func TestRestoreNotIntoAnEmptyFolderBelowTheCollection(t *testing.T) {
 	}
 }
 
-// The photo's own folder, there and empty, is such a folder too (the
-// restore says to remove it if it is just empty); a folder that is gone is
-// made again below one that holds something.
-func TestRestoreIntoItsFolderOnlyIfSomethingIsThere(t *testing.T) {
+// An empty folder is taken for a drive's mount point only when the
+// catalogue holds photos below it: their files would be there if the drive
+// were. A folder the delete itself left empty holds none, so the photo that
+// was the only file in it goes straight back; and a folder that is gone is
+// made again.
+func TestRestoreIntoTheFolderItsDeleteLeftEmpty(t *testing.T) {
 	f := newFlagMoveFixture(t, map[string]string{"2024/trip/a.jpg": "aaaa", "b.jpg": "bb"})
 	_, gone := f.deleteAndAsk("2024/trip/a.jpg")
 	src := f.src("2024/trip/a.jpg")
-	a := f.apply(FlagApplyOptions{})
-	if len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, filepath.Dir(src)+" is empty") || !strings.Contains(a.Restores.Waiting[0].Why, "remove the folder") || exists(src) || !exists(gone) {
+	if ents, _ := os.ReadDir(filepath.Dir(src)); len(ents) != 0 {
+		t.Fatalf("its folder is not empty: %v", ents)
+	}
+	if a := f.apply(FlagApplyOptions{DryRun: true}); len(a.Restores.Restored) != 1 || len(a.Restores.Waiting) != 0 || exists(src) {
+		t.Fatalf("dry run: %+v", a.Restores)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || len(a.Restores.Waiting) != 0 || !exists(src) || exists(gone) {
 		t.Fatalf("%+v", a.Restores)
 	}
-	os.Remove(filepath.Dir(src)) // 2024 is now the empty one
-	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, filepath.Dir(filepath.Dir(src))+" is empty") {
-		t.Fatalf("%+v", a.Restores)
-	}
-	os.Remove(filepath.Dir(filepath.Dir(src))) // the collection holds b.jpg
+}
+
+// With its folders gone too, they are made again below the collection.
+func TestRestoreMakesItsFoldersAgain(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/trip/a.jpg": "aaaa", "b.jpg": "bb"})
+	f.deleteAndAsk("2024/trip/a.jpg")
+	src := f.src("2024/trip/a.jpg")
+	os.Remove(filepath.Dir(src))
+	os.Remove(filepath.Dir(filepath.Dir(src)))
 	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(src) {
+		t.Fatalf("%+v", a.Restores)
+	}
+}
+
+// Two photos deleted from one folder leave it empty with nothing catalogued
+// below it: each goes back.
+func TestRestoreBothPhotosOfAFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	f.flag("2024/a.jpg", store.FlagDelete)
+	f.flag("2024/c.jpg", store.FlagDelete)
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 2 {
+		t.Fatalf("%+v", a)
+	}
+	ds, _, err := f.st.DeletedPhotos(10, 0)
+	if err != nil || len(ds) != 2 {
+		t.Fatalf("%v %v", ds, err)
+	}
+	for _, d := range ds {
+		if err := f.st.RequestRestore(d.ID, "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 2 || !exists(f.src("2024/a.jpg")) || !exists(f.src("2024/c.jpg")) {
 		t.Fatalf("%+v", a.Restores)
 	}
 }

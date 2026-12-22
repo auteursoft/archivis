@@ -70,15 +70,24 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			res.Failed = append(res.Failed, SkippedMove{d.Path, err.Error()})
 			continue
 		}
-		// nor into an empty folder below the collection, or folders made
-		// below one: a collection can hold several drives, and one not
-		// mounted leaves its mount point there, an empty folder. The
-		// photo's own folder, or the nearest above it that exists, must
-		// hold something
+		// nor into an unplugged drive's mount point below the collection,
+		// or folders made below one: a collection can hold several drives,
+		// and one not mounted leaves its mount point there, an empty
+		// folder. The photo's own folder, or the nearest above it that
+		// exists, is taken for one when it is empty (or can't be read)
+		// though the catalogue holds photos below it: their files would be
+		// there. A folder the delete itself left empty holds none, and the
+		// photo goes back into it
 		if near := nearestFolder(root, filepath.Dir(d.Path)); near != root {
 			if why := notThere(near); why != "" {
-				res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("the folder %s %s; if its drive is there and the folder is just empty, remove the folder: the restore makes it again", near, why)})
-				continue
+				held, err := st.PhotosUnder(near)
+				if err != nil {
+					return res, err
+				}
+				if held {
+					res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("the folder %s %s, though photos are catalogued in it", near, why)})
+					continue
+				}
 			}
 		}
 		want := &expect{Size: d.Size, MTime: d.MTime, Fingerprint: d.Fingerprint}
@@ -201,8 +210,9 @@ func nearestFolder(root, dir string) string {
 	return root
 }
 
-// notThere says why a collection's folder, or one below it, can't be
-// restored into (gone, or an empty mount point: a drive not mounted), or "".
+// notThere says why a collection's folder, or one below it, may not be
+// there to restore into (gone, or empty as a mount point is with its drive
+// not mounted), or "".
 func notThere(dir string) string {
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {

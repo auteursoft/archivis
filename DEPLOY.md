@@ -1175,10 +1175,12 @@ archivis flags apply               # move it
     Names still to come are not forgotten while their photo is catalogued.
   - The file goes back only inside a collection that is there (not an
     unplugged drive's empty mount point), and never onto another file. An
-    empty folder below the collection may be such a mount point too, so
-    nothing is put into one, or into new folders below it: if the photo's
-    folder is there but empty (it was the only file in it), remove the
-    folder, and the restore makes it again. Nor does it go back to a
+    empty folder below the collection is taken for such a mount point too
+    when the catalogue holds photos in it (their files would be there if
+    the drive were): nothing is put into it, or into new folders below
+    it, until it holds something again. A folder the delete left empty
+    (the photo was the only one in it) is not one, and the photo goes
+    back into it. Nor does it go back to a
     place where another photo has been catalogued since, even with that
     one's file away: put that file back, or `archivis prune` its folder.
     A restore that can't be done yet stays asked for, and the log says
