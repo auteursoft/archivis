@@ -356,6 +356,16 @@ class AssembleTest(unittest.TestCase):
                       f"[d]({REPO}/blob/main/docs/img/shot%20one.png) [e]({REPO}/blob/main/.) [f](../elsewhere.md)",
                       site.render("g.md"))
         self.assertIn(f"See [up](g.md) and [x]({REPO}/blob/main/sub/x.txt).", site.render("s.md"))
+        # as GitHub reads them: "/x" is from the top of the repository, "?..." is not part of the name
+        repo = Repo(self, dict(files, **{"G.md": "# G\n\n## Part\n", "sub/S.md": "# S\n\n[a](/tools/x.sh) "
+                                         "[b](/G.md#part) [c](x.txt?plain=1) [d](/sub/x.txt?plain=1#L2) [e](/)\n"}))
+        site = repo.build({"g.md": page("G.md"), "sub/s.md": page("sub/S.md")})
+        self.assertIn(f"[a]({REPO}/blob/main/tools/x.sh) [b](../g.md#part) [c]({REPO}/blob/main/sub/x.txt?plain=1) "
+                      f"[d]({REPO}/blob/main/sub/x.txt?plain=1#L2) [e]({REPO}/blob/main/.)", site.render("sub/s.md"))
+        repo = Repo(self, dict(files, **{"G.md": "# G\n\n[x](/sub/gone.txt?plain=1)\n"}))
+        with self.assertRaisesRegex(IncludeError, r"a link to /sub/gone.txt\?plain=1, but the repository has no "
+                                                  r"sub/gone.txt"):
+            repo.build({"g.md": page("G.md")}).render("g.md")
         repo = Repo(self, dict(files, **{"G.md": "# G\n\n[x](Tools/x.sh)\n"}))  # GitHub tells the two apart
         with self.assertRaisesRegex(IncludeError, "the repository has no Tools/x.sh"):
             repo.build({"g.md": page("G.md")}).render("g.md")

@@ -96,6 +96,20 @@ def slug(raw: str) -> str:
     return github_slugify(heading_text(raw))
 
 
+def named(target: str, source: str) -> tuple[str, str, str]:
+    """The file a link in a guide names, as GitHub reads it: beside the guide, or from the top of
+    the repository ("/x"). With it, the "?..." and the anchor after the name."""
+    path, _, frag = target.partition("#")
+    path, mark, query = path.partition("?")
+    if not path:
+        name = source
+    elif path.startswith("/"):
+        name = posixpath.normpath(path.lstrip("/") or ".")
+    else:
+        name = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
+    return name, mark + query, frag
+
+
 class Fences:
     """Tracks whether successive lines are inside fenced code."""
 
@@ -360,9 +374,8 @@ class Site:
         """Where a link in a guide goes from this page, and the title of what it lands on."""
         if SCHEME.match(target):
             return target, None
-        path, _, frag = target.partition("#")
-        name = posixpath.normpath(posixpath.join(posixpath.dirname(source), path)) if path else source
-        if name.startswith("../"):
+        name, query, frag = named(target, source)
+        if name == ".." or name.startswith("../"):
             return target, None
         if name in self.sources:
             src = self.sources[name]
@@ -379,16 +392,15 @@ class Site:
                 return rel + (f"#{anchor}" if frag else ""), title
         if not self.has(name):
             raise IncludeError(f"{source}: a link to {target}, but the repository has no {name}")
-        return self.github(name, frag, raw=image), None
+        return self.github(name + query, frag, raw=image), None
 
     def html_anchor(self, target: str, source: str, page: Page) -> str | None:
         """The address from this page of the <a id="..."> a guide's link names, if it names one
         and not a heading. MyST links only to headings, so such a link is written as HTML, like
         the anchor: to the page the anchor's line is on, as the HTML file it is built as."""
-        path, _, frag = target.partition("#")
+        name, _, frag = named(target, source)
         if not frag or SCHEME.match(target):
             return None
-        name = posixpath.normpath(posixpath.join(posixpath.dirname(source), path)) if path else source
         uri = self.html_ids.get((name, frag))
         if uri is None or frag in self.sources[name].by_slug:
             return None
