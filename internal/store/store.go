@@ -912,14 +912,19 @@ type Known struct {
 	// index has yet found the file there to be it, by its content. Until
 	// then it never passes for unchanged, and is never saved over.
 	Unconfirmed bool
+	// of an unconfirmed photo: where it was relocated from, and its file's
+	// date there ("" and 0 where that was not noted)
+	OldPath  string
+	OldMTime int64
 }
 
 // Lookup returns the catalogue state of a path, if any.
 func (s *Store) Lookup(path string) (*Known, error) {
 	var k Known
 	err := s.DB.QueryRow(`SELECT p.id, p.size, p.mtime, p.version, p.fingerprint,
-		EXISTS (SELECT 1 FROM photo_relocated r WHERE r.photo_id = p.id) FROM photos p WHERE p.path = ?`, path).
-		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.Fingerprint, &k.Unconfirmed)
+		r.photo_id IS NOT NULL, COALESCE(r.old_path, ''), COALESCE(r.old_mtime, 0)
+		FROM photos p LEFT JOIN photo_relocated r ON r.photo_id = p.id WHERE p.path = ?`, path).
+		Scan(&k.ID, &k.Size, &k.MTime, &k.Version, &k.Fingerprint, &k.Unconfirmed, &k.OldPath, &k.OldMTime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

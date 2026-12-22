@@ -1204,7 +1204,12 @@ how many photos it holds, and whether it is there now.
   where it is now, and the Moved list shows its new path. If fewer than 80% are found, or any read is another file of the
   same size, it asks you to confirm again. The next index then reads each
   relocated photo once (as long as copying it would take) to confirm it is
-  the same file: one that is gets its date noted and nothing more. One
+  the same file: one that is gets its date noted and nothing more. A
+  photo catalogued by an early version, by its size and its first and
+  last 64 KiB only, is confirmed when the file also has the date it had
+  (a drive mounted elsewhere, a copy that kept dates) or is the same as
+  the file still at the old path: after a copy that did not keep dates,
+  run the index before you remove the old one. One
   that isn't is never taken for the photo: the file found is catalogued as
   a new photo, without the old one's names, ratings, stars or flags, and
   the old photo goes back to its old path in the catalogue with all of

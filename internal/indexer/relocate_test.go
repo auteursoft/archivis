@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/auteursoft/archivis/internal/store"
 )
@@ -304,5 +305,199 @@ func TestRelocatedAndRenamedIsFoundByContent(t *testing.T) {
 	}
 	if k, _ := r.st.Lookup(renamed); k == nil || k.Unconfirmed {
 		t.Fatalf("found by its content, it is still to be confirmed: %+v", k)
+	}
+}
+
+// legacyRelocated is a collection of photos catalogued before whole files
+// were read (by their size and their first and last 64 KiB), each file
+// long enough to have a middle those leave out, and starred.
+type legacyRelocated struct {
+	t       *testing.T
+	st      *store.Store
+	old, to string
+	ids     map[string]int64
+	log     bytes.Buffer
+}
+
+func newLegacyRelocated(t *testing.T, names ...string) *legacyRelocated {
+	t.Helper()
+	base := realTempDir(t)
+	r := &legacyRelocated{t: t, old: filepath.Join(base, "Drive1", "Archive"), to: filepath.Join(base, "Drive2", "Archive"), ids: map[string]int64{}}
+	jpg, err := os.ReadFile("../imageio/testdata/coffee.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{r.old, filepath.Dir(r.to)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range names {
+		b := append(append(bytes.Clone(jpg), make([]byte, 100_000)...), n[0])
+		if err := os.WriteFile(filepath.Join(r.old, n), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(filepath.Join(base, "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r.st = st
+	if err := st.RecordRoots([]string{r.old}); err != nil {
+		t.Fatal(err)
+	}
+	r.index()
+	for _, n := range names {
+		p := filepath.Join(r.old, n)
+		k, err := st.Lookup(p)
+		if err != nil || k == nil {
+			t.Fatalf("%s: %+v %v", n, k, err)
+		}
+		r.ids[n] = k.ID
+		lfp, err := LegacyFingerprint(p, k.Size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB.Exec(`UPDATE photos SET fingerprint = ? WHERE id = ?`, lfp, k.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetStar(0, k.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func (r *legacyRelocated) index() *Indexer {
+	r.t.Helper()
+	roots, err := r.st.Roots()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ix := New(Config{Roots: roots, Workers: 1, Progress: &r.log}, r.st, &Engines{}, Layout{Dir: r.t.TempDir()})
+	if err := ix.Run(context.Background()); err != nil {
+		r.t.Fatal(err)
+	}
+	return ix
+}
+
+// copyTo copies the file n to the new folder with another date, as a copy
+// that does not keep dates leaves it; with changed, a byte in its middle
+// (which the earlier fingerprint does not cover) is another.
+func (r *legacyRelocated) copyTo(n string, changed bool) {
+	r.t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.old, n))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if changed {
+		b[120_000] ^= 0xff
+	}
+	p := filepath.Join(r.to, n)
+	if err := os.MkdirAll(r.to, 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	fi, _ := os.Stat(filepath.Join(r.old, n))
+	later := fi.ModTime().Add(time.Hour)
+	if err := os.Chtimes(p, later, later); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// where says where the photo first catalogued as n is now, whether it has
+// its star, and whether another photo is catalogued at n in the new folder.
+func (r *legacyRelocated) where(n string) (path string, starred, anew bool) {
+	r.t.Helper()
+	ps, err := r.st.Photos([]int64{r.ids[n]})
+	if err != nil || len(ps) != 1 {
+		r.t.Fatalf("%s: %v %v", n, ps, err)
+	}
+	s, err := r.st.Starred(0, []int64{r.ids[n]})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	k, err := r.st.Lookup(filepath.Join(r.to, n))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return ps[0].Path, s[r.ids[n]], k != nil && k.ID != r.ids[n]
+}
+
+// A relocated photo catalogued before whole files were read is not
+// confirmed by its size and edges alone: a file in the copy changed in its
+// middle is another picture, and does not take the photo's star. One the
+// same byte for byte as the file still at the old path is confirmed, and
+// one that can be compared with nothing is not.
+func TestRelocatedLegacyPhotoIsNotConfirmedByItsEdges(t *testing.T) {
+	r := newLegacyRelocated(t, "a.jpg", "b.jpg", "c.jpg")
+	r.copyTo("a.jpg", false)
+	r.copyTo("b.jpg", true)
+	r.copyTo("c.jpg", false)
+	if n, err := RelocateCollection(r.st, r.old, r.to, "", false); err != nil || n != 3 {
+		t.Fatalf("relocating: %d %v", n, err)
+	}
+	// c's file is no longer at the old path to compare with
+	if err := os.Remove(filepath.Join(r.old, "c.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	r.log.Reset()
+	ix := r.index()
+	if path, starred, anew := r.where("b.jpg"); path != filepath.Join(r.old, "b.jpg") || !starred || !anew {
+		t.Fatalf("the photo relocated onto a file changed in its middle is at %s (starred %v; the file found a new photo: %v), want it back at the old path with its star\n%s",
+			path, starred, anew, r.log.String())
+	}
+	if k, _ := r.st.Lookup(filepath.Join(r.to, "b.jpg")); k == nil || len(k.Fingerprint) != 32 {
+		t.Fatalf("the file found: %+v", k)
+	} else if s, _ := r.st.Starred(0, []int64{k.ID}); s[k.ID] {
+		t.Fatal("the file found took the photo's star")
+	}
+	if path, starred, anew := r.where("a.jpg"); path != filepath.Join(r.to, "a.jpg") || !starred || anew {
+		t.Fatalf("the photo whose copy is the same as the file at the old path is at %s (starred %v, a new photo there: %v)", path, starred, anew)
+	}
+	if k, _ := r.st.Lookup(filepath.Join(r.to, "a.jpg")); k == nil || k.Unconfirmed {
+		t.Fatalf("a.jpg is not confirmed: %+v", k)
+	}
+	if path, starred, anew := r.where("c.jpg"); path != filepath.Join(r.old, "c.jpg") || !starred || !anew {
+		t.Fatalf("the photo whose copy can be compared with nothing is at %s (starred %v; the file found a new photo: %v)", path, starred, anew)
+	}
+	if g := ix.Stats.Gaps.Load(); g != 2 {
+		t.Fatalf("gaps %d, want 2", g)
+	}
+	if log := r.log.String(); !strings.Contains(log, "can't be shown") || strings.Contains(log, "archivis verify") {
+		t.Fatalf("the log should say that the files can't be shown to be the photos, and nothing of verify:\n%s", log)
+	}
+	// nothing more happens on later runs
+	if ix := r.index(); ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
+		t.Fatalf("the next run: gaps %d, analysed %d", ix.Stats.Gaps.Load(), ix.Stats.Indexed.Load())
+	}
+}
+
+// The usual relocation, a drive mounted elsewhere: the files have the
+// dates the photos were catalogued with, and photos catalogued before whole
+// files were read are confirmed by them, as unchanged files are every run.
+func TestRelocatedLegacyPhotoIsConfirmedByItsDate(t *testing.T) {
+	r := newLegacyRelocated(t, "a.jpg", "b.jpg")
+	if err := os.Rename(r.old, r.to); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RelocateCollection(r.st, r.old, r.to, "", false); err != nil || n != 2 {
+		t.Fatalf("relocating: %d %v", n, err)
+	}
+	r.log.Reset()
+	ix := r.index()
+	for _, n := range []string{"a.jpg", "b.jpg"} {
+		if path, starred, anew := r.where(n); path != filepath.Join(r.to, n) || !starred || anew {
+			t.Fatalf("%s is at %s (starred %v, a new photo there: %v)\n%s", n, path, starred, anew, r.log.String())
+		}
+		if k, _ := r.st.Lookup(filepath.Join(r.to, n)); k == nil || k.Unconfirmed {
+			t.Fatalf("%s is not confirmed: %+v", n, k)
+		}
+	}
+	if ix.Stats.Gaps.Load() != 0 || ix.Stats.Indexed.Load() != 0 {
+		t.Fatalf("gaps %d, analysed %d\n%s", ix.Stats.Gaps.Load(), ix.Stats.Indexed.Load(), r.log.String())
 	}
 }

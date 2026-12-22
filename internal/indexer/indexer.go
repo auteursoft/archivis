@@ -98,6 +98,9 @@ type outcome struct {
 	// (no photo's moved or copied there): what it holds, and what the
 	// relocated photo was catalogued with, for verify
 	otherGot, otherWas string
+	// with other: the file has the size and edges the photo was catalogued
+	// with (an earlier fingerprint), and nothing more shows it is the photo
+	unproven bool
 }
 
 type moveOp struct {
@@ -386,6 +389,11 @@ func (ix *Indexer) process(j job) (o outcome) {
 	// a relocated photo is confirmed by its content, or found not to be
 	// the file at its new path, whatever is then done with the file
 	if k != nil && k.Unconfirmed {
+		// an earlier fingerprint, of the size and edges only, is no proof
+		// of a file that is not the one catalogued but a copy of it
+		if same && len(k.Fingerprint) == 24 && !legacyProven(j, k) {
+			same, o.unproven = false, true
+		}
 		if same {
 			o.confirm = k.ID
 		} else {
@@ -411,9 +419,11 @@ func (ix *Indexer) process(j job) (o outcome) {
 			}
 		}
 	}
-	if o.other != 0 {
+	if o.other != 0 && !o.unproven {
 		// not the relocated photo, nor any other the catalogue knows by
-		// this content: the photo's own file, damaged or changed
+		// this content: the photo's own file, damaged or changed (one
+		// with the photo's size and edges is not known to be either, and
+		// a check by those would pass it)
 		o.otherGot, o.otherWas = fp, k.Fingerprint
 	}
 	a, err := AnalyzeFile(j.path, j.info, fp, ix.eng, ix.layout)
@@ -436,10 +446,12 @@ func (ix *Indexer) process(j job) (o outcome) {
 // it goes back to where it was relocated from, with everything people gave
 // it, and the file is then catalogued as any new one; if it can't go back
 // it stays, without its flags, and the file is not catalogued. Either way
-// that is a gap: a photo is not where the relocation said. A file
-// catalogued so with content of its own is noted for verify (o.otherGot):
-// the collection's file, no longer what it was. What waits to be saved is
-// saved first, so the path it goes back to is seen as it is.
+// that is a gap: a photo is not where the relocation said. A file with
+// only the size and edges of a photo catalogued by those is not it either
+// (o.unproven). A file catalogued so with content of its own is noted for
+// verify (o.otherGot): the collection's file, no longer what it was. What
+// waits to be saved is saved first, so the path it goes back to is seen as
+// it is.
 func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
 	if o.confirm != 0 {
 		if o.move != nil {
@@ -455,7 +467,10 @@ func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
 	flush()
 	ix.Stats.Gaps.Add(1)
 	r, err := ix.store.ReturnRelocated(o.other)
-	const not = "is not the photo that was relocated there (its content differs)"
+	not := "is not the photo that was relocated there (its content differs)"
+	if o.unproven {
+		not = "can't be shown to be the photo that was relocated there (that photo was catalogued before Archivis read whole files, by its size and its first and last 64 KiB, which this file has; but its date is another, and the photo's file is not where it was relocated from, as catalogued and the same as this one, to show it)"
+	}
 	switch {
 	case err != nil:
 		ix.logf("\nerror: %s %s, and that photo's record could not be put back: %v (tried again next run; the file is not catalogued)\n", o.path, not, err)
@@ -478,6 +493,28 @@ func (ix *Indexer) relocatedDone(o outcome, flush func()) bool {
 		ix.logf("\nwarning: %s %s, and where it was relocated from was not recorded: its record stays as it is, without its flags, so that no file is moved for it, and the file found is not catalogued\n", o.path, not)
 	}
 	return false
+}
+
+// legacyProven reports whether the file, which has the size and edges a
+// relocated photo was catalogued with before whole files were read, is
+// shown to be that photo by more than those, which another picture can
+// share: by the date the photo's file had where it was relocated from (a
+// drive mounted elsewhere, or a copy that kept dates: as an unchanged file
+// is known on every run), or by that file itself, still there as
+// catalogued and the same as this one byte for byte.
+func legacyProven(j job, k *store.Known) bool {
+	if k.OldMTime == 0 || k.OldPath == "" {
+		return false // not noted
+	}
+	if j.info.ModTime().Unix() == k.OldMTime {
+		return true
+	}
+	fi, err := os.Stat(k.OldPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != k.Size || fi.ModTime().Unix() != k.OldMTime {
+		return false
+	}
+	same, err := sameContent(k.OldPath, j.path)
+	return err == nil && same
 }
 
 // sameAsKnown reports whether the file's content is the one catalogued at
