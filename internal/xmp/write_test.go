@@ -541,3 +541,218 @@ func TestMergeTakesOnePhotosNamesOutOfASharedSidecar(t *testing.T) {
 		t.Fatalf("%s", own)
 	}
 }
+
+// withTheirs is a sidecar Archivis made (so that Bare tells whether what
+// someone put into it since would go with the file) whose Description holds
+// inner, with the namespaces the fixtures below use declared.
+func withTheirs(inner string) string {
+	return strings.Replace(NewSidecar, `<rdf:Description rdf:about=""/>`,
+		`<rdf:Description rdf:about="" xmlns:acme="urn:acme" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:mwg-rs="`+nsMWGRS+`" xmlns:stDim="`+nsStDim+`">`+inner+`</rdf:Description>`, 1)
+}
+
+// inAndOut writes Ada into a sidecar and takes her out again. Each step
+// done a second time changes nothing. It returns the sidecar with her in it
+// and with her taken out, and whether all that went as it should.
+func inAndOut(t *testing.T, name, side string) (in, out []byte, ok bool) {
+	t.Helper()
+	in, w, err := Merge([]byte(side), turned(ada))
+	if err != nil || !reflect.DeepEqual(w.Faces, []string{"Ada"}) || !reflect.DeepEqual(w.Keywords, []string{"Ada"}) {
+		t.Errorf("%s: written: %+v %v\n%s", name, w, err, in)
+		return nil, nil, false
+	}
+	if faces, keywords, err := Ours(in); err != nil || !reflect.DeepEqual(faces, []string{"Ada"}) || !reflect.DeepEqual(keywords, faces) {
+		t.Errorf("%s: written: Archivis's are %q and %q %v\n%s", name, faces, keywords, err, in)
+		return nil, nil, false
+	}
+	if again, _, err := Merge(in, turned(ada)); err != nil || string(again) != string(in) {
+		t.Errorf("%s: written again, it changed: %v\n%s\n---\n%s", name, err, in, again)
+		return nil, nil, false
+	}
+	out, left, err := Merge(in, Names{Wrote: w.Faces})
+	if faces, keywords, _ := Ours(out); err != nil || len(left.Faces)+len(left.Keywords)+len(faces)+len(keywords) != 0 ||
+		strings.Contains(string(out), "Ada") || strings.Contains(string(out), "archivis") {
+		t.Errorf("%s: taken out: %+v %v\n%s", name, left, err, out)
+		return nil, nil, false
+	}
+	if again, _, err := Merge(out, Names{Wrote: w.Faces}); err != nil || string(again) != string(out) {
+		t.Errorf("%s: taken out again, it changed: %v\n%s\n---\n%s", name, err, out, again)
+		return nil, nil, false
+	}
+	return in, out, true
+}
+
+// keptThroughout reports whether a sidecar holds each of want while Ada is
+// written into it, after she is taken out (when Archivis has nothing left
+// in it, and it is still not a sidecar to delete), and when she is written
+// into it once more.
+func keptThroughout(t *testing.T, name, side string, want ...string) {
+	t.Helper()
+	in, out, ok := inAndOut(t, name, side)
+	if !ok {
+		return
+	}
+	back, _, err := Merge(out, turned(ada))
+	if err != nil {
+		t.Errorf("%s: written once more: %v", name, err)
+		return
+	}
+	if again, _, err := Merge(back, turned(ada)); err != nil || string(again) != string(back) {
+		t.Errorf("%s: written once more and again, it changed: %v\n%s\n---\n%s", name, err, back, again)
+	}
+	for _, step := range []struct {
+		when string
+		b    []byte
+	}{{"with Ada written", in}, {"with Ada taken out", out}, {"with Ada written once more", back}} {
+		for _, w := range want {
+			if !strings.Contains(string(step.b), w) {
+				t.Errorf("%s: %s, lost %s:\n%s", name, step.when, w, step.b)
+			}
+		}
+	}
+	if Bare(out) {
+		t.Errorf("%s: with Ada taken out, the sidecar counts as holding nothing, and would be deleted:\n%s", name, out)
+	}
+}
+
+// goneWithTheNames reports whether a container that held nothing but what
+// Archivis wrote went with Ada, leaving the sidecar one to delete.
+func goneWithTheNames(t *testing.T, name, side, container string) {
+	t.Helper()
+	_, out, ok := inAndOut(t, name, side)
+	if !ok {
+		return
+	}
+	if strings.Contains(string(out), container) || !Bare(out) {
+		t.Errorf("%s: %s left, or the sidecar not bare (%v):\n%s", name, container, Bare(out), out)
+	}
+}
+
+// Taking Archivis's last region out leaves what else the regions hold: a
+// comment, another tool's attribute or its element, in the Regions, in the
+// list or in its bag. Only Archivis's own entries go.
+func TestMergeKeepsWhatElseTheRegionsHold(t *testing.T) {
+	for name, c := range map[string]struct{ regions, kept string }{
+		"a comment in the Regions":     {`<mwg-rs:Regions rdf:parseType="Resource"><!-- drawn at the desk --><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `<!-- drawn at the desk -->`},
+		"an attribute on the Regions":  {`<mwg-rs:Regions rdf:parseType="Resource" acme:tool="7"><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `acme:tool="7"`},
+		"an element in the Regions":    {`<mwg-rs:Regions rdf:parseType="Resource"><acme:Note>kept</acme:Note><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `<acme:Note>kept</acme:Note>`},
+		"an element in a Description":  {`<mwg-rs:Regions><rdf:Description><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList><acme:Note>kept</acme:Note></rdf:Description></mwg-rs:Regions>`, `<acme:Note>kept</acme:Note>`},
+		"a comment in the list":        {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><!-- none yet --><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `<!-- none yet -->`},
+		"an attribute on the list":     {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList acme:order="left to right"><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `acme:order="left to right"`},
+		"an element in the list":       {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag/><acme:Note>kept</acme:Note></mwg-rs:RegionList></mwg-rs:Regions>`, `<acme:Note>kept</acme:Note>`},
+		"a comment in the bag":         {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><!-- none yet --></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>`, `<!-- none yet -->`},
+		"an attribute on the bag":      {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag acme:order="left to right"/></mwg-rs:RegionList></mwg-rs:Regions>`, `acme:order="left to right"`},
+		"an element in the bag":        {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><acme:Note>kept</acme:Note></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>`, `<acme:Note>kept</acme:Note>`},
+		"text in the Regions":          {`<mwg-rs:Regions rdf:parseType="Resource">drawn at the desk<mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `drawn at the desk`},
+		"a comment in the dimensions":  {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions stDim:w="4000" stDim:h="3000" stDim:unit="pixel"><!-- of the scan --></mwg-rs:AppliedToDimensions><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `<!-- of the scan -->`},
+		"an attribute on a dimension":  {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions rdf:parseType="Resource"><stDim:w acme:from="scan">4000</stDim:w><stDim:h>3000</stDim:h><stDim:unit>pixel</stDim:unit></mwg-rs:AppliedToDimensions><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`, `acme:from="scan"`},
+		"another field of the Regions": {`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList><mwg-rs:Checked>2024</mwg-rs:Checked></mwg-rs:Regions>`, `<mwg-rs:Checked>2024</mwg-rs:Checked>`},
+	} {
+		keptThroughout(t, name, withTheirs(c.regions), c.kept)
+	}
+	// a note someone put into the regions Archivis itself wrote
+	own, _, err := Merge(nil, turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := strings.Replace(string(own), "<mwg-rs:RegionList>", "<!-- checked by Jo --><mwg-rs:RegionList>", 1)
+	out, _, err := Merge([]byte(noted), Names{Wrote: []string{"Ada"}})
+	if err != nil || len(allRegions(t, out)) != 0 || !strings.Contains(string(out), "<!-- checked by Jo -->") || Bare(out) {
+		t.Errorf("a note in Archivis's own regions: bare %v, %v\n%s", Bare(out), err, out)
+	}
+}
+
+// Regions that hold nothing but what Archivis writes around its own (the
+// list, empty, and the plain dimensions), however another tool laid them
+// out since, go with its last region.
+func TestMergeRemovesRegionsThatHoldNothingElse(t *testing.T) {
+	for name, regions := range map[string]string{
+		"an empty list":                    `<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`,
+		"no list":                          `<mwg-rs:Regions rdf:parseType="Resource"/>`,
+		"whitespace and an empty comment":  "<mwg-rs:Regions rdf:parseType=\"Resource\">\n <!-- -->\n <mwg-rs:RegionList>\n  <rdf:Seq>\n  </rdf:Seq>\n </mwg-rs:RegionList>\n</mwg-rs:Regions>",
+		"dimensions as attributes":         `<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions stDim:w="4000" stDim:h="3000" stDim:unit="pixel"/><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`,
+		"dimensions as elements":           `<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions rdf:parseType="Resource"><stDim:w>4000</stDim:w><stDim:h>3000</stDim:h><stDim:unit>pixel</stDim:unit></mwg-rs:AppliedToDimensions><mwg-rs:RegionList><rdf:Bag></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>`,
+		"all in Descriptions":              `<mwg-rs:Regions><rdf:Description><mwg-rs:AppliedToDimensions><rdf:Description stDim:w="4000" stDim:h="3000" stDim:unit="pixel"/></mwg-rs:AppliedToDimensions><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></rdf:Description></mwg-rs:Regions>`,
+		"a declaration nothing else needs": `<mwg-rs:Regions rdf:parseType="Resource" xmlns:other="urn:other"><mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList></mwg-rs:Regions>`,
+	} {
+		goneWithTheNames(t, name, withTheirs(regions), "Regions")
+	}
+}
+
+// Dimensions already there are brought up to the photo's where they are
+// written, as attributes or as elements. What else that element holds
+// (another tool's attribute, a comment, an element) is kept as it is.
+func TestMergeKeepsWhatElseTheDimensionsHold(t *testing.T) {
+	list := `<mwg-rs:RegionList><rdf:Bag/></mwg-rs:RegionList>`
+	for name, c := range map[string]struct{ dims, want string }{
+		"as attributes": {
+			`<mwg-rs:AppliedToDimensions stDim:w="100" stDim:h="50" stDim:unit="inch" acme:from="scan"><!-- measured by hand --><acme:Note>kept</acme:Note></mwg-rs:AppliedToDimensions>`,
+			`<mwg-rs:AppliedToDimensions stDim:w="4000" stDim:h="3000" stDim:unit="pixel" acme:from="scan"><!-- measured by hand --><acme:Note>kept</acme:Note></mwg-rs:AppliedToDimensions>`},
+		"as elements": {
+			`<mwg-rs:AppliedToDimensions rdf:parseType="Resource" acme:from="scan"><!-- measured by hand --><stDim:w>100</stDim:w><stDim:h>50</stDim:h><stDim:unit>inch</stDim:unit><acme:Note>kept</acme:Note></mwg-rs:AppliedToDimensions>`,
+			`<mwg-rs:AppliedToDimensions rdf:parseType="Resource" acme:from="scan"><!-- measured by hand --><stDim:w>4000</stDim:w><stDim:h>3000</stDim:h><stDim:unit>pixel</stDim:unit><acme:Note>kept</acme:Note></mwg-rs:AppliedToDimensions>`},
+		"in a Description": {
+			`<mwg-rs:AppliedToDimensions acme:from="scan"><!-- measured by hand --><rdf:Description stDim:w="100" stDim:h="50" stDim:unit="pixel" acme:by="Jo"><!-- twice --></rdf:Description></mwg-rs:AppliedToDimensions>`,
+			`<mwg-rs:AppliedToDimensions acme:from="scan"><!-- measured by hand --><rdf:Description stDim:w="4000" stDim:h="3000" stDim:unit="pixel" acme:by="Jo"><!-- twice --></rdf:Description></mwg-rs:AppliedToDimensions>`},
+		"an element with a comment in it": {
+			`<mwg-rs:AppliedToDimensions rdf:parseType="Resource"><stDim:w><!-- wide -->100</stDim:w><stDim:h>50</stDim:h><stDim:unit>pixel</stDim:unit></mwg-rs:AppliedToDimensions>`,
+			`<mwg-rs:AppliedToDimensions rdf:parseType="Resource"><stDim:w><!-- wide -->4000</stDim:w><stDim:h>3000</stDim:h><stDim:unit>pixel</stDim:unit></mwg-rs:AppliedToDimensions>`},
+		"one of them missing": {
+			`<mwg-rs:AppliedToDimensions acme:from="scan" stDim:w="100" stDim:h="50"/>`,
+			`<mwg-rs:AppliedToDimensions acme:from="scan" stDim:w="4000" stDim:h="3000" stDim:unit="pixel"/>`},
+	} {
+		side := withTheirs(`<mwg-rs:Regions rdf:parseType="Resource">` + c.dims + list + `</mwg-rs:Regions>`)
+		keptThroughout(t, name, side, c.want)
+		// read as the photo's by whoever reads the sidecar next
+		if in, _, err := Merge([]byte(side), turned(ada)); err == nil {
+			doc, _ := parseDoc(in)
+			if wd, ht := dims(doc.find(func(e *xel) bool { return e.is(nsMWGRS, "AppliedToDimensions") })); wd != 4000 || ht != 3000 {
+				t.Errorf("%s: read back as %d by %d:\n%s", name, wd, ht, in)
+			}
+		}
+	}
+	// dimensions that are the photo's already are not touched at all
+	same := withTheirs(`<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:AppliedToDimensions rdf:parseType="Resource"><stDim:h> 3000 </stDim:h><stDim:w>4000</stDim:w><stDim:unit>pixel</stDim:unit></mwg-rs:AppliedToDimensions>` + list + `</mwg-rs:Regions>`)
+	if in, _, err := Merge([]byte(same), turned(ada)); err != nil || !strings.Contains(string(in), `<stDim:h> 3000 </stDim:h><stDim:w>4000</stDim:w><stDim:unit>pixel</stDim:unit>`) {
+		t.Errorf("the photo's own dimensions rewritten: %v\n%s", err, in)
+	}
+}
+
+// Taking Archivis's last keyword out leaves what else the keywords property
+// holds: a comment, another tool's attribute or its element, in the
+// property or in its list.
+func TestMergeKeepsWhatElseTheKeywordsHold(t *testing.T) {
+	for name, c := range map[string]struct{ subject, kept string }{
+		"a comment in the property":    {`<dc:subject><!-- from the picture desk --><rdf:Bag/></dc:subject>`, `<!-- from the picture desk -->`},
+		"an attribute on the property": {`<dc:subject acme:source="desk"><rdf:Bag/></dc:subject>`, `acme:source="desk"`},
+		"an element in the property":   {`<dc:subject><rdf:Bag/><acme:Note>kept</acme:Note></dc:subject>`, `<acme:Note>kept</acme:Note>`},
+		"a comment in the list":        {`<dc:subject><rdf:Bag><!-- none yet --></rdf:Bag></dc:subject>`, `<!-- none yet -->`},
+		"an attribute on the list":     {`<dc:subject><rdf:Bag acme:order="as given"/></dc:subject>`, `acme:order="as given"`},
+		"an element in the list":       {`<dc:subject><rdf:Seq><acme:Note>kept</acme:Note></rdf:Seq></dc:subject>`, `<acme:Note>kept</acme:Note>`},
+		"a language on the property":   {`<dc:subject xml:lang="en"><rdf:Bag/></dc:subject>`, `<dc:subject xml:lang="en">`},
+	} {
+		keptThroughout(t, name, withTheirs(c.subject), c.kept)
+	}
+	// a note someone put into the keywords Archivis itself wrote
+	own, _, err := Merge(nil, turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := strings.Replace(string(own), "<dc:subject>", "<dc:subject><!-- checked by Jo -->", 1)
+	out, _, err := Merge([]byte(noted), Names{Wrote: []string{"Ada"}})
+	if s, _ := allKeywords(t, out); err != nil || len(s) != 0 || !strings.Contains(string(out), "<!-- checked by Jo -->") || Bare(out) {
+		t.Errorf("a note in Archivis's own keywords: bare %v, %v\n%s", Bare(out), err, out)
+	}
+}
+
+// A keywords property that holds nothing else goes with Archivis's last
+// keyword.
+func TestMergeRemovesKeywordsThatHoldNothingElse(t *testing.T) {
+	for name, subject := range map[string]string{
+		"an empty list":                    `<dc:subject><rdf:Bag/></dc:subject>`,
+		"an empty sequence":                `<dc:subject><rdf:Seq></rdf:Seq></dc:subject>`,
+		"whitespace and an empty comment":  "<dc:subject>\n <!-- -->\n <rdf:Bag>\n </rdf:Bag>\n</dc:subject>",
+		"a declaration nothing else needs": `<dc:subject xmlns:other="urn:other"><rdf:Bag/></dc:subject>`,
+	} {
+		goneWithTheNames(t, name, withTheirs(subject), "dc:subject")
+	}
+}

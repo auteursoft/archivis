@@ -246,6 +246,95 @@ func hollow(e *xel) bool {
 	return onlyKids(e, func(c *xel) bool { return c.is(nsRDF, "Description") && hollow(c) })
 }
 
+// setField sets a struct's simple field where it is, as an attribute or as
+// a child element, and leaves whatever else the struct and the field hold.
+// One not there is added as the struct's fields are written: asKid, as an
+// element.
+func setField(s *xel, prefix, space, local, value string, asKid bool) {
+	for i := range s.attrs {
+		if a := &s.attrs[i]; a.space == space && a.local == local {
+			if strings.TrimSpace(a.value) != value {
+				a.value = value
+				s.touch()
+			}
+			return
+		}
+	}
+	c := s.child(space, local)
+	switch {
+	case c == nil && asKid:
+		s.add(newEl(prefix, local, nil, xtext(value)))
+	case c == nil:
+		s.attrs = append(s.attrs, xattr{prefix: prefix, local: local, space: space, value: value})
+		s.touch()
+	case c.text() != value:
+		// the value in place of its text, a comment beside it kept
+		var kids []xitem
+		set := false
+		for _, k := range c.kids {
+			if _, t := k.(xtext); !t {
+				kids = append(kids, k)
+			} else if !set {
+				kids, set = append(kids, xtext(value)), true
+			}
+		}
+		if !set {
+			kids = append(kids, xtext(value))
+		}
+		c.kids = kids
+		c.touch()
+	}
+}
+
+// spent reports whether a Regions holds nothing but what Archivis writes
+// around its regions, however another tool laid it out since: a list with
+// nothing in it, and the dimensions alone. Anything else (a comment, another
+// attribute, element or text) is the file's own, and the Regions stays for
+// it.
+func spent(regions *xel) bool {
+	none := func(*xel) bool { return false }
+	return onlyAttrs(regions, nsRDF, "parseType") && onlyKids(regions, func(c *xel) bool {
+		switch {
+		case c.is(nsRDF, "Description"):
+			return spent(c)
+		case c.is(nsMWGRS, "AppliedToDimensions"):
+			return justDims(c)
+		case c.is(nsMWGRS, "RegionList"):
+			return onlyAttrs(c, "", "") && onlyKids(c, func(l *xel) bool {
+				return (l.is(nsRDF, "Bag") || l.is(nsRDF, "Seq")) && onlyAttrs(l, "", "") && onlyKids(l, none)
+			})
+		}
+		return false
+	})
+}
+
+// justDims reports whether a dimensions struct holds its width, height and
+// unit, as attributes or as elements, and nothing else.
+func justDims(e *xel) bool {
+	dim := func(space, local string) bool {
+		return space == nsStDim && (local == "w" || local == "h" || local == "unit")
+	}
+	for _, a := range e.attrs {
+		if a.space != nsXmlns && !(a.space == nsRDF && a.local == "parseType") && !dim(a.space, a.local) {
+			return false
+		}
+	}
+	return onlyKids(e, func(c *xel) bool {
+		if c.is(nsRDF, "Description") {
+			return justDims(c)
+		}
+		if !dim(c.space, c.local) || !onlyAttrs(c, "", "") {
+			return false
+		}
+		for _, k := range c.kids { // its value, and no more
+			if _, t := k.(xtext); !t && !blankItem(k) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func readRegion(li *xel) region {
 	s := structOf(li)
 	r := region{el: li, name: field(s, nsMWGRS, "Name"), typ: field(s, nsMWGRS, "Type")}
@@ -395,7 +484,9 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) (written, others []string) {
 	}
 	w.Faces = names
 	if len(faces) == 0 {
-		if regions != nil && len(theirs) == 0 && len(others) == 0 {
+		// what else the regions hold is the file's: they go only when
+		// nothing but what Archivis writes around its own is left
+		if regions != nil && spent(regions) {
 			regions.parent.remove(regions)
 		}
 		return names, others
@@ -427,8 +518,17 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) (written, others []string) {
 			{prefix: dim, local: "h", space: nsStDim, value: strconv.Itoa(n.Stored[1])},
 			{prefix: dim, local: "unit", space: nsStDim, value: "pixel"}}
 		if applied != nil {
-			applied.attrs, applied.kids = attrs, nil
-			applied.touch()
+			// only its dimensions change, where they are written: what
+			// else it holds is the file's
+			st := structOf(applied)
+			dim = declare(desc, st, nsStDim, dim)
+			_, kids := st.attr(nsRDF, "parseType") // fields are elements
+			for _, c := range st.elems() {
+				kids = kids || c.space == nsStDim
+			}
+			for _, a := range attrs {
+				setField(st, dim, nsStDim, a.local, a.value, kids)
+			}
 		} else {
 			// before the list, as Lightroom writes it
 			info.insertBefore(newEl(declare(desc, info, nsMWGRS, "mwg-rs"), "AppliedToDimensions", attrs), info.child(nsMWGRS, "RegionList"))
@@ -548,7 +648,11 @@ func mergeKeywords(descs []*xel, wanted []string, mayTake func(string) bool, w *
 		present = append(present, name)
 		mine = append(mine, name)
 	}
-	if bag != nil && len(listValues(bag)) == 0 {
+	// what else the keywords hold (a comment, another tool's attribute or
+	// element) is the file's: they go only when nothing at all is left
+	none := func(*xel) bool { return false }
+	if bag != nil && onlyAttrs(bag, "", "") && onlyKids(bag, none) &&
+		onlyAttrs(subject, "", "") && onlyKids(subject, func(c *xel) bool { return c == bag }) {
 		subject.parent.remove(subject)
 	}
 	for _, name := range stay {
