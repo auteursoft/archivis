@@ -152,6 +152,11 @@ func (s *Store) Roots() ([]string, error) {
 // naming its folders re-adds collections removed in the web interface.
 const MetaIndexNamedFolders = "index_named_folders"
 
+// MetaIndexOptions holds the options of the last index run without --only
+// that change what is catalogued (as JSON; see archivis index): a run with
+// --only, as Index now starts one, uses them for any it was not given.
+const MetaIndexOptions = "index_options"
+
 // IPhoneAlbum is the album SetAlbumName and AlbumNames call the Apple
 // Photos libraries' (a root's path is absolute, so never this).
 const IPhoneAlbum = "iphone"

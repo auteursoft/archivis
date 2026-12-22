@@ -1110,7 +1110,12 @@ how many photos it holds, and whether it is there now.
   the storage locations and Archivis's data folder. The nightly index
   picks it up, or press **Index now**.
 - **Index now** runs `archivis index --only FOLDER` on the server in the
-  background. The page shows its progress (the log is in
+  background. It catalogues what the nightly job does: every index run
+  without `--only` records its `--exclude`, `--min-bytes`, `--no-faces`
+  and `--no-match`, and a run with `--only` uses them for any of these it
+  is not given, so a folder the job excludes stays out (its log says
+  which options it took). Until an index has run without `--only` on this
+  version, it uses the defaults. The page shows its progress (the log is in
   `~/.archivis/logs/index-now.log`) and its result. One runs at a time; if
   the nightly index is running, it stops at once and says so.
 - **Change… → It is now at** moves a collection: give its new path. The

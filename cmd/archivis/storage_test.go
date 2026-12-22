@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -169,5 +171,106 @@ func TestFlagsLocations(t *testing.T) {
 	}
 	if err := runFlags(g, []string{"forget", filepath.Join(base, "nope")}); err == nil || !strings.Contains(err.Error(), "not a location") {
 		t.Fatalf("an unknown folder: %v", err)
+	}
+}
+
+// Index now runs index --only COLLECTION with no other options: it
+// catalogues what the last run without --only did, by the options that
+// run recorded (--exclude, --min-bytes), and no folder that run excluded.
+// An option given with --only counts for that run, and nothing a run with
+// --only was given is recorded.
+func TestIndexOnlyUsesTheLastRunsOptions(t *testing.T) {
+	old := loadEngines
+	loadEngines = func(*globals, need, int) (*indexer.Engines, error) { return &indexer.Engines{}, nil }
+	t.Cleanup(func() { loadEngines = old })
+	jpg, err := os.ReadFile(filepath.Join("..", "..", "internal", "imageio", "testdata", "coffee.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := t.TempDir()
+	t.Setenv("ARCHIVIS_DATA", data)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "Archive1")
+	keep, excluded, small := filepath.Join(root, "a.jpg"), filepath.Join(root, "Lightroom Backups", "b.jpg"), filepath.Join(root, "small.jpg")
+	os.MkdirAll(filepath.Dir(excluded), 0o755)
+	big := append(bytes.Clone(jpg), make([]byte, 100<<10)...) // over the job's --min-bytes
+	for p, b := range map[string][]byte{keep: big, excluded: append(bytes.Clone(big), 'b'), small: jpg} {
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if int64(len(jpg)) < 4096 || len(jpg) >= len(big) {
+		t.Fatalf("the test image is %d bytes: not between the default --min-bytes and the job's", len(jpg))
+	}
+	g := &globals{data: data}
+	catalogued := func() []string {
+		t.Helper()
+		var got []string
+		withStore(t, g, func(st *store.Store) {
+			for _, p := range []string{keep, excluded, small} {
+				if k, err := st.Lookup(p); err != nil {
+					t.Fatal(err)
+				} else if k != nil {
+					got = append(got, filepath.Base(p))
+				}
+			}
+		})
+		return got
+	}
+	// the nightly job
+	job := []string{"--exclude", "Lightroom Backups", "--min-bytes", fmt.Sprint(len(big)), "--no-match", root}
+	if err := runIndex(g, job); err != nil {
+		t.Fatal(err)
+	}
+	if got := catalogued(); !reflect.DeepEqual(got, []string{"a.jpg"}) {
+		t.Fatalf("the job catalogued %v", got)
+	}
+	var recorded string
+	withStore(t, g, func(st *store.Store) { recorded = st.GetMeta(store.MetaIndexOptions) })
+	// Index now
+	if err := runIndex(g, []string{"--only", root}); err != nil {
+		t.Fatal(err)
+	}
+	if got := catalogued(); !reflect.DeepEqual(got, []string{"a.jpg"}) {
+		t.Fatalf("index --only catalogued %v: what the job excludes, or skips for its size, was catalogued", got)
+	}
+	// an option given with --only counts, for that run; the others stay the job's
+	if err := runIndex(g, []string{"--only", root, "--min-bytes", "4096"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := catalogued(); !reflect.DeepEqual(got, []string{"a.jpg", "small.jpg"}) {
+		t.Fatalf("index --only --min-bytes 4096 catalogued %v", got)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if now := st.GetMeta(store.MetaIndexOptions); now != recorded || recorded == "" {
+			t.Fatalf("a run with --only recorded its options: %q, was %q", now, recorded)
+		}
+	})
+	if err := runIndex(g, []string{"--only", root, "--exclude", "nothing here"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := catalogued(); !reflect.DeepEqual(got, []string{"a.jpg", "b.jpg", "small.jpg"}) {
+		t.Fatalf("index --only --exclude (another) catalogued %v", got)
+	}
+}
+
+// Each option not given with --only is the last run's; one given stays.
+func TestIndexOptionsFill(t *testing.T) {
+	last := indexOptions{Exclude: []string{"Lightroom Backups", "*.tmp"}, MinBytes: 100000, NoFaces: true}
+	o := indexOptions{MinBytes: 4096}
+	used := o.fill(last, nil)
+	if !reflect.DeepEqual(o, last) {
+		t.Fatalf("nothing given: %+v", o)
+	}
+	if got := strings.Join(used, " "); got != `--exclude "Lightroom Backups" --exclude "*.tmp" --min-bytes 100000 --no-faces` {
+		t.Fatalf("said: %s", got)
+	}
+	o = indexOptions{Exclude: []string{"raw"}, MinBytes: 4096, NoMatch: true}
+	o.fill(last, map[string]bool{"exclude": true, "min-bytes": true, "no-faces": true, "no-match": true})
+	if !reflect.DeepEqual(o, indexOptions{Exclude: []string{"raw"}, MinBytes: 4096, NoMatch: true}) {
+		t.Fatalf("all given: %+v", o)
 	}
 }

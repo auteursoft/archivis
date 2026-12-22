@@ -534,7 +534,9 @@ func tailLines(path string, n int) []string {
 }
 
 // IndexCommandFor makes the command Index now runs for a collection: the
-// program exe's index --only DIR, with the global options given.
+// program exe's index --only DIR, with the global options given. What it
+// catalogues (--exclude, --min-bytes) it takes from the last index run
+// without --only, which recorded it.
 func IndexCommandFor(exe string, global []string) func(dir string) *exec.Cmd {
 	return func(dir string) *exec.Cmd {
 		args := append([]string{"index", "--only", dir}, global...)

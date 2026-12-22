@@ -211,6 +211,10 @@ func (g *globals) modelOptions(opts ml.Options) (faces, clip ml.Options) {
 	return faces, clip
 }
 
+// loadEngines loads the models an index run asks for (a variable so tests
+// can run one without them).
+var loadEngines = (*globals).engines
+
 // engines loads the requested models.
 func (g *globals) engines(n need, workers int) (*indexer.Engines, error) {
 	lib := g.ortLib
@@ -387,7 +391,7 @@ func runIndex(g *globals, args []string) error {
 	minBytes := fs.Int64("min-bytes", 4096, "skip files smaller than this many bytes (icons, tiny thumbnails)")
 	backfill := fs.Duration("backfill", 0, "afterwards, spend up to this long (e.g. 2h) scoring photos indexed before MUSIQ was installed (archivis quality backfill does them all at once)")
 	applyFl := fs.Bool("apply-flags", false, "afterwards, move the photos admins flagged for slow storage or deletion to the locations set with archivis flags (nothing, with a note, if a location is not set or its drive is not there)")
-	only := fs.String("only", "", "index just this collection (one of those archivis roots lists); the Storage page's Index now runs this")
+	only := fs.String("only", "", "index just this collection (one of those archivis roots lists), with the --exclude, --min-bytes, --no-faces and --no-match of the last run without --only for any of them not given; the Storage page's Index now runs this")
 	prune := fs.Bool("prune", false, "afterwards, remove photos deleted from these folders from the catalogue; only when every folder is there and not empty (an unmounted drive's is not) before and after the run, and the run read and recorded everything; else an error says why and nothing is removed")
 	g.register(fs)
 	roots := parseInterleaved(fs, args)
@@ -404,6 +408,21 @@ func runIndex(g *globals, args []string) error {
 			return err
 		}
 		roots = []string{c}
+		// catalogued as the last run without --only did, which Index now
+		// knows nothing of: what the nightly job excludes stays out
+		last, err := recordedIndexOptions(g.data)
+		if err != nil {
+			return err
+		}
+		if last != nil {
+			given := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+			o := indexOptions{Exclude: excludes, MinBytes: *minBytes, NoFaces: *noFaces, NoMatch: *noMatch}
+			if used := o.fill(*last, given); len(used) > 0 {
+				fmt.Fprintf(os.Stderr, "with the options of the last run without --only: %s\n", strings.Join(used, " "))
+			}
+			excludes, *minBytes, *noFaces, *noMatch = o.Exclude, o.MinBytes, o.NoFaces, o.NoMatch
+		}
 	case !named:
 		rs, err := recordedCollections(g.data)
 		if err != nil {
@@ -444,7 +463,7 @@ func runIndex(g *globals, args []string) error {
 	}
 	release := sync.OnceFunc(unlock)
 	defer release()
-	eng, err := g.engines(need{faces: !*noFaces, clip: true, musiq: true}, *workers)
+	eng, err := loadEngines(g, need{faces: !*noFaces, clip: true, musiq: true}, *workers)
 	if err != nil {
 		return err
 	}
@@ -460,6 +479,10 @@ func runIndex(g *globals, args []string) error {
 		// a job that names its folders re-adds those removed on the
 		// Storage page, and misses those added there: the page says so
 		cat.Store.SetMeta(store.MetaIndexNamedFolders, map[bool]string{true: strings.Join(asked, "\n"), false: ""}[named])
+		// and what it catalogues, for a run with --only to do the same
+		if err := recordIndexOptions(cat.Store, indexOptions{Exclude: excludes, MinBytes: *minBytes, NoFaces: *noFaces, NoMatch: *noMatch}); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: recording this run's options for Index now: %v\n", err)
+		}
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -506,6 +529,77 @@ func runIndex(g *globals, args []string) error {
 	st, _ := cat.Store.Stats()
 	fmt.Fprintf(os.Stderr, "catalogue: %d photos, %d faces, %d people\n", st.Photos, st.Faces, st.People)
 	return nil
+}
+
+// indexOptions are the index options that change what is catalogued:
+// which files (--exclude, --min-bytes), their faces (--no-faces) and the
+// names put on them (--no-match). A run without --only records its own
+// (store.MetaIndexOptions).
+type indexOptions struct {
+	Exclude  []string `json:"exclude"`
+	MinBytes int64    `json:"min_bytes"`
+	NoFaces  bool     `json:"no_faces"`
+	NoMatch  bool     `json:"no_match"`
+}
+
+// fill takes from last each option that was not given on the command line
+// (given, by flag name), and returns those it took that say something, as
+// they would be written there.
+func (o *indexOptions) fill(last indexOptions, given map[string]bool) []string {
+	var used []string
+	if !given["exclude"] {
+		o.Exclude = last.Exclude
+		for _, e := range last.Exclude {
+			used = append(used, "--exclude", strconv.Quote(e))
+		}
+	}
+	if !given["min-bytes"] {
+		o.MinBytes = last.MinBytes
+		used = append(used, "--min-bytes", strconv.FormatInt(last.MinBytes, 10))
+	}
+	if !given["no-faces"] {
+		if o.NoFaces = last.NoFaces; o.NoFaces {
+			used = append(used, "--no-faces")
+		}
+	}
+	if !given["no-match"] {
+		if o.NoMatch = last.NoMatch; o.NoMatch {
+			used = append(used, "--no-match")
+		}
+	}
+	return used
+}
+
+func recordIndexOptions(st *store.Store, o indexOptions) error {
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return st.SetMeta(store.MetaIndexOptions, string(b))
+}
+
+// recordedIndexOptions are the options the last index run without --only
+// recorded in the catalogue in data (nil if none has), read without
+// creating one.
+func recordedIndexOptions(data string) (*indexOptions, error) {
+	db := indexer.Layout{Dir: data}.DB()
+	if _, err := os.Stat(db); err != nil {
+		return nil, nil
+	}
+	st, err := store.Open(db)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	v := st.GetMeta(store.MetaIndexOptions)
+	if v == "" {
+		return nil, nil
+	}
+	var o indexOptions
+	if err := json.Unmarshal([]byte(v), &o); err != nil {
+		return nil, fmt.Errorf("the index options recorded by the last run can't be read (%v): give --exclude and --min-bytes with --only, or run archivis index without --only first", err)
+	}
+	return &o, nil
 }
 
 type multiFlag []string
