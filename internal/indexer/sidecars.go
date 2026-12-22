@@ -47,6 +47,9 @@ type SidecarResult struct {
 	Kept    []SidecarNote
 	Skipped []SidecarNote // not written now, and why (its file not there, …)
 	Failed  []SidecarNote
+	// names Archivis wrote before into a sidecar two photos share, left in
+	// it: whose they are can't be told
+	Left []SidecarNote
 }
 
 // folder lists a folder's files, once for the photos in it, which
@@ -137,13 +140,49 @@ func (f *folder) sweep(dir string, dry bool, logf func(string, ...any)) {
 	}
 }
 
+// mayShare reports whether the photo at path may have its names in NAME.xmp,
+// the sidecar every photo of its name shares (as the reader reads it): only
+// if no other photo's names would go there too, for one sidecar is never
+// written for two photos (the second's write would take out the first's
+// names). So not if NAME.xmp is another photo's own NAME.EXT.xmp (X.NEF.xmp,
+// for X.NEF.jpg beside X.NEF); nor if another photo in the folder has the
+// name (a.jpg and a.png): except that the one raw file among them has
+// NAME.xmp, as Lightroom, Capture One and Photo Mechanic keep it, and the
+// others leave it to that file.
+func mayShare(path string, f *folder) bool {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	fold, raw := foldsCase(path), imageio.IsRawPath(path)
+	for _, n := range f.list(dir) {
+		if n == base || (fold && strings.EqualFold(n, base)) || !imageio.IsImagePath(n) {
+			continue
+		}
+		if strings.EqualFold(n, stem) {
+			return false // NAME.xmp is that photo's own
+		}
+		if strings.EqualFold(strings.TrimSuffix(n, filepath.Ext(n)), stem) && (!raw || imageio.IsRawPath(n)) {
+			return false
+		}
+	}
+	return true
+}
+
+// writes reports whether side, a sidecar beside the photo at path, is one
+// Archivis writes the photo's names into: its own NAME.EXT.xmp, or NAME.xmp
+// where the photo may have it (mayShare).
+func writes(side, path string, f *folder) bool {
+	return strings.EqualFold(filepath.Base(side), filepath.Base(path)+".xmp") || mayShare(path, f)
+}
+
 // sidecarFor is the sidecar to write a photo's names into: the one it has,
 // found as the reader finds it (xmp.Sidecars: NAME.EXT.xmp, else NAME.xmp,
 // as named), by the name it has on disk (macOS and Windows find a file
 // under any case: writing keeps its own name); else a new NAME.xmp for a
 // raw file (as Lightroom, Capture One and Photo Mechanic name them) and
-// NAME.EXT.xmp for others (as digiKam and darktable do). A JPEG beside a raw
-// file of the same name leaves NAME.xmp to the raw file.
+// NAME.EXT.xmp for others (as digiKam and darktable do). NAME.xmp is only
+// for a photo that may have it (mayShare): a JPEG beside a raw file of the
+// same name leaves it to the raw file, and two other photos of one name
+// each have their own NAME.EXT.xmp.
 func sidecarFor(path string, f *folder) string {
 	dir, base := filepath.Dir(path), filepath.Base(path)
 	names := f.list(dir)
@@ -179,12 +218,8 @@ func sidecarFor(path string, f *folder) string {
 		}
 	}
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	// a raw file of this name beside it: NAME.xmp is that file's (and two
-	// raw files can't share one)
-	for _, n := range names {
-		if n != base && strings.EqualFold(strings.TrimSuffix(n, filepath.Ext(n)), stem) && imageio.IsRawPath(n) {
-			return path + ".xmp"
-		}
+	if !mayShare(path, f) {
+		return path + ".xmp"
 	}
 	for _, s := range []string{stem + ".xmp", stem + ".XMP"} {
 		if shared := onDisk(s); shared != "" {
@@ -310,7 +345,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	// and as Archivis left it. One another program saved since (its size
 	// or date are not those noted at the write) is looked into: Archivis's
 	// names may no longer be in it
-	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path)
+	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path) && writes(c.Sidecar, c.Path, f)
 	same := digest == c.Digest && (c.Digest == "" || recorded)
 	if same && (c.Digest == "" || asLeft(c)) {
 		res.Unchanged++
@@ -353,9 +388,18 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	if !dry {
 		f.back = nil
 	}
-	// the one written before, if it is there (or would be put back)
+	// the one written before, if it is there (or would be put back), and
+	// still this photo's to write. One it shares with another photo now
+	// (NAME.xmp, written while it was the only photo of its name) is not:
+	// its names are taken out of it, and go into a sidecar of its own
 	side := c.Sidecar
-	if side == "" || !besidePhoto(side, c.Path) || !(regular(side) || f.back[side] != "") {
+	if side != "" && besidePhoto(side, c.Path) && regular(side) && !writes(side, c.Path, f) {
+		if ok, err := takeOutOfShared(st, c, side, f, dry, res, logf); err != nil || !ok {
+			return err
+		}
+		side = ""
+	}
+	if side == "" || !besidePhoto(side, c.Path) || !(regular(side) || f.back[side] != "") || !writes(side, c.Path, f) {
 		side = sidecarFor(c.Path, f)
 	}
 	var before []byte
@@ -470,6 +514,91 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		return st.SetFileMeta(c.ID, m)
 	}
 	return nil
+}
+
+// takeOutOfShared takes a photo's names out of shared, the NAME.xmp Archivis
+// wrote them into while the photo was the only one of its name, and which
+// another photo shares now: those that can be told to be this photo's (they
+// are recorded as written for it, and for no other photo). A name another
+// photo is recorded as having written there too is left in it, and noted;
+// what another photo wrote stays, mark and all. It reports whether the
+// photo's names can go into its own sidecar now (if not, why is noted, and
+// it is tried again next time).
+func takeOutOfShared(st *store.Store, c store.SidecarPhoto, shared string, f *folder, dry bool, res *SidecarResult, logf func(string, ...any)) (bool, error) {
+	note := func(to *[]SidecarNote, why string, args ...any) {
+		*to = append(*to, SidecarNote{c.Path, fmt.Sprintf(why, args...)})
+	}
+	others, err := st.SidecarSharers(shared, c.ID)
+	if err != nil {
+		return false, err
+	}
+	fi, err := os.Lstat(shared)
+	if err != nil || !fi.Mode().IsRegular() {
+		return true, nil // gone meanwhile
+	}
+	if fi.Size() > xmp.MaxSidecar {
+		note(&res.Failed, "%s, which another photo shares now, is over 16 MB: left alone", shared)
+		return false, nil
+	}
+	before, err := os.ReadFile(shared)
+	if err != nil {
+		note(&res.Failed, "%s, which another photo shares now, can't be read: %v", shared, err)
+		return false, nil
+	}
+	if len(bytes.TrimSpace(before)) == 0 {
+		return true, nil // nothing in it
+	}
+	in, _, err := xmp.Ours(before)
+	if err != nil {
+		note(&res.Failed, "%s, which another photo shares now, can't be read as XMP (%v): left alone", shared, err)
+		return false, nil
+	}
+	var take, took, left []string
+	for _, n := range c.Names {
+		switch {
+		case !slices.Contains(others, n):
+			if take = append(take, n); slices.Contains(in, n) {
+				took = append(took, n)
+			}
+		case slices.Contains(in, n):
+			left = append(left, n)
+		}
+	}
+	what := strings.Join(took, ", ")
+	if what == "" {
+		what = "this photo's keywords"
+	}
+	if len(left) > 0 {
+		note(&res.Left, "%s, written into %s before, is left in it: another photo shares that sidecar now and is recorded as having written the name too, so whose it is can't be told", strings.Join(left, ", "), filepath.Base(shared))
+	}
+	after, _, err := xmp.Merge(before, xmp.Names{Wrote: take, Shared: true})
+	if err != nil {
+		note(&res.Failed, "%s, which another photo shares now, can't be read as XMP (%v): left alone", shared, err)
+		return false, nil
+	}
+	if string(after) == string(before) {
+		return true, nil // nothing of this photo's in it
+	}
+	if readOnly(fi) {
+		note(&res.Left, "%s, written into %s before, is left in it: another photo shares that sidecar now, and it is read-only", what, filepath.Base(shared))
+		return true, nil
+	}
+	if dry {
+		logf("would take %s out of %s: another photo shares it now, and each one's names go into its own sidecar\n", what, shared)
+		return true, nil
+	}
+	f.forget()
+	if xmp.Bare(after) { // one Archivis made, emptied
+		err = removeAsRead(shared, fi, before)
+	} else {
+		err = writeOver(shared, after, fi, before, 0)
+	}
+	if err != nil {
+		note(&res.Failed, "%s, which another photo shares now, can't be written: %v", shared, err)
+		return false, nil
+	}
+	logf("took %s out of %s: another photo shares it now, and each one's names go into its own sidecar\n", what, shared)
+	return true, nil
 }
 
 // asLeft reports whether the photo's recorded sidecar has the size and date

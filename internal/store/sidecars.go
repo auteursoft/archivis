@@ -108,6 +108,25 @@ func (s *Store) SidecarLeftAs(id, size, mtime int64) error {
 	return err
 }
 
+// SidecarSharers are the names that photos other than id are recorded as
+// having written into sidecar (none: no other photo wrote into it).
+func (s *Store) SidecarSharers(sidecar string, id int64) ([]string, error) {
+	rows, err := s.DB.Query(`SELECT names FROM sidecar_state WHERE sidecar = ? AND photo_id != ?`, sidecar, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var names string
+		if err := rows.Scan(&names); err != nil {
+			return nil, err
+		}
+		out = append(out, splitNames(names)...)
+	}
+	return out, rows.Err()
+}
+
 // SidecarWritten is what Archivis last wrote into a photo's sidecar.
 type SidecarWritten struct {
 	Sidecar string

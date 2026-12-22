@@ -119,5 +119,6 @@ func sidecarReport(w io.Writer, res indexer.SidecarResult, verb string) {
 	}
 	list("names the files already give otherwise, so not written", res.Kept, 20)
 	list("not written now", res.Skipped, 20)
+	list("left in a sidecar two photos share", res.Left, 20)
 	list("failed", res.Failed, 50)
 }

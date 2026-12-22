@@ -53,7 +53,9 @@ func TestSidecarFor(t *testing.T) {
 		}
 	}
 	touch("A.CR2", "B.JPG", "C.CR2", "C.JPG", "D.JPG", "D.JPG.xmp", "E.jpg", "E.xmp", "F.jpg", "F.NEF", "F.xmp",
-		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP", "J.JPG", "j.jpg.xmp", "K.jpg", "k.cr2")
+		"G.CR2", "G.DNG", "H[1].jpg", "H[1].NEF", "I.heic", "I.XMP", "J.JPG", "j.jpg.xmp", "K.jpg", "k.cr2",
+		"L.jpg", "L.png", "L.xmp", "M.NEF", "M.NEF.jpg", "M.NEF.xmp", "N.NEF", "N.NEF.dng", "O.tif", "O.HEIC", "O.XMP",
+		"P.jpg", "P.txt", "P.xmp", "Q.CR2", "Q.xmp", "Q.jpg", "Q.png")
 	// a disk that finds a file under any case (macOS, Windows) finds
 	// j.jpg.xmp as J.JPG.xmp, as the reader does; another does not
 	jSidecar := "J.JPG.xmp"
@@ -74,6 +76,20 @@ func TestSidecarFor(t *testing.T) {
 		"I.heic":   "I.XMP",        // by its name on disk
 		"J.JPG":    jSidecar,       // as the reader finds it: in any case where the disk finds it so
 		"K.jpg":    "K.jpg.xmp",    // a raw file of its name in another case
+		// one sidecar is never two photos': NAME.xmp is not written for
+		// either of two that would share it
+		"L.jpg":     "L.jpg.xmp",
+		"L.png":     "L.png.xmp",
+		"O.tif":     "O.tif.xmp",
+		"O.HEIC":    "O.HEIC.xmp",
+		"M.NEF":     "M.NEF.xmp",     // its own
+		"M.NEF.jpg": "M.NEF.jpg.xmp", // M.NEF.xmp is the raw file's own, not this one's NAME.xmp
+		"N.NEF":     "N.xmp",
+		"N.NEF.dng": "N.NEF.dng.xmp", // a raw file's NAME.xmp would be N.NEF's own
+		"P.jpg":     "P.xmp",         // a file that is no photo shares nothing
+		"Q.CR2":     "Q.xmp",         // the one raw file of its name has NAME.xmp, whatever else has the name
+		"Q.jpg":     "Q.jpg.xmp",
+		"Q.png":     "Q.png.xmp",
 	} {
 		var f folder
 		if got := sidecarFor(filepath.Join(dir, photo), &f); got != filepath.Join(dir, want) {
@@ -1289,6 +1305,194 @@ func TestWriteSidecarsAfterAnotherProgramSavedIt(t *testing.T) {
 		save(t, side, theirSidecar)
 		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
 			t.Fatalf("saved without the names: %+v", res)
+		}
+	})
+}
+
+// fakeNEF is a file read as a raw file's (by its name) that holds a JPEG.
+const fakeNEF = "../imageio/testdata/coffee.jpg"
+
+// hide takes a catalogued photo's file out of its folder, and returns a
+// function that puts it back.
+func (r *sidecarRig) hide(name string) func() {
+	r.t.Helper()
+	away := filepath.Join(r.t.TempDir(), "away")
+	if err := os.Rename(r.path(name), away); err != nil {
+		r.t.Fatal(err)
+	}
+	return func() {
+		r.t.Helper()
+		if err := os.Rename(away, r.path(name)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+// Two photos never share a sidecar Archivis writes: where two photos of one
+// name (a.jpg and a.png; a raw file and the JPEG exported as NAME.NEF.jpg)
+// would both write NAME.xmp, each one's names go into its own NAME.EXT.xmp,
+// so neither's write takes out the other's.
+func TestWriteSidecarsTwoPhotosOfOneName(t *testing.T) {
+	t.Run("a.jpg and a.png", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg", "a.png": "../imageio/testdata/coffee.jpg"}, 300, 400)
+		os.WriteFile(r.path("a.xmp"), []byte(theirSidecar), 0o644)
+		r.label("a.jpg", "Ada", 0)
+		r.label("a.png", "Bob", 0)
+		for i := 0; i < 2; i++ { // a second run changes nothing
+			res := r.write(SidecarOptions{})
+			if (i == 0 && len(res.Written) != 2) || (i == 1 && res.Unchanged != 2) || len(res.Failed) != 0 {
+				t.Fatalf("run %d: %+v", i, res)
+			}
+			if jpg, png := read(t, r.path("a.jpg.xmp")), read(t, r.path("a.png.xmp")); !strings.Contains(jpg, "<mwg-rs:Name>Ada</mwg-rs:Name>") || strings.Contains(jpg, "Bob") ||
+				!strings.Contains(png, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(png, "Ada") {
+				t.Fatalf("run %d:\n%s\n%s", i, jpg, png)
+			}
+			if read(t, r.path("a.xmp")) != theirSidecar {
+				t.Fatalf("run %d: the shared sidecar was written:\n%s", i, read(t, r.path("a.xmp")))
+			}
+		}
+	})
+	t.Run("a raw file and its export", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"X.NEF": fakeNEF, "X.NEF.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		os.WriteFile(r.path("X.NEF.xmp"), []byte(theirSidecar), 0o644)
+		r.label("X.NEF", "Ada", 0)
+		r.label("X.NEF.jpg", "Bob", 0)
+		for i := 0; i < 2; i++ {
+			res := r.write(SidecarOptions{})
+			if (i == 0 && len(res.Written) != 2) || (i == 1 && res.Unchanged != 2) || len(res.Failed) != 0 {
+				t.Fatalf("run %d: %+v", i, res)
+			}
+			raw, jpg := read(t, r.path("X.NEF.xmp")), read(t, r.path("X.NEF.jpg.xmp"))
+			if !strings.Contains(raw, "<mwg-rs:Name>Ada</mwg-rs:Name>") || strings.Contains(raw, "Bob") || !strings.Contains(raw, `xmp:Rating="5"`) ||
+				!strings.Contains(jpg, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(jpg, "Ada") {
+				t.Fatalf("run %d:\n%s\n%s", i, raw, jpg)
+			}
+		}
+	})
+}
+
+// A photo whose names Archivis wrote into NAME.xmp while it was the only
+// photo of that name, and which now shares the name with another, has its
+// names moved to its own sidecar: taken out of the shared one where they
+// can be told to be this photo's (they are recorded as written for it, and
+// for no other photo), left there and said where they can't.
+func TestWriteSidecarsOutOfASharedSidecar(t *testing.T) {
+	// a.jpg's Ada written into a.xmp, then a.png is there too
+	rig := func(t *testing.T) (*sidecarRig, string) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg", "a.png": "../imageio/testdata/coffee.jpg"}, 300, 400)
+		shared := r.path("a.xmp")
+		os.WriteFile(shared, []byte(theirSidecar), 0o644)
+		back := r.hide("a.png")
+		r.label("a.jpg", "Ada", 0)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || res.Written[0] != shared || !strings.Contains(read(t, shared), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("the only photo of its name: %+v", res)
+		}
+		back()
+		return r, shared
+	}
+	theirsAlone := func(t *testing.T, shared string) {
+		t.Helper()
+		if got := read(t, shared); !strings.Contains(got, `xmp:Rating="5"`) || strings.Contains(got, "Ada") || strings.Contains(got, "Bob") || strings.Contains(got, "archivis") {
+			t.Fatalf("the shared sidecar:\n%s", got)
+		}
+	}
+	t.Run("moved to its own", func(t *testing.T) {
+		r, shared := rig(t)
+		r.label("a.png", "Bob", 0)
+		was := read(t, shared)
+		if res := r.write(SidecarOptions{DryRun: true}); len(res.Failed) != 0 || read(t, shared) != was || regular(r.path("a.jpg.xmp")) || regular(r.path("a.png.xmp")) {
+			t.Fatalf("dry: %+v", res)
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || w.Sidecar != shared {
+			t.Fatalf("dry: recorded %+v", w)
+		}
+		res := r.write(SidecarOptions{})
+		if len(res.Failed) != 0 || len(res.Left) != 0 {
+			t.Fatalf("%+v", res)
+		}
+		theirsAlone(t, shared)
+		if jpg, png := read(t, r.path("a.jpg.xmp")), read(t, r.path("a.png.xmp")); !strings.Contains(jpg, "<mwg-rs:Name>Ada</mwg-rs:Name>") || strings.Contains(jpg, "Bob") ||
+			!strings.Contains(png, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(png, "Ada") {
+			t.Fatalf("%s\n%s", jpg, png)
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || w.Sidecar != r.path("a.jpg.xmp") || len(w.Names) != 1 {
+			t.Fatalf("recorded %+v", w)
+		}
+		if res := r.write(SidecarOptions{}); res.Unchanged != 2 || len(res.Written) != 0 {
+			t.Fatalf("again: %+v", res)
+		}
+	})
+	t.Run("a remove", func(t *testing.T) {
+		r, shared := rig(t)
+		if res := r.write(SidecarOptions{Remove: true}); len(res.Failed) != 0 {
+			t.Fatalf("%+v", res)
+		}
+		theirsAlone(t, shared)
+		if n, _ := r.st.SidecarsWritten(); n != 0 || regular(r.path("a.jpg.xmp")) {
+			t.Fatalf("%d still recorded", n)
+		}
+	})
+	t.Run("whose name it is can't be told", func(t *testing.T) {
+		r, shared := rig(t)
+		// as before Archivis kept two photos apart: both recorded as having
+		// written Ada into the one sidecar
+		if err := r.st.RecordSidecar(r.ids["a.png"], shared, "before", []string{"Ada"}); err != nil {
+			t.Fatal(err)
+		}
+		r.label("a.png", "Ada", 0)
+		res := r.write(SidecarOptions{})
+		if len(res.Failed) != 0 || len(res.Left) != 1 || !strings.Contains(res.Left[0].Why, "Ada") || !strings.Contains(res.Left[0].Why, "a.xmp") {
+			t.Fatalf("%+v", res)
+		}
+		// the first to come left it; for the second it is the only one
+		// recorded there, and its own
+		theirsAlone(t, shared)
+		for _, own := range []string{"a.jpg.xmp", "a.png.xmp"} {
+			if !strings.Contains(read(t, r.path(own)), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+				t.Fatalf("%s lacks the name", own)
+			}
+		}
+	})
+	t.Run("the other photo's are left in it", func(t *testing.T) {
+		r, shared := rig(t)
+		// both photos' names in the one sidecar, each recorded as its own
+		faces := []xmp.Face{{Name: "Ada", Stored: xmp.Box{X: 0.5, Y: 0.1, W: 0.3, H: 0.2}}, {Name: "Bob", Stored: xmp.Box{X: 0.1, Y: 0.6, W: 0.1, H: 0.1}}}
+		both, _, err := xmp.Merge([]byte(theirSidecar), xmp.Names{Faces: faces, Stored: [2]int{300, 400}, Shown: [2]int{300, 400}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(shared, both, 0o644)
+		if err := r.st.RecordSidecar(r.ids["a.png"], shared, "before", []string{"Bob"}); err != nil {
+			t.Fatal(err)
+		}
+		r.label("a.png", "Bob", 0)
+		// as each is taken out, the other's is still there, and marked
+		var seen []string
+		res := r.write(SidecarOptions{Logf: func(string, ...any) {
+			if b, err := os.ReadFile(shared); err == nil {
+				seen = append(seen, string(b))
+			}
+		}})
+		if len(res.Failed) != 0 || len(res.Left) != 0 {
+			t.Fatalf("%+v", res)
+		}
+		one := false
+		for _, b := range seen {
+			ada, bob := strings.Contains(b, "<mwg-rs:Name>Ada</mwg-rs:Name>"), strings.Contains(b, "<mwg-rs:Name>Bob</mwg-rs:Name>")
+			if ada != bob {
+				one = true
+				if !strings.Contains(b, "<archivis:Written>True</archivis:Written>") || strings.Count(b, "<rdf:li>Ada</rdf:li>")+strings.Count(b, "<rdf:li>Bob</rdf:li>") != 2 {
+					t.Fatalf("the other photo's name lost its mark or its keyword:\n%s", b)
+				}
+			}
+		}
+		if !one {
+			t.Fatalf("never one without the other: %d looks", len(seen))
+		}
+		theirsAlone(t, shared)
+		if jpg, png := read(t, r.path("a.jpg.xmp")), read(t, r.path("a.png.xmp")); !strings.Contains(jpg, "<mwg-rs:Name>Ada</mwg-rs:Name>") || strings.Contains(jpg, "Bob") ||
+			!strings.Contains(png, "<mwg-rs:Name>Bob</mwg-rs:Name>") || strings.Contains(png, "Ada") {
+			t.Fatalf("%s\n%s", jpg, png)
 		}
 	})
 }

@@ -495,3 +495,38 @@ func TestMergeKeepsAMarkedRegionRenamedElsewhere(t *testing.T) {
 		t.Fatalf("written now, not recorded: %v\n%s", err, again)
 	}
 }
+
+// One photo's names are taken out of a sidecar that another photo wrote its
+// names into too (Names.Shared): the other's regions and keywords stay,
+// mark and all, and are not taken for the file's own.
+func TestMergeTakesOnePhotosNamesOutOfASharedSidecar(t *testing.T) {
+	out, _, err := Merge(nil, turned(ada, bob))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, _, err := Merge(out, Names{Wrote: []string{"Ada"}, Shared: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs := allRegions(t, one); len(rs) != 1 || rs[0].name != "Bob" || !rs[0].ours || !sameBox(rs[0].area, bob.Stored) {
+		t.Fatalf("%+v\n%s", rs, one)
+	}
+	if s, a := allKeywords(t, one); !reflect.DeepEqual(s, []string{"Bob"}) || !reflect.DeepEqual(a, []string{"Bob"}) {
+		t.Fatalf("keywords %q, added %q", s, a)
+	}
+	if m, err := ParsePacket(one); err != nil || !m.Empty() {
+		t.Fatalf("the other photo's read as the file's own: %+v %v", m, err)
+	}
+	// a name not there to take: nothing changes
+	if same, _, err := Merge(one, Names{Wrote: []string{"Ada"}, Shared: true}); err != nil || string(same) != string(one) {
+		t.Fatalf("changed: %v\n%s", err, same)
+	}
+	none, _, err := Merge(one, Names{Wrote: []string{"Bob"}, Shared: true})
+	if err != nil || !Bare(none) {
+		t.Fatalf("the last one taken out, it is not bare: %v\n%s", err, none)
+	}
+	// without Shared, a marked region under another name is the file's own
+	if own, _, _ := Merge(out, Names{Wrote: []string{"Ada"}}); len(allRegions(t, own)) != 1 || allRegions(t, own)[0].ours {
+		t.Fatalf("%s", own)
+	}
+}

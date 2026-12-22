@@ -1132,8 +1132,15 @@ archivis sidecars write --dry-run   # what would be written
 - **Where:** the sidecar a photo already has; else `NAME.xmp` beside a raw
   file (as Lightroom, Capture One and Photo Mechanic name it) and
   `NAME.EXT.xmp` beside others (as digiKam and darktable do). A JPEG
-  shot alongside a raw file leaves `NAME.xmp` to the raw file. Nothing is
-  written inside a photo app's library.
+  shot alongside a raw file leaves `NAME.xmp` to the raw file. One
+  sidecar is never written for two photos: where two photos of one name
+  (`a.jpg` and `a.png`) would both have `NAME.xmp`, or it is another
+  photo's own (`X.NEF.xmp`, beside `X.NEF` and its export `X.NEF.jpg`),
+  each one's names go into its own `NAME.EXT.xmp`. Names written into
+  such a `NAME.xmp` before, while the photo was the only one of its name,
+  move to the photo's own sidecar at the next index; a name that two
+  photos are both recorded as having written there is left in it, and
+  listed. Nothing is written inside a photo app's library.
 - **When:** each index writes the sidecars whose names changed since it
   last wrote them; `archivis sidecars write` does it now. A sidecar that
   another program has saved since (its size or date are no longer those

@@ -29,6 +29,12 @@ type Names struct {
 	// sidecar before. A marked region is Archivis's to replace or take out
 	// only under one of these names, or one written now.
 	Wrote []string
+	// Shared: the sidecar is one other photos wrote their names into too.
+	// Marked regions under other names than Wrote's, and the keywords
+	// added with them, are another photo's: left as they are, mark and
+	// all. (Set to take one photo's names out of such a sidecar: nothing
+	// is written into one.)
+	Shared bool
 }
 
 // Face is a named face, with its area on the photo as stored and as shown.
@@ -112,8 +118,8 @@ func Merge(sidecar []byte, n Names) ([]byte, Wrote, error) {
 		}
 		return false
 	}) != nil
-	written := mergeRegions(descs, n, &w)
-	mergeKeywords(descs, written, &w)
+	written, others := mergeRegions(descs, n, &w)
+	mergeKeywords(descs, written, others, &w)
 	if before {
 		dropUnused(doc, nsArchivis, nsMWGRS, nsArea, nsStDim)
 	}
@@ -291,8 +297,9 @@ func landscape(d [2]int) int {
 }
 
 // mergeRegions replaces Archivis's face regions and returns the names it
-// wrote.
-func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
+// wrote, and those of the marked regions it left as another photo's
+// (Names.Shared).
+func mergeRegions(descs []*xel, n Names, w *Wrote) (written, others []string) {
 	var regions, desc *xel
 	for _, d := range descs {
 		if r := d.child(nsMWGRS, "Regions"); r != nil {
@@ -322,6 +329,10 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 				r := readRegion(li)
 				if r.ours && (mine[r.name] || slices.Contains(n.Wrote, r.name)) {
 					bag.remove(li)
+					continue
+				}
+				if r.ours && n.Shared {
+					others = append(others, r.name)
 					continue
 				}
 				if r.ours {
@@ -378,10 +389,10 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 	}
 	w.Faces = names
 	if len(faces) == 0 {
-		if regions != nil && len(theirs) == 0 {
+		if regions != nil && len(theirs) == 0 && len(others) == 0 {
 			regions.parent.remove(regions)
 		}
-		return names
+		return names, others
 	}
 	if regions == nil {
 		desc = descs[0]
@@ -432,7 +443,7 @@ func mergeRegions(descs []*xel, n Names, w *Wrote) []string {
 				newEl(own, "Written", nil, xtext("True"))))
 		bag.add(li)
 	}
-	return names
+	return names, others
 }
 
 func containsFold(vs []string, v string) bool {
@@ -469,8 +480,9 @@ func listValues(l *xel) []string {
 }
 
 // mergeKeywords puts the names written into the keywords (dc:subject), and
-// takes out those Archivis added before and no longer writes.
-func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
+// takes out those Archivis added before and no longer writes. Those it
+// added under the names in keep (another photo's) stay as they are.
+func mergeKeywords(descs []*xel, wanted, keep []string, w *Wrote) {
 	var subject, added *xel
 	for _, d := range descs {
 		if subject == nil {
@@ -490,7 +502,7 @@ func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
 			if !li.is(nsRDF, "li") {
 				continue
 			}
-			if v := li.text(); containsFold(before, v) && !containsFold(wanted, v) {
+			if v := li.text(); containsFold(before, v) && !containsFold(wanted, v) && !containsFold(keep, v) {
 				bag.remove(li)
 			} else {
 				present = append(present, v)
@@ -527,6 +539,11 @@ func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
 	}
 	if bag != nil && len(listValues(bag)) == 0 {
 		subject.parent.remove(subject)
+	}
+	for _, name := range keep {
+		if containsFold(present, name) && containsFold(before, name) && !containsFold(mine, name) {
+			mine = append(mine, name)
+		}
 	}
 	w.Keywords = mine
 	if len(mine) == 0 {
