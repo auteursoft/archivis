@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"time"
 )
 
@@ -106,6 +107,25 @@ func (s *Store) ExcludedRaters() ([]ExcludedRater, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// RelabelFace takes the name off a face (to 0), or names it the person to
+// by hand, but only while it is still named the person was: the caller
+// decided on what it saw, and the face may have been named someone else
+// since. It reports whether it was.
+func (s *Store) RelabelFace(faceID, was, to int64) (bool, error) {
+	var res sql.Result
+	var err error
+	if to == 0 {
+		res, err = s.DB.Exec(`UPDATE faces SET person_id = NULL, person_source = NULL, person_sim = NULL WHERE id = ? AND person_id = ?`, faceID, was)
+	} else {
+		res, err = s.DB.Exec(`UPDATE faces SET person_id = ?, person_source = 'manual', person_sim = NULL WHERE id = ? AND person_id = ?`, to, faceID, was)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // KeepLabel records that a named face was looked at and kept as the person

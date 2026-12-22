@@ -116,7 +116,8 @@ func TestModelsFaces(t *testing.T) {
 	page := admin.do("GET", "/admin/models", nil).Body.String()
 	mustContain(t, "models page", page, "Aesthetic score", "People", "Faces that may be misnamed", "Named <b>Ada</b>",
 		fmt.Sprintf("<b>%d</b> faces were auto-labelled Ada", len(carol)), `name="face" value="`+fmt.Sprint(misnamed)+`"`, "Fixed models")
-	if rec := admin.do("POST", "/admin/models/unlabel", url.Values{"face": {fmt.Sprint(misnamed)}}); rec.Code != http.StatusSeeOther {
+	ada, _ := cat.Store.PersonByName("Ada") // the forms say who the page showed the face named
+	if rec := admin.do("POST", "/admin/models/unlabel", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(ada.ID)}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("unlabel: %d %s", rec.Code, rec.Body)
 	}
 	admin.do("POST", "/admin/models/match", nil)
@@ -139,20 +140,21 @@ func TestModelsKeepAndRename(t *testing.T) {
 	s, cat, _ := newTestServer(t) // without accounts: anyone the server admits
 	misnamed, _ := misnamedFaces(t, cat)
 	b := &browser{t: t, h: s.Handler()}
-	if rec := b.do("POST", "/admin/models/keep", url.Values{"face": {fmt.Sprint(misnamed)}}); rec.Code != http.StatusSeeOther {
+	ada, _ := cat.Store.PersonByName("Ada") // the forms say who the page showed the face named
+	if rec := b.do("POST", "/admin/models/keep", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(ada.ID)}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("keep: %d", rec.Code)
 	}
 	if strings.Contains(b.do("GET", "/admin/models", nil).Body.String(), "Named <b>Ada</b>") {
 		t.Fatal("a kept face is listed")
 	}
 	carol, _ := cat.Store.EnsurePerson("Carol")
-	if rec := b.do("POST", "/admin/models/rename", url.Values{"face": {fmt.Sprint(misnamed)}, "person": {fmt.Sprint(carol)}}); rec.Code != http.StatusSeeOther {
+	if rec := b.do("POST", "/admin/models/rename", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(ada.ID)}, "person": {fmt.Sprint(carol)}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("rename: %d", rec.Code)
 	}
 	if fs, _ := cat.Store.FacesByID([]int64{misnamed}); fs[0].PersonID.Int64 != carol || fs[0].PersonSource.String != "manual" {
 		t.Fatalf("renamed to %+v", fs[0])
 	}
-	if rec := b.do("POST", "/admin/models/rename", url.Values{"face": {fmt.Sprint(misnamed)}, "person": {"999999"}}); rec.Code != http.StatusBadRequest {
+	if rec := b.do("POST", "/admin/models/rename", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(carol)}, "person": {"999999"}}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("to nobody: %d", rec.Code)
 	}
 	// the match settings
@@ -468,5 +470,70 @@ func TestModelsRaterCheckDoesNotOfferTheMajority(t *testing.T) {
 		if strings.Contains(page, not) {
 			t.Errorf("the page has %q", not)
 		}
+	}
+}
+
+// The forms of a suspect face say who the page showed it named. If it has
+// been named someone else since (the page may be hours old, and a face's
+// number can pass to another face), nothing is changed and the page says
+// so; a form that does not say is refused.
+func TestModelsStaleFaceForm(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	misnamed, _ := misnamedFaces(t, cat)
+	ada, err := cat.Store.PersonByName("Ada")
+	if err != nil || ada == nil {
+		t.Fatalf("Ada: %v %v", ada, err)
+	}
+	b := &browser{t: t, h: s.Handler()}
+	was := fmt.Sprint(ada.ID)
+	mustContain(t, "the forms", b.do("GET", "/admin/models", nil).Body.String(),
+		`name="face" value="`+fmt.Sprint(misnamed)+`"><input type="hidden" name="was" value="`+was+`"`)
+	// meanwhile it is named Carol by hand, on the People page
+	carol, err := cat.Store.LabelFaces("Carol", []int64{misnamed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dan, _ := cat.Store.EnsurePerson("Dan")
+	isCarols := func(what string) {
+		t.Helper()
+		fs, err := cat.Store.FacesByID([]int64{misnamed})
+		if err != nil || len(fs) != 1 {
+			t.Fatalf("%s: %d faces, %v", what, len(fs), err)
+		}
+		if fs[0].PersonID.Int64 != carol || fs[0].PersonSource.String != "manual" {
+			t.Fatalf("%s: the name given by hand since is gone: person %d (%q), not %d", what, fs[0].PersonID.Int64, fs[0].PersonSource.String, carol)
+		}
+		if kept, _ := cat.Store.KeptLabels(); len(kept) != 0 {
+			t.Fatalf("%s: kept, as someone the page did not show: %v", what, kept)
+		}
+	}
+	for _, c := range []struct {
+		action string
+		form   url.Values
+	}{
+		{"unlabel", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {was}}},
+		{"rename", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {was}, "person": {fmt.Sprint(dan)}}},
+		{"keep", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {was}}},
+	} {
+		rec := b.do("POST", "/admin/models/"+c.action, c.form)
+		isCarols("a stale " + c.action)
+		if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "done=stale") {
+			t.Fatalf("a stale %s: %d to %q", c.action, rec.Code, rec.Header().Get("Location"))
+		}
+		// a form that does not say who the page showed
+		c.form.Del("was")
+		if rec := b.do("POST", "/admin/models/"+c.action, c.form); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s without the person shown: %d", c.action, rec.Code)
+		}
+		isCarols(c.action + " without the person shown")
+	}
+	mustContain(t, "the notice", b.do("GET", "/admin/models?done=stale", nil).Body.String(), "Nothing was changed", "named someone else since")
+	// as the page shows it now, the form works
+	if rec := b.do("POST", "/admin/models/unlabel", url.Values{"face": {fmt.Sprint(misnamed)}, "was": {fmt.Sprint(carol)}}); rec.Code != http.StatusSeeOther ||
+		!strings.Contains(rec.Header().Get("Location"), "done=unlabelled") {
+		t.Fatalf("unlabel: %d %s", rec.Code, rec.Body)
+	}
+	if fs, _ := cat.Store.FacesByID([]int64{misnamed}); fs[0].PersonID.Valid {
+		t.Fatalf("still named: %+v", fs[0])
 	}
 }

@@ -109,3 +109,39 @@ func TestKeepLabelAndMatchSettings(t *testing.T) {
 		t.Fatalf("%v %+v", err, v)
 	}
 }
+
+// A face's name is taken off, or changed, only while it is named as the
+// caller saw it.
+func TestRelabelFaceOnlyAsSeen(t *testing.T) {
+	st, _ := flagFixture(t, 0)
+	r := &Result{Photo: Photo{Path: "/r.jpg", Size: 1, MTime: 1, Fingerprint: "r", Version: SchemaVersion, FaceCount: 1},
+		Faces: []Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	f := r.Faces[0].ID
+	ada, _ := st.LabelFaces("Ada", []int64{f})
+	bob, _ := st.EnsurePerson("Bob")
+	cy, _ := st.EnsurePerson("Cy")
+	named := func() int64 {
+		fs, err := st.FacesByID([]int64{f})
+		if err != nil || len(fs) != 1 {
+			t.Fatal(fs, err)
+		}
+		return fs[0].PersonID.Int64
+	}
+	for _, to := range []int64{0, cy} { // seen as Bob, which it is not
+		if ok, err := st.RelabelFace(f, bob, to); err != nil || ok || named() != ada {
+			t.Fatalf("to %d, seen as someone else: %v %v, named %d", to, ok, err, named())
+		}
+	}
+	if ok, err := st.RelabelFace(f, ada, bob); err != nil || !ok || named() != bob {
+		t.Fatalf("renamed: %v %v, named %d", ok, err, named())
+	}
+	if fs, _ := st.FacesByID([]int64{f}); fs[0].PersonSource.String != "manual" {
+		t.Fatalf("a name given by hand: %+v", fs[0])
+	}
+	if ok, err := st.RelabelFace(f, bob, 0); err != nil || !ok || named() != 0 {
+		t.Fatalf("name off: %v %v, named %d", ok, err, named())
+	}
+}

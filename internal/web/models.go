@@ -444,27 +444,44 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 	case "unlabel", "rename", "keep":
 		face, _ := strconv.ParseInt(r.PostFormValue("face"), 10, 64)
 		person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
+		// who the page showed the face named: it may be hours old, and the
+		// face named someone else since (or its number another face's)
+		was, _ := strconv.ParseInt(r.PostFormValue("was"), 10, 64)
 		fs, e := st.FacesByID([]int64{face})
 		if e != nil || len(fs) != 1 || !fs[0].PersonID.Valid {
 			err = cmp.Or(e, errors.New("no such named face"))
 			break
 		}
+		if was <= 0 {
+			err = errors.New("the form does not say who the face was named: load the Models page again")
+			break
+		}
+		same := fs[0].PersonID.Int64 == was
 		switch r.PathValue("action") {
 		case "unlabel":
-			err = st.UnassignFaces([]int64{face})
+			if same {
+				same, err = st.RelabelFace(face, was, 0)
+			}
 			done = "unlabelled"
 		case "rename":
 			if p, e := st.Person(person); e != nil || p == nil {
 				err = cmp.Or(e, errors.New("no such person"))
 				break
 			}
-			err = st.AssignFaces(person, []int64{face}, "manual", nil)
+			if same {
+				same, err = st.RelabelFace(face, was, person)
+			}
 			done = "renamed"
 		case "keep":
-			err = st.KeepLabel(face, fs[0].PersonID.Int64, who)
+			if same {
+				err = st.KeepLabel(face, was, who) // itself only while named so
+			}
 			done = "kept"
 		}
-		if err == nil {
+		if err == nil && !same {
+			done = "stale"
+			log.Printf("%s: face %d is no longer named as the page showed (person %d): nothing changed", who, face, was)
+		} else if err == nil {
 			s.labelsChanged()
 			log.Printf("%s: face %d %s", who, face, done)
 		}
