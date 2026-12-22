@@ -11,24 +11,35 @@ import (
 
 // ReadIIM reads the IPTC-IIM record a JPEG carries in its Photoshop (APP13)
 // segment: what older tools and Photo Mechanic write, often beside XMP.
+// Data that ends early (a file cut short) is read as far as it goes; a read
+// that fails is an error, not a JPEG without the record.
 func ReadIIM(r io.Reader) (Meta, error) {
 	var m Meta
 	br := bufio.NewReader(r)
 	var soi [2]byte
-	if _, err := io.ReadFull(br, soi[:]); err != nil || soi != [2]byte{0xFF, 0xD8} {
+	if _, err := io.ReadFull(br, soi[:]); err != nil && !ended(err) {
+		return m, err
+	} else if err != nil || soi != [2]byte{0xFF, 0xD8} {
 		return m, ErrNotJPEG
+	}
+	// failed is nil for an error that is the data's end
+	failed := func(err error) error {
+		if ended(err) {
+			return nil
+		}
+		return err
 	}
 	for {
 		b, err := br.ReadByte()
 		if err != nil {
-			return m, nil
+			return m, failed(err)
 		}
 		if b != 0xFF {
 			continue
 		}
 		marker, err := br.ReadByte()
 		if err != nil {
-			return m, nil
+			return m, failed(err)
 		}
 		switch {
 		case marker == 0xFF || marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7):
@@ -38,7 +49,7 @@ func ReadIIM(r io.Reader) (Meta, error) {
 		}
 		var lb [2]byte
 		if _, err := io.ReadFull(br, lb[:]); err != nil {
-			return m, nil
+			return m, failed(err)
 		}
 		n := int(binary.BigEndian.Uint16(lb[:])) - 2
 		if n < 0 {
@@ -46,19 +57,23 @@ func ReadIIM(r io.Reader) (Meta, error) {
 		}
 		if marker != 0xED {
 			if _, err := br.Discard(n); err != nil {
-				return m, nil
+				return m, failed(err)
 			}
 			continue
 		}
 		seg := make([]byte, n)
 		if _, err := io.ReadFull(br, seg); err != nil {
-			return m, nil
+			return m, failed(err)
 		}
 		if iim := photoshopIPTC(seg); iim != nil {
 			parseIIM(iim, &m)
 		}
 	}
 }
+
+// ended reports whether a read error is the end of the data, not a failure
+// to read it.
+func ended(err error) bool { return err == io.EOF || err == io.ErrUnexpectedEOF }
 
 // photoshopIPTC is the IPTC-NAA resource (0x0404) of a Photoshop APP13
 // segment, or nil.

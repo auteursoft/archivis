@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -376,5 +378,58 @@ func TestSidecarOfALongName(t *testing.T) {
 	}
 	if m, side, err := Read(photo); err != nil || side != stem+".xmp" || m.Title != "Place de la République" {
 		t.Fatalf("with its NAME.xmp: %+v %q %v", m, side, err)
+	}
+}
+
+// failingFile is a photo file whose reading from the start fails after
+// limit bytes (reading at a place does not).
+type failingFile struct {
+	*bytes.Reader
+	limit int64
+	err   error
+}
+
+func (f *failingFile) Read(p []byte) (int, error) {
+	at, _ := f.Reader.Seek(0, io.SeekCurrent)
+	if at >= f.limit {
+		return 0, f.err
+	}
+	return f.Reader.Read(p[:min(int64(len(p)), f.limit-at)])
+}
+
+// A reader that fails while a JPEG's IPTC-IIM is looked for is an error, not
+// a JPEG that has none (which would be saved as read). Where the data just
+// ends (a file cut short) what was read stands.
+func TestReadIIMReadError(t *testing.T) {
+	rec := iimRecord([]byte{2, 120}, []byte("A caption"), []byte{2, 25}, []byte("street"))
+	b := jpegWith("", rec)
+	image := int64(bytes.Index(b, []byte{0xFF, 0xDA})) + 2 // from here no more is read
+	boom := errors.New("input/output error")
+	for cut := int64(0); cut <= int64(len(b)); cut++ {
+		m, err := ReadIIM(&failingFile{bytes.NewReader(b), cut, boom})
+		switch {
+		case cut < image && !errors.Is(err, boom):
+			t.Fatalf("failing after %d bytes: %+v %v", cut, m, err)
+		case cut >= image && (err != nil || m.Caption != "A caption"):
+			t.Fatalf("failing after %d bytes, in the image: %+v %v", cut, m, err)
+		}
+		// cut short there: no error, and no JPEG at all under two bytes
+		m, err = ReadIIM(bytes.NewReader(b[:cut]))
+		if cut < 2 && !errors.Is(err, ErrNotJPEG) || cut >= 2 && err != nil || cut >= image && m.Caption != "A caption" {
+			t.Fatalf("cut short at %d: %+v %v", cut, m, err)
+		}
+	}
+
+	// so the photo's metadata is not read at all, rather than read as empty
+	xmpOnly := jpegWith(darktable, rec)
+	if m, err := embedded(&failingFile{bytes.NewReader(xmpOnly), 20, boom}, true); !errors.Is(err, boom) {
+		t.Fatalf("a JPEG whose reading fails: %+v %v", m, err)
+	}
+	if m, err := embedded(bytes.NewReader(xmpOnly), true); err != nil || m.Caption != "A caption" || m.Rating == nil {
+		t.Fatalf("a JPEG read whole: %+v %v", m, err)
+	}
+	// what is not a JPEG under a JPEG's name has no IPTC-IIM: no error
+	if m, err := embedded(strings.NewReader("\x89PNG\r\n\x1a\nnothing"), true); err != nil || !m.Empty() {
+		t.Fatalf("not a JPEG: %+v %v", m, err)
 	}
 }

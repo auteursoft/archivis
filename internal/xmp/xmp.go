@@ -454,21 +454,23 @@ func Read(path string) (Meta, string, error) {
 	return m, side, err
 }
 
-// ReadInfo is Read, with the file info of the sidecar as it was read (nil
-// for none).
-func ReadInfo(path string) (Meta, string, os.FileInfo, error) {
+// source is a photo file being read.
+type source interface {
+	io.Reader
+	io.ReaderAt
+	io.Seeker
+}
+
+// embedded reads what a photo file holds itself: its XMP and, in a JPEG,
+// its IPTC-IIM to fill what the XMP lacks.
+func embedded(f source, jpeg bool) (Meta, error) {
 	var m Meta
-	f, err := os.Open(path)
-	if err != nil {
-		return m, "", nil, err
-	}
-	defer f.Close()
 	packet, known, err := locate(f)
 	if err == nil && !known {
 		packet, err = FindPacket(f, MaxScan)
 	}
 	if err != nil {
-		return m, "", nil, err
+		return m, err
 	}
 	if packet != nil {
 		if pm, err := ParsePacket(packet); err == nil {
@@ -476,13 +478,35 @@ func ReadInfo(path string) (Meta, string, os.FileInfo, error) {
 			m.Sources = append(m.Sources, "embedded XMP")
 		}
 	}
-	if isJPEG(path) {
-		if _, err := f.Seek(0, io.SeekStart); err == nil {
-			if im, err := ReadIIM(f); err == nil && !im.Empty() {
-				m.over(im, true)
-				m.Sources = append(m.Sources, "IPTC")
-			}
+	if jpeg {
+		// a read that fails is an error: the photo is not known to have
+		// none, and must not be noted as read
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return m, err
 		}
+		switch im, err := ReadIIM(f); {
+		case errors.Is(err, ErrNotJPEG): // a JPEG in name only has none
+		case err != nil:
+			return m, err
+		case !im.Empty():
+			m.over(im, true)
+			m.Sources = append(m.Sources, "IPTC")
+		}
+	}
+	return m, nil
+}
+
+// ReadInfo is Read, with the file info of the sidecar as it was read (nil
+// for none).
+func ReadInfo(path string) (Meta, string, os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Meta{}, "", nil, err
+	}
+	defer f.Close()
+	m, err := embedded(f, isJPEG(path))
+	if err != nil {
+		return m, "", nil, err
 	}
 	// a sidecar that is there but can't be read as XMP (being written, or
 	// damaged) is an error, so that what was read before is kept
