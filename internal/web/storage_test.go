@@ -61,14 +61,29 @@ func TestStorageWithoutAccounts(t *testing.T) {
 	if rec := remote.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusForbidden {
 		t.Fatalf("from another machine: %d", rec.Code)
 	}
-	proxied := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", hdr: map[string]string{"X-Forwarded-For": "203.0.113.9"}}
+	proxied := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088", hdr: map[string]string{"X-Forwarded-For": "203.0.113.9"}}
 	if rec := proxied.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusForbidden {
 		t.Fatalf("through a proxy on this machine: %d", rec.Code)
 	}
 	if roots, _ := cat.Store.Roots(); len(roots) != 1 {
 		t.Fatalf("a refused request added a collection: %v", roots)
 	}
-	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	// from this machine, but under another site's name: a page of that
+	// site, its name made to resolve here, sends such requests through a
+	// visitor's browser (its Origin is its own, so that check passes)
+	for _, from := range []string{"127.0.0.1:5555", "[::1]:5555"} {
+		rebound := &browser{t: t, h: s.Handler(), remote: from, host: "photos.example:8088"}
+		if rec := rebound.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusForbidden {
+			t.Fatalf("from %s under another site's name: %d", from, rec.Code)
+		}
+		if strings.Contains(rebound.do("GET", "/admin/storage", nil).Body.String(), `action="/admin/storage/collection/add"`) {
+			t.Fatalf("from %s under another site's name: the forms are shown", from)
+		}
+	}
+	if roots, _ := cat.Store.Roots(); len(roots) != 1 {
+		t.Fatalf("a refused request added a collection: %v", roots)
+	}
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088"}
 	if rec := local.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusSeeOther {
 		t.Fatalf("from this machine: %d %s", rec.Code, rec.Body)
 	}
@@ -117,7 +132,7 @@ func TestStorageIsForAdmins(t *testing.T) {
 func TestStorageRelocateAndLocations(t *testing.T) {
 	s, cat, _ := newTestServer(t)
 	root, base := storageFolders(t, cat)
-	local := &browser{t: t, h: s.Handler(), remote: "[::1]:5555"}
+	local := &browser{t: t, h: s.Handler(), remote: "[::1]:5555", host: "[::1]:8088"}
 	moved := filepath.Join(base, "NewDrive")
 	if err := os.Rename(root, moved); err != nil {
 		t.Fatal(err)
@@ -250,7 +265,7 @@ func TestHelperIndexProcess(t *testing.T) {
 func TestIndexNow(t *testing.T) {
 	s, cat, _ := newTestServer(t)
 	root, base := storageFolders(t, cat)
-	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "127.0.0.1:8088"}
 	if strings.Contains(local.do("GET", "/admin/storage", nil).Body.String(), "Index now") {
 		t.Fatal("Index now offered without a command")
 	}
@@ -332,7 +347,7 @@ func TestStorageWarnsOfNamedFolders(t *testing.T) {
 func TestIndexNowEndingAtShutdown(t *testing.T) {
 	s, cat, _ := newTestServer(t)
 	root, _ := storageFolders(t, cat)
-	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555"}
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "127.0.0.1:8088"}
 	release := filepath.Join(t.TempDir(), "release")
 	s.IndexCommand = func(dir string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperIndexProcess$", "--", dir)
@@ -360,5 +375,41 @@ func TestIndexNowEndingAtShutdown(t *testing.T) {
 	}
 	if s.goBackground(func() { t.Error("background work started while shutting down") }) {
 		t.Fatal("background work taken while shutting down")
+	}
+}
+
+// A request is from this machine only if it comes from a loopback address,
+// through no proxy, and names the machine as localhost or by a loopback
+// address: any other name may be another site's, made to resolve here.
+func TestFromThisMachine(t *testing.T) {
+	for _, c := range []struct {
+		remote, host string
+		hdr          string
+		want         bool
+	}{
+		{"127.0.0.1:5555", "localhost:8088", "", true},
+		{"127.0.0.1:5555", "LocalHost", "", true},
+		{"127.0.0.1:5555", "127.0.0.1:8088", "", true},
+		{"[::1]:5555", "[::1]:8088", "", true},
+		{"[::1]:5555", "[::1]", "", true},
+		{"[::1]:5555", "127.0.0.1", "", true},
+		{"127.0.0.1:5555", "photos.example:8088", "", false},
+		{"[::1]:5555", "evil.example", "", false},
+		{"127.0.0.1:5555", "localhost.evil.example:8088", "", false},
+		{"127.0.0.1:5555", "192.168.1.20:8088", "", false},
+		{"127.0.0.1:5555", "", "", false},
+		{"192.168.1.20:5555", "localhost:8088", "", false},
+		{"127.0.0.1:5555", "localhost:8088", "X-Forwarded-For", false},
+		{"127.0.0.1:5555", "localhost:8088", "Forwarded", false},
+		{"127.0.0.1:5555", "localhost:8088", "X-Real-IP", false},
+	} {
+		r, _ := http.NewRequest("POST", "/admin/storage/collection/add", nil)
+		r.RemoteAddr, r.Host = c.remote, c.host
+		if c.hdr != "" {
+			r.Header.Set(c.hdr, "203.0.113.9")
+		}
+		if got := fromThisMachine(r); got != c.want {
+			t.Errorf("from %s, Host %q, %s: %v, want %v", c.remote, c.host, c.hdr, got, c.want)
+		}
 	}
 }

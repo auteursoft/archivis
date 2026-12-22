@@ -24,7 +24,7 @@ import (
 // flagged files are moved to, for admins (anyone the server admits,
 // without accounts). Changing a path decides what is indexed and served,
 // or where files are moved: without accounts, only a request from this
-// machine, or past the --auth password, may (mayChangePaths).
+// machine, to localhost, or past the --auth password, may (mayChangePaths).
 
 // indexRun is the last Index now: archivis index --only DIR, run by the
 // server in the background.
@@ -76,7 +76,8 @@ type storageData struct {
 
 // mayChangePaths reports whether the request may change the collections
 // or the locations: with accounts, an admin's may (the /admin/ rule has
-// checked); without, one past the --auth password, or from this machine.
+// checked); without, one past the --auth password, or from this machine,
+// asked as localhost.
 func (s *Server) mayChangePaths(r *http.Request) bool {
 	if on, err := s.accountsOn(); err == nil && on {
 		return true
@@ -85,7 +86,10 @@ func (s *Server) mayChangePaths(r *http.Request) bool {
 }
 
 // fromThisMachine reports whether the request came from this machine, and
-// not through a proxy (which would make every request look local).
+// not through a proxy (which would make every request look local), for a
+// server asked by this machine's own name (localName): a page of another
+// site, its name made to resolve here, reaches the server from this machine
+// through a visitor's browser, but under that site's name.
 func fromThisMachine(r *http.Request) bool {
 	for _, h := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP"} {
 		if r.Header.Get(h) != "" {
@@ -95,6 +99,20 @@ func fromThisMachine(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback() && localName(r.Host)
+}
+
+// localName reports whether a request's Host (with or without a port)
+// names only this machine: localhost, or a loopback address.
+func localName(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // an IPv6 address without a port
+	if strings.EqualFold(host, "localhost") {
+		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
@@ -165,7 +183,7 @@ func (s *Server) storageRefused(w http.ResponseWriter, r *http.Request) bool {
 	if s.mayChangePaths(r) {
 		return false
 	}
-	log.Printf("refused a change to the collections or locations from %s (not this machine, no --auth)", r.RemoteAddr)
+	log.Printf("refused a change to the collections or locations from %s (not this machine at localhost, no --auth)", r.RemoteAddr)
 	s.renderStorage(w, r, &storageData{}, http.StatusForbidden)
 	return true
 }

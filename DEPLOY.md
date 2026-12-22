@@ -1173,7 +1173,10 @@ Changing a path waits for a running index or `flags apply` to finish.
 **Who may change them.** With accounts, admins. Without accounts, anyone
 the server admits can look, but only a browser on the server itself (not
 through a proxy), or one past the `--auth` password, can change a path: a
-path set here decides what is indexed and shown.
+path set here decides what is indexed and shown. On the server, open the
+page as `http://localhost:8088` or `http://127.0.0.1:8088`: under any
+other name for the machine the page can only be looked at, since a page
+of another site can make its own name lead to the server.
 
 ### Flags and slow storage
 

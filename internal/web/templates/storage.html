@@ -3,7 +3,7 @@
 <div class="users-page storage-page">
 <h1>Storage</h1>
 <p class="hint">Where your photos are, and where flagged photos are moved to. Paths change: a drive mounted elsewhere, a collection copied to a new disk, a full drive replaced. Change them here, or on the server with <code>archivis roots</code> and <code>archivis flags</code>.</p>
-{{if not .CanChange}}<p class="newlink" role="status">You can look, but not change anything here: a path set on this page decides what is indexed and shown, so without accounts only a browser on the server itself (or one past the server's <code>--auth</code> password) may change it.</p>{{end}}
+{{if not .CanChange}}<p class="newlink" role="status">You can look, but not change anything here: a path set on this page decides what is indexed and shown, so without accounts only a browser on the server itself, opened at <code>localhost</code> (or one past the server's <code>--auth</code> password), may change it.</p>{{end}}
 
 {{if .Done}}<p class="newlink" role="status">
 {{if eq .Done "added"}}Added <code>{{.What}}</code>. The next nightly index indexes it{{if $.Data.CanIndex}}, or index it now below{{end}}.
