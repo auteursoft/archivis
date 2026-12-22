@@ -306,9 +306,13 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	names, digest := sidecarNames(c, ori, known)
 	names.Wrote = c.Names
 	// up to date: the names as written, in a sidecar still there beside
-	// the photo (not deleted since, nor left behind as the photo moved)
+	// the photo (not deleted since, nor left behind as the photo moved),
+	// and as Archivis left it. One another program saved since (its size
+	// or date are not those noted at the write) is looked into: Archivis's
+	// names may no longer be in it
 	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path)
-	if digest == c.Digest && (c.Digest == "" || recorded) {
+	same := digest == c.Digest && (c.Digest == "" || recorded)
+	if same && (c.Digest == "" || asLeft(c)) {
 		res.Unchanged++
 		return nil
 	}
@@ -396,7 +400,16 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		note(&res.Kept, "%q is not written: %s names that face, or that person, already", k, filepath.Base(side))
 	}
 	gone := len(names.Faces) == 0 && xmp.Bare(after) // one Archivis made, emptied
-	if string(after) != string(before) || gone {
+	changed := string(after) != string(before)
+	if same && changed {
+		// the names are as written, and another program saved the sidecar
+		// since: if what Archivis wrote is in it still (laid out that
+		// program's way), it is left as that program saved it
+		if faces, keywords, err := xmp.Ours(before); err == nil && sameNames(faces, w.Faces) && sameNames(keywords, w.Keywords) {
+			changed, after = false, before
+		}
+	}
+	if changed || gone {
 		// whoever made a sidecar read-only wants it as it is
 		if was != nil && readOnly(was) {
 			note(&res.Skipped, "its sidecar %s is read-only: left as it is", side)
@@ -427,14 +440,27 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			logf("wrote %s: %s\n", side, strings.Join(w.Faces, ", "))
 		}
 		res.Written = append(res.Written, side)
-	} else if dry {
-		return nil
+	} else {
+		if same {
+			res.Unchanged++
+		}
+		if dry {
+			return nil
+		}
 	}
 	if len(names.Faces) == 0 {
 		side = ""
 	}
 	if err := st.RecordSidecar(c.ID, side, digest, w.Faces); err != nil {
 		return err
+	}
+	// its size and date as it is left, if it is still the file left (no
+	// other program has saved it in this moment): while they are its, the
+	// photo is up to date
+	if fi, err := os.Lstat(side); side != "" && err == nil && asRead(side, fi, after) == nil {
+		if err := st.SidecarLeftAs(c.ID, fi.Size(), fi.ModTime().UnixNano()); err != nil {
+			return err
+		}
 	}
 	// what the file says is unchanged (Archivis's names are not read as
 	// the file's), but its sidecar's size and date are: noted, so the next
@@ -444,6 +470,19 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		return st.SetFileMeta(c.ID, m)
 	}
 	return nil
+}
+
+// asLeft reports whether the photo's recorded sidecar has the size and date
+// noted when Archivis left it: no other program has saved it since.
+func asLeft(c store.SidecarPhoto) bool {
+	fi, err := os.Lstat(c.Sidecar)
+	return err == nil && c.Size > 0 && fi.Size() == c.Size && fi.ModTime().UnixNano() == c.MTime
+}
+
+// sameNames reports whether a and b are the same names, in any order.
+func sameNames(a, b []string) bool {
+	a, b = slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b))
+	return slices.Equal(a, b)
 }
 
 // errChangedMeanwhile: a sidecar changed between being read and written.

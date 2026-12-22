@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -102,5 +103,50 @@ func TestSidecarCandidates(t *testing.T) {
 	st.DB.Exec(`DELETE FROM photos WHERE id = ?`, rs[0].Photo.ID)
 	if n, _ := st.SidecarsWritten(); n != 0 {
 		t.Fatalf("left behind: %d", n)
+	}
+}
+
+// A catalogue whose sidecar_state has no size and date (one made before
+// they were recorded) gains them on opening, as not known.
+func TestSidecarStateGainsSizeAndDate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &Result{Photo: Photo{Path: "/sc/0.jpg", Size: 1, MTime: 1, Fingerprint: "f0", Version: SchemaVersion}}
+	if err := st.Save([]*Result{res}); err != nil {
+		t.Fatal(err)
+	}
+	// the table as it was
+	for _, q := range []string{`DROP TABLE sidecar_state`,
+		`CREATE TABLE sidecar_state (photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, sidecar TEXT NOT NULL,
+			digest TEXT NOT NULL, names TEXT NOT NULL DEFAULT '', written_at INTEGER NOT NULL)`,
+		`INSERT INTO sidecar_state VALUES (` + strconv.FormatInt(res.Photo.ID, 10) + `, '/sc/0.jpg.xmp', 'd', 'Ada', 5)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatalf("the catalogue must open: %v", err)
+	}
+	defer st.Close()
+	cs, err := st.SidecarCandidates(0, 10)
+	if err != nil || len(cs) != 1 || cs[0].Sidecar != "/sc/0.jpg.xmp" || len(cs[0].Names) != 1 || cs[0].Size != 0 || cs[0].MTime != 0 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	if err := st.SidecarLeftAs(res.Photo.ID, 120, 77); err != nil {
+		t.Fatal(err)
+	}
+	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 120 || cs[0].MTime != 77 {
+		t.Fatalf("%+v", cs)
+	}
+	// written again: not known until noted
+	if err := st.RecordSidecar(res.Photo.ID, "/sc/0.jpg.xmp", "d2", []string{"Ada"}); err != nil {
+		t.Fatal(err)
+	}
+	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 0 || cs[0].MTime != 0 {
+		t.Fatalf("after a write: %+v", cs)
 	}
 }

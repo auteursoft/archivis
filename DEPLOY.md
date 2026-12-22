@@ -1135,8 +1135,12 @@ archivis sidecars write --dry-run   # what would be written
   shot alongside a raw file leaves `NAME.xmp` to the raw file. Nothing is
   written inside a photo app's library.
 - **When:** each index writes the sidecars whose names changed since it
-  last wrote them; `archivis sidecars write` does it now. The photo's
-  page says what was written, and when.
+  last wrote them; `archivis sidecars write` does it now. A sidecar that
+  another program has saved since (its size or date are no longer those
+  Archivis left) is looked into as well: if Archivis's names are no
+  longer in it they are written again, and if they are it is left as
+  that program saved it. The photo's page says what was written, and
+  when.
 - **What is kept:** the photos are never changed, and the rest of a
   sidecar is kept as it is. Where a sidecar names a face, or a person,
   already, its name stands and Archivis's is not written (the index log

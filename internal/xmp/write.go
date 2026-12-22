@@ -553,6 +553,48 @@ func mergeKeywords(descs []*xel, wanted []string, w *Wrote) {
 	}
 }
 
+// Ours reads what of Archivis's is in a sidecar: the names of the face
+// regions that carry its mark, and the keywords it added that are still
+// among the keywords.
+func Ours(sidecar []byte) (faces, keywords []string, err error) {
+	doc, rdf, err := parseSidecar(sidecar)
+	if err != nil {
+		return nil, nil, err
+	}
+	doc.find(func(e *xel) bool {
+		if e.is(nsMWGRS, "RegionList") {
+			if l := listOf(e); l != nil {
+				for _, li := range l.elems() {
+					if r := readRegion(li); li.is(nsRDF, "li") && r.ours {
+						faces = append(faces, r.name)
+					}
+				}
+			}
+		}
+		return false
+	})
+	// the keywords, found as mergeKeywords finds them
+	var subject, added *xel
+	for _, d := range rdf.elems() {
+		if !d.is(nsRDF, "Description") {
+			continue
+		}
+		if subject == nil {
+			subject = d.child(nsDC, "subject")
+		}
+		if added == nil {
+			added = d.child(nsArchivis, "Keywords")
+		}
+	}
+	among := listValues(listOf(subject))
+	for _, k := range listValues(listOf(added)) {
+		if containsFold(among, k) {
+			keywords = append(keywords, k)
+		}
+	}
+	return faces, keywords, nil
+}
+
 // Bare reports whether a sidecar Archivis made says nothing (its names all
 // taken out again), so that it can go: nothing in it but what Archivis
 // writes (the xpacket wrapper, the meta and RDF elements, empty

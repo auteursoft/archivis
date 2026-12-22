@@ -29,12 +29,16 @@ type SidecarPhoto struct {
 	// what was written before ("" for nothing), and the names written
 	Sidecar, Digest string
 	Names           []string
+	// the sidecar's size and date (nanoseconds) as Archivis left it (0: not
+	// known)
+	Size, MTime int64
 }
 
 // SidecarCandidates lists up to limit photos with ids after after whose
 // sidecars may need writing, in id order.
 func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error) {
-	rows, err := s.DB.Query(`SELECT p.id, p.path, COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(x.sidecar, ''), COALESCE(x.digest, ''), COALESCE(x.names, '')
+	rows, err := s.DB.Query(`SELECT p.id, p.path, COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(x.sidecar, ''), COALESCE(x.digest, ''), COALESCE(x.names, ''),
+			COALESCE(x.size, 0), COALESCE(x.mtime, 0)
 		FROM (SELECT photo_id AS id FROM faces WHERE person_source = 'manual' AND person_id IS NOT NULL AND photo_id > ?
 		      UNION SELECT photo_id FROM sidecar_state WHERE photo_id > ?) c
 		JOIN photos p ON p.id = c.id LEFT JOIN sidecar_state x ON x.photo_id = p.id
@@ -47,7 +51,7 @@ func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error
 	for rows.Next() {
 		var c SidecarPhoto
 		var names string
-		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest, &names); err != nil {
+		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest, &names, &c.Size, &c.MTime); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -81,7 +85,9 @@ func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error
 }
 
 // RecordSidecar notes what was written into a photo's sidecar (names
-// empty and sidecar "": nothing of Archivis's is in it any more).
+// empty and sidecar "": nothing of Archivis's is in it any more). The
+// sidecar's size and date are then not known, until SidecarLeftAs notes
+// them.
 func (s *Store) RecordSidecar(id int64, sidecar, digest string, names []string) error {
 	if sidecar == "" {
 		_, err := s.DB.Exec(`DELETE FROM sidecar_state WHERE photo_id = ?`, id)
@@ -89,8 +95,16 @@ func (s *Store) RecordSidecar(id int64, sidecar, digest string, names []string) 
 	}
 	_, err := s.DB.Exec(`INSERT INTO sidecar_state (photo_id, sidecar, digest, names, written_at)
 		SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)
-		ON CONFLICT(photo_id) DO UPDATE SET sidecar = excluded.sidecar, digest = excluded.digest, names = excluded.names, written_at = excluded.written_at`,
+		ON CONFLICT(photo_id) DO UPDATE SET sidecar = excluded.sidecar, digest = excluded.digest, names = excluded.names, written_at = excluded.written_at,
+			size = 0, mtime = 0`,
 		id, sidecar, digest, strings.Join(names, "\n"), time.Now().Unix(), id)
+	return err
+}
+
+// SidecarLeftAs notes the size and date (nanoseconds) of a photo's sidecar
+// as Archivis left it: while they are its, no other program has saved it.
+func (s *Store) SidecarLeftAs(id, size, mtime int64) error {
+	_, err := s.DB.Exec(`UPDATE sidecar_state SET size = ?, mtime = ? WHERE photo_id = ?`, size, mtime, id)
 	return err
 }
 

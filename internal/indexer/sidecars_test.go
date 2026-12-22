@@ -1192,3 +1192,103 @@ func TestWriteSidecarsHiddenLeftovers(t *testing.T) {
 		}
 	})
 }
+
+// A sidecar another program saved since Archivis wrote it (its size or date
+// are not those Archivis left) is looked into, though the names given in
+// Archivis are as they were: if Archivis's names are no longer in it, they
+// are written again, and what is recorded as written (the photo's page
+// shows it) follows what is there. If they still are, it is left as the
+// other program saved it.
+func TestWriteSidecarsAfterAnotherProgramSavedIt(t *testing.T) {
+	rig := func(t *testing.T) (*sidecarRig, string) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 {
+			t.Fatalf("%+v", res)
+		}
+		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 {
+			t.Fatalf("again: %+v", res)
+		}
+		return r, r.path("a.jpg.xmp")
+	}
+	// save puts b in the sidecar's place, as an editor does, a while later
+	save := func(t *testing.T, side, b string) {
+		t.Helper()
+		if err := os.WriteFile(side+".editor", []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		later := time.Now().Add(3 * time.Second)
+		os.Chtimes(side+".editor", later, later)
+		if err := os.Rename(side+".editor", side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("without Archivis's names", func(t *testing.T) {
+		r, side := rig(t)
+		save(t, side, theirSidecar)
+		if res := r.write(SidecarOptions{DryRun: true}); len(res.Written) != 1 || read(t, side) != theirSidecar {
+			t.Fatalf("dry: %+v", res)
+		}
+		res := r.write(SidecarOptions{})
+		got := read(t, side)
+		if len(res.Written) != 1 || !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("the names are not written again: %+v\n%s", res, got)
+		}
+		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != got {
+			t.Fatalf("again: %+v", res)
+		}
+	})
+	t.Run("naming the face itself", func(t *testing.T) {
+		r, side := rig(t)
+		// the same region, the mark and Archivis's keyword gone
+		b := read(t, side)
+		from, to := strings.Index(b, "<mwg-rs:Extensions"), strings.Index(b, "</mwg-rs:Extensions>")
+		b = b[:from] + b[to+len("</mwg-rs:Extensions>"):]
+		from, to = strings.Index(b, "<archivis:Keywords>"), strings.Index(b, "</archivis:Keywords>")
+		b = b[:from] + b[to+len("</archivis:Keywords>"):]
+		save(t, side, b)
+		res := r.write(SidecarOptions{})
+		if len(res.Written) != 0 || len(res.Failed) != 0 || read(t, side) != b {
+			t.Fatalf("%+v\n%s", res, read(t, side))
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 0 {
+			t.Fatalf("still recorded as written by Archivis: %+v", w)
+		}
+	})
+	t.Run("with the names still in it", func(t *testing.T) {
+		r, side := rig(t)
+		// as another tool writes it back: laid out its own way, a rating added
+		b := strings.Replace(read(t, side), `<rdf:Description rdf:about=""`, `<rdf:Description   rdf:about=""  xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"`, 1)
+		b = strings.Replace(b, "<mwg-rs:Type>Face</mwg-rs:Type>\n", "<mwg-rs:Type>Face</mwg-rs:Type>", 1)
+		if !strings.Contains(b, `xmp:Rating="4"`) {
+			t.Fatalf("not changed:\n%s", b)
+		}
+		save(t, side, b)
+		for i := 0; i < 2; i++ {
+			if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != b {
+				t.Fatalf("run %d: rewritten though the names are in it: %+v\n%s", i, res, read(t, side))
+			}
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 1 || w.Names[0] != "Ada" {
+			t.Fatalf("recorded %+v", w)
+		}
+	})
+	t.Run("a catalogue from before the size and date were recorded", func(t *testing.T) {
+		r, side := rig(t)
+		if _, err := r.st.DB.Exec(`UPDATE sidecar_state SET size = 0, mtime = 0`); err != nil {
+			t.Fatal(err)
+		}
+		was := read(t, side)
+		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != was {
+			t.Fatalf("%+v", res)
+		}
+		var size int64
+		if err := r.st.DB.QueryRow(`SELECT size FROM sidecar_state`).Scan(&size); err != nil || size != int64(len(was)) {
+			t.Fatalf("its size is not recorded now: %d %v", size, err)
+		}
+		save(t, side, theirSidecar)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("saved without the names: %+v", res)
+		}
+	})
+}
