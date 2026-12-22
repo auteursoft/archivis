@@ -200,6 +200,9 @@ type StorageChange struct {
 // hold the index lock.
 func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (StorageChange, error) {
 	var c StorageChange
+	if strings.TrimSpace(dir) == "" { // not the folder the program runs in
+		return c, errors.New("no folder given")
+	}
 	named, err := filepath.Abs(dir)
 	if err != nil {
 		return c, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -115,7 +116,9 @@ func InDir(p, dir string) bool {
 // the top of Albums.
 func (s *Store) RecordRoots(paths []string) error {
 	for _, p := range paths {
-		p = rootPath(p)
+		if p = rootPath(p); p == "" {
+			return errors.New("no folder given")
+		}
 		if _, err := s.DB.Exec(`INSERT OR IGNORE INTO roots (path, added_at) VALUES (?, ?)`, p, time.Now().Unix()); err != nil {
 			return err
 		}
@@ -123,8 +126,13 @@ func (s *Store) RecordRoots(paths []string) error {
 	return nil
 }
 
-// rootPath is how a root is recorded: absolute, no trailing separator.
+// rootPath is how a root is recorded: absolute, no trailing separator. No
+// name is no root ("", which none is recorded as), not the folder the
+// program runs in.
 func rootPath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}

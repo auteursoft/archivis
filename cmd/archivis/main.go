@@ -399,6 +399,11 @@ func runIndex(g *globals, args []string) error {
 		return fmt.Errorf("--prune can't be used with --force: re-analysing every photo doesn't recognise moved ones, so pruning would drop their old records with their names and ratings; run --force without --prune, and --prune on a later run")
 	}
 	named := len(roots) > 0 // the folders given, not the collections
+	for _, r := range roots {
+		if strings.TrimSpace(r) == "" {
+			return fmt.Errorf("an empty folder name was given (a variable not set in the job's command?): it would be taken for the folder archivis runs in")
+		}
+	}
 	switch {
 	case *only != "" && named:
 		return fmt.Errorf("--only takes one collection: give no other folders")

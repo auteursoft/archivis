@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -272,5 +273,90 @@ func TestIndexOptionsFill(t *testing.T) {
 	o.fill(last, map[string]bool{"exclude": true, "min-bytes": true, "no-faces": true, "no-match": true})
 	if !reflect.DeepEqual(o, indexOptions{Exclude: []string{"raw"}, MinBytes: 4096, NoMatch: true}) {
 		t.Fatalf("all given: %+v", o)
+	}
+}
+
+// An empty folder name on a command line (an unset variable in a job, say)
+// is refused: it is not the folder the command runs in.
+func TestNoFolderIsNotTheWorkingDirectory(t *testing.T) {
+	old := loadEngines
+	loadEngines = func(*globals, need, int) (*indexer.Engines, error) { return &indexer.Engines{}, nil }
+	t.Cleanup(func() { loadEngines = old })
+	g, root, _ := flagsCatalogue(t)
+	cwd := filepath.Join(filepath.Dir(root), "cwd")
+	past := filepath.Join(filepath.Dir(root), "past")
+	for _, d := range []string{cwd, past} {
+		os.MkdirAll(d, 0o755)
+	}
+	t.Chdir(past)
+	// a delete location used before, to run "flags forget" in
+	for _, d := range []string{past, filepath.Join(filepath.Dir(root), "trash")} {
+		os.MkdirAll(d, 0o755)
+		if err := runFlags(g, []string{"set-delete", "--on-system-disk", d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runFlags(g, []string{"forget", ""}); err == nil {
+		t.Error("flags forget with an empty folder name was accepted")
+	}
+	withStore(t, g, func(st *store.Store) {
+		if ls, _ := st.StorageLocations(0); len(ls) != 2 {
+			t.Errorf("flags forget: the location in the working directory was forgotten: %+v", ls)
+		}
+	})
+	t.Chdir(cwd)
+	here, err := os.Getwd() // as the program would record it
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		is   bool // the working directory is a collection
+		run  func() error
+	}{
+		{"index", false, func() error { return runIndex(g, []string{"--no-match", root, ""}) }},
+		{"index, alone", false, func() error { return runIndex(g, []string{""}) }},
+		{"roots add", false, func() error { return runRoots(g, []string{"add", ""}) }},
+		{"roots remove", true, func() error { return runRoots(g, []string{"remove", ""}) }},
+		{"roots name", true, func() error { return runRoots(g, []string{"name", "", "Here"}) }},
+		{"roots relocate", false, func() error { return runRoots(g, []string{"relocate", root, ""}) }},
+		{"flags set-cold", false, func() error { return runFlags(g, []string{"set-cold", "--on-system-disk", ""}) }},
+		{"flags set-delete", false, func() error { return runFlags(g, []string{"set-delete", "--on-system-disk", ""}) }},
+		{"prune", true, func() error { return runPrune(g, []string{"--all-missing", ""}) }},
+	} {
+		want := []string{root}
+		if c.is {
+			want = []string{root, here}
+			sort.Strings(want)
+			withStore(t, g, func(st *store.Store) {
+				st.RecordRoots([]string{here})
+				// a photo catalogued there whose file is gone: prune's to remove
+				st.Save([]*store.Result{{Photo: store.Photo{Path: filepath.Join(here, "gone.jpg"), Size: 1, MTime: 1, Fingerprint: "g", Version: store.SchemaVersion}}})
+			})
+		}
+		if err := c.run(); err == nil {
+			t.Errorf("%s with an empty folder name was accepted", c.name)
+		}
+		withStore(t, g, func(st *store.Store) {
+			roots, _ := st.Roots()
+			names, _ := st.AlbumNames()
+			if !reflect.DeepEqual(roots, want) || len(names) != 0 {
+				t.Errorf("%s: collections %v (want %v), names %v", c.name, roots, want, names)
+			}
+			if c.is {
+				if k, _ := st.Lookup(filepath.Join(here, "gone.jpg")); k == nil {
+					t.Errorf("%s: a photo catalogued in the working directory was pruned", c.name)
+				}
+			}
+			if st.FlagDir(store.FlagSlow) != "" || st.FlagDir(store.FlagDelete) == here {
+				t.Errorf("%s: a location was set in the working directory", c.name)
+			}
+			st.RemoveRoot(here)
+			st.SetAlbumName(here, "")
+			st.DB.Exec(`DELETE FROM photos WHERE path = ?`, filepath.Join(here, "gone.jpg"))
+		})
+		if ms, _ := filepath.Glob(filepath.Join(cwd, ".archivis-*")); len(ms) != 0 {
+			t.Errorf("%s: the working directory was given a marker", c.name)
+		}
 	}
 }

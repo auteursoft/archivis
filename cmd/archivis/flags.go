@@ -84,6 +84,9 @@ func runFlags(g *globals, args []string) error {
 	case pos[0] == "locations" && len(pos) == 1:
 		return flagsLocations(st, os.Stdout)
 	case pos[0] == "forget" && len(pos) == 2:
+		if strings.TrimSpace(pos[1]) == "" { // not the folder archivis runs in
+			return fmt.Errorf("no folder given")
+		}
 		ls, err := st.StorageLocations(0)
 		if err != nil {
 			return err

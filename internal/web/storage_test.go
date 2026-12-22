@@ -198,6 +198,22 @@ func TestStorageRelocateAndLocations(t *testing.T) {
 	if ls, _ := cat.Store.StorageLocations(store.FlagSlow); len(ls) != 1 {
 		t.Fatalf("after forgetting: %+v", ls)
 	}
+	// no folder name is refused: it is not the folder the server runs in
+	for _, form := range []struct {
+		path string
+		v    url.Values
+	}{
+		{"/admin/storage/location/set", url.Values{"kind": {"delete"}, "dir": {""}, "system": {"1"}}},
+		{"/admin/storage/collection/add", url.Values{"dir": {" "}}},
+		{"/admin/storage/collection/relocate", url.Values{"dir": {moved}, "to": {""}}},
+	} {
+		if rec := local.do("POST", form.path, form.v); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "no folder given") {
+			t.Fatalf("%s with no folder: %d", form.path, rec.Code)
+		}
+	}
+	if cat.Store.FlagDir(store.FlagDelete) != "" {
+		t.Fatalf("the delete location was set to %s", cat.Store.FlagDir(store.FlagDelete))
+	}
 	// a location inside a collection is refused, with the reason
 	rec = local.do("POST", "/admin/storage/location/set", url.Values{"kind": {"delete"}, "dir": {moved}, "system": {"1"}})
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "indexed folder") {

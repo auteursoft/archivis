@@ -521,3 +521,32 @@ func TestSetStorageAgainAfterItsMarkerWasLost(t *testing.T) {
 		t.Fatalf("%+v", ls)
 	}
 }
+
+// No folder name is not the working directory: a location set with an
+// empty name is refused, and nothing is written where the program runs.
+func TestSetStorageRefusesNoFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	cwd := filepath.Join(filepath.Dir(f.root), "cwd")
+	os.MkdirAll(cwd, 0o755)
+	t.Chdir(cwd)
+	was := f.st.FlagLocation(store.FlagDelete)
+	for _, dir := range []string{"", "  "} {
+		for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
+			if _, err := SetStorage(f.st, flag, dir, true); err == nil || !strings.Contains(err.Error(), "no folder") {
+				t.Fatalf("%q as the %s location: %v", dir, kindName(flag), err)
+			}
+		}
+	}
+	if exists(filepath.Join(cwd, StorageMarker)) {
+		t.Fatal("the working directory was given a marker")
+	}
+	if now := f.st.FlagLocation(store.FlagDelete); now != was {
+		t.Fatalf("the delete location changed: %+v", now)
+	}
+	if _, err := AddCollection(f.st, "", "", false); err == nil || !strings.Contains(err.Error(), "no folder") {
+		t.Fatalf("no folder as a collection: %v", err)
+	}
+	if _, err := PlanRelocation(f.st, f.root, "", ""); err == nil || !strings.Contains(err.Error(), "no folder") {
+		t.Fatalf("a collection moved to no folder: %v", err)
+	}
+}

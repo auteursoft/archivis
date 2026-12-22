@@ -479,6 +479,9 @@ func (s *Store) prune(roots []string, dryRun, allMissing, spareCopies bool) (Pru
 	// relocated photos still to be confirmed, by path
 	var unconfirmed map[string]bool
 	for _, root := range roots {
+		if strings.TrimSpace(root) == "" { // not the folder the program runs in
+			return res, errors.New("no folder given")
+		}
 		root, _ = filepath.Abs(root)
 		if _, err := os.Stat(root); err != nil && !allMissing {
 			return res, fmt.Errorf("root %s is not reachable; is the drive mounted? (pass --all-missing if it was deleted)", root)
