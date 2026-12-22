@@ -420,3 +420,66 @@ func TestOpenUpgradesDeletedPhotos(t *testing.T) {
 		t.Fatalf("state %s", d.State())
 	}
 }
+
+// twoDeleted is a catalogue whose photos, at the paths given, all with one
+// content and rated 1, 2, … by ann, were deleted in that order; it returns
+// their deleted photos' ids.
+func twoDeleted(t *testing.T, paths ...string) (*Store, []int64) {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "two.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	var rs []*Result
+	for i, path := range paths {
+		rs = append(rs, &Result{Photo: Photo{Path: path, Size: 10, MTime: int64(100 + i), Fingerprint: sameContent, Version: SchemaVersion}})
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for i, r := range rs {
+		if _, err := st.AddFeedback(Feedback{PhotoID: r.Photo.ID, Rater: "ann", Rating: sql.NullFloat64{Float64: float64(i + 1), Valid: true}}); err != nil {
+			t.Fatal(err)
+		}
+		st.SetFlag(0, r.Photo.ID, FlagDelete)
+		if _, err := st.MovedToDelete(r.Photo.ID, r.Photo.Path, "/trash"+r.Photo.Path, "root"); err != nil {
+			t.Fatal(err)
+		}
+		ds, _, _ := st.DeletedPhotos(1, 0)
+		ids = append(ids, ds[0].ID)
+	}
+	return st, ids
+}
+
+const sameContent = "0123456789abcdef0123456789abcdef"
+
+// Of two identical photos deleted, the one moved back takes its own record
+// (its path, size and date), not the other's, which is only like it: that
+// one's file is still deleted, and can still be asked back.
+func TestDeletedReturningTakesItsOwnRecord(t *testing.T) {
+	st, ids := twoDeleted(t, "/pics/a1.jpg", "/pics/a2.jpg")
+	if err := st.RequestRestore(ids[0], "root"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MovedBack(ids[0], "root"); err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/pics/a1.jpg", Size: 10, MTime: 100, Fingerprint: sameContent, Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DeletedPhoto(ids[0]); d.State() != "restored" {
+		t.Fatalf("its own record: %s", d.State())
+	}
+	if d, _ := st.DeletedPhoto(ids[1]); d.State() != "deleted" {
+		t.Fatalf("the other's record, whose file is still deleted: %s", d.State())
+	}
+	if fb, _ := st.PhotoFeedback(r.Photo.ID, "ann"); fb == nil || fb.Rating.Float64 != 1 {
+		t.Fatalf("it has the other's rating: %+v", fb)
+	}
+	if err := st.RequestRestore(ids[1], "root"); err != nil {
+		t.Fatalf("the other can't be asked back: %v", err)
+	}
+}

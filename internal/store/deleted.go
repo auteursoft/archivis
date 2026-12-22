@@ -200,13 +200,17 @@ func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 // whole-content fingerprint shows (an old size-and-edges one, 24 digits,
 // can be shared by other pictures). At its old path, when both have a
 // whole-content fingerprint, they must match too: another file of the same
-// size and date put there is not it. The latest deleted first.
+// size and date put there is not it. Of several (identical photos, each
+// deleted), the one deleted from this path comes first, and one moved back
+// before one that was not: another's record is only like it, and its file
+// is still deleted. Then the latest deleted.
 func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
 		WHERE restored_at = 0 AND (
 			(path = ? AND size = ? AND mtime = ? AND (fingerprint = ? OR length(fingerprint) != 32 OR length(?) != 32))
 			OR (fingerprint = ? AND length(?) = 32))
-		ORDER BY deleted_at DESC, id DESC LIMIT 1`, p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint))
+		ORDER BY path = ? DESC, moved_back_at > 0 DESC, deleted_at DESC, id DESC LIMIT 1`,
+		p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
