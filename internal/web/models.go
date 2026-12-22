@@ -425,7 +425,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		// under the index lock: an index run saves faces anew, keeping
 		// only names given by hand, and matches at its end itself
 		err = s.startModelJob("Matching unnamed faces", true, func() ([]string, error) {
-			n, err := s.cat.AutoMatch(o)
+			n, err := s.matchLocked(o)
 			s.labelsChanged()
 			if err != nil {
 				return nil, err

@@ -38,6 +38,10 @@
           status(scope, `Labelled ${r.assigned} face(s), but automatic matching failed: ${r.auto_error}`);
           return;
         }
+        if (r.auto_later) {
+          status(scope, `Labelled ${r.assigned} face(s). Not looked for others like it now: ${r.auto_later}.`);
+          return;
+        }
         status(scope, `Labelled ${r.assigned} face(s)` + (r.auto ? `, found ${r.auto} more automatically` : "") + ".");
         setTimeout(() => (location.href = "/person/" + r.person), 700);
       } else if (act === "unassign") {
@@ -239,6 +243,11 @@
       try {
         const r = await post("/api/assign", { name, faces: [+f.dataset.face], match: true });
         if (r.auto_error) alert(`Saved, but automatic matching failed: ${r.auto_error}`);
+        if (r.auto_later) {
+          f.append(" Saved. Others like it are looked for later: an index run, or another job, is going on.");
+          setTimeout(() => location.reload(), 2000);
+          return;
+        }
         location.reload();
       } catch (err) {
         alert(err.message);

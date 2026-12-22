@@ -2,6 +2,7 @@ package web
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -314,4 +315,136 @@ func TestModelsOneJobAtATime(t *testing.T) {
 		t.Fatalf("a second job: %d %s", rec.Code, rec.Body)
 	}
 	waitJob(t, s)
+}
+
+// Matching from the People page (naming faces, or Re-match all faces)
+// waits its turn as the Models page's does: an index run saves faces anew,
+// so nothing is matched while one runs. The name given is saved all the
+// same.
+func TestPeopleMatchingNotDuringAnIndex(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	f1, f2 := twoFaces(t, cat)
+	auto := func() bool {
+		fs, _ := cat.Store.FacesForPhoto(cat.PhotoOfFace(f2))
+		return fs[0].PersonID.Valid
+	}
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := jsonPost(s.Handler(), "/api/assign", fmt.Sprintf(`{"name":"Grace","faces":[%d],"match":true}`, f1))
+	var resp struct {
+		Assigned  int    `json:"assigned"`
+		Later     string `json:"auto_later"`
+		AutoError string `json:"auto_error"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if rec.Code != http.StatusOK || resp.Assigned != 1 || resp.Later == "" || resp.AutoError != "" {
+		t.Fatalf("assign during an index: %d %s", rec.Code, rec.Body)
+	}
+	if auto() {
+		t.Fatal("matched during an index run")
+	}
+	if rec := jsonPost(s.Handler(), "/api/match", `{}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "try again") {
+		t.Fatalf("re-match during an index: %d %s", rec.Code, rec.Body)
+	}
+	if auto() {
+		t.Fatal("matched during an index run")
+	}
+	unlock()
+	if rec := jsonPost(s.Handler(), "/api/match", `{}`); rec.Code != http.StatusOK || !auto() {
+		t.Fatalf("re-match after it: %d %s", rec.Code, rec.Body)
+	}
+	// and the lock is let go again
+	unlock, err = indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
+
+// Matching works on the faces as they are once it has the lock, not as
+// the server last loaded them: an index run since may have added faces, or
+// given a face's number to another.
+func TestMatchingUsesTheFacesAsTheyAreNow(t *testing.T) {
+	// the faces of a.jpg (named Ada) and b.jpg are loaded; then an index
+	// adds c.jpg, a face like them, and b.jpg's becomes someone else's
+	setup := func(t *testing.T) (*Server, *catalog.Catalog, func(string) bool) {
+		s, cat, _ := newTestServer(t)
+		f1, _ := twoFaces(t, cat)
+		if _, err := cat.Store.LabelFaces("Grace", []int64{f1}); err != nil {
+			t.Fatal(err)
+		}
+		like, other := make([]byte, 1024), make([]byte, 1024)
+		like[0], like[1] = 0x00, 0x3C
+		other[2], other[3] = 0x00, 0x3C
+		var rs []*store.Result
+		for i, p := range []string{"/c.jpg", "/b.jpg"} { // c's face first: it can take the number b's had
+			emb := [][]byte{like, other}[i]
+			rs = append(rs, &store.Result{
+				Photo: store.Photo{Path: p, Size: 2, MTime: 2, Fingerprint: p + "2", Version: store.SchemaVersion, FaceCount: 1},
+				Faces: []store.Face{{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: emb}},
+			})
+		}
+		if err := cat.Store.Save(rs); err != nil {
+			t.Fatal(err)
+		}
+		return s, cat, func(path string) bool {
+			for _, r := range rs {
+				if r.Photo.Path == path {
+					fs, err := cat.Store.FacesForPhoto(r.Photo.ID)
+					if err != nil || len(fs) != 1 {
+						t.Fatalf("%s: %v %v", path, fs, err)
+					}
+					return fs[0].PersonID.Valid
+				}
+			}
+			t.Fatal("no " + path)
+			return false
+		}
+	}
+	check := func(t *testing.T, named func(string) bool) {
+		t.Helper()
+		if !named("/c.jpg") || named("/b.jpg") {
+			t.Fatalf("matched on faces from before: the new one like Grace's %v, the one no longer like it %v", named("/c.jpg"), named("/b.jpg"))
+		}
+	}
+	t.Run("people page", func(t *testing.T) {
+		s, _, named := setup(t)
+		if rec := jsonPost(s.Handler(), "/api/match", `{}`); rec.Code != http.StatusOK {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		check(t, named)
+	})
+	t.Run("models page", func(t *testing.T) {
+		s, _, named := setup(t)
+		b := &browser{t: t, h: s.Handler()}
+		if rec := b.do("POST", "/admin/models/match", nil); rec.Code != http.StatusSeeOther {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		if j := waitJob(t, s); j.Err != "" {
+			t.Fatal(j.Err)
+		}
+		check(t, named)
+	})
+}
+
+// Names given at the same moment each have their match: one waits for
+// another's, not taking it for an index run.
+func TestPeopleMatchesTakeTurns(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	f1, _ := twoFaces(t, cat)
+	h := s.Handler()
+	const n = 16
+	out := make(chan string, n)
+	for range n {
+		go func() {
+			out <- jsonPost(h, "/api/assign", fmt.Sprintf(`{"name":"Grace","faces":[%d],"match":true}`, f1)).Body.String()
+		}()
+	}
+	for range n {
+		if b := <-out; !strings.Contains(b, `"auto":1`) || strings.Contains(b, "auto_") {
+			t.Errorf("a match gave way to another: %s", b)
+		}
+	}
 }

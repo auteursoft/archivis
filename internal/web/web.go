@@ -54,6 +54,8 @@ type Server struct {
 	// its context ends, and it is waited for, before ListenAndServe returns.
 	OnStart func(ctx context.Context)
 
+	matchMu sync.Mutex // one match from the People page at a time (matchFaces)
+
 	mmu             sync.Mutex
 	modelJob        *modelJob        // the last model job (Models page)
 	feedbackChecked *feedbackChecked // the last check of the aesthetic feedback
@@ -1484,9 +1486,13 @@ func (s *Server) apiAssign(w http.ResponseWriter, r *http.Request) {
 		// partial success: report it rather than fail the whole request.
 		o := catalog.MatchFromSettings(s.cat.Store.GetSettings())
 		o.PersonID = id
-		n, err := s.cat.AutoMatch(o)
+		n, err := s.matchFaces(o)
 		resp["auto"] = n
-		if err != nil {
+		if errors.Is(err, indexer.ErrIndexRunning) {
+			// not a failure: the name is saved, and an index run matches
+			// faces with those named by then
+			resp["auto_later"] = "an index run, or another job, is using the catalogue. An index run looks for other faces like it when it ends; or use Re-match all faces on the People page later"
+		} else if err != nil {
 			log.Printf("auto-match for person %d: %v", id, err)
 			resp["auto_error"] = err.Error()
 		}
@@ -1495,6 +1501,30 @@ func (s *Server) apiAssign(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, resp)
+}
+
+// matchFaces auto-labels faces under the index lock, as an index run saves
+// faces anew (ErrIndexRunning if one, or another job, has it). Matches
+// asked for here at once take turns, rather than find each other's lock.
+func (s *Server) matchFaces(o catalog.MatchOptions) (int, error) {
+	s.matchMu.Lock()
+	defer s.matchMu.Unlock()
+	unlock, err := indexer.LockIndex(s.cat.Layout.Dir)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return s.matchLocked(o)
+}
+
+// matchLocked auto-labels faces, as they are now: an index run since the
+// server last loaded them may have added some, or given a face's number to
+// another. The caller holds the index lock.
+func (s *Server) matchLocked(o catalog.MatchOptions) (int, error) {
+	if err := s.cat.Refresh(); err != nil {
+		return 0, err
+	}
+	return s.cat.AutoMatch(o)
 }
 
 // labelsChanged drops the cached Discover clusters: they are built from
@@ -1565,9 +1595,15 @@ func (s *Server) apiDeletePerson(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiMatch(w http.ResponseWriter, r *http.Request) {
-	n, err := s.cat.AutoMatch(catalog.MatchFromSettings(s.cat.Store.GetSettings()))
+	n, err := s.matchFaces(catalog.MatchFromSettings(s.cat.Store.GetSettings()))
 	if n > 0 {
 		s.labelsChanged()
+	}
+	if errors.Is(err, indexer.ErrIndexRunning) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(map[string]string{"error": "an index run, or another job, is using the catalogue: try again when it has finished"})
+		return
 	}
 	if err != nil {
 		jsonErr(w, err)
