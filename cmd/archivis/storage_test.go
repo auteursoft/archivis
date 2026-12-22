@@ -89,6 +89,13 @@ func TestRootsRelocate(t *testing.T) {
 		if ps, _ := st.Photos([]int64{ids["a.jpg"]}); ps[0].Path != filepath.Join(moved, "a.jpg") {
 			t.Fatalf("catalogued at %s", ps[0].Path)
 		}
+		// only a sample was read: the next index reads each one, and does
+		// not take it for unchanged by its size and date
+		for _, name := range []string{"a.jpg", "b.jpg"} {
+			if k, err := st.Lookup(filepath.Join(moved, name)); err != nil || k == nil || k.MTime != 0 {
+				t.Fatalf("%s is not to be confirmed by the next index: %+v %v", name, k, err)
+			}
+		}
 	})
 	empty := filepath.Join(filepath.Dir(root), "Empty")
 	os.MkdirAll(empty, 0o755)

@@ -115,7 +115,7 @@ They are also on the web interface's Storage page.
 		if err != nil {
 			return err
 		}
-		fmt.Printf("re-pointed %d photos to %s; Albums is worked out again on the next index run or by the web interface\n", n, p.New)
+		fmt.Printf("re-pointed %d photos to %s; the next index run reads each of them once, to confirm it is the same file; Albums is worked out again then, or by the web interface\n", n, p.New)
 	case "remove":
 		if len(pos) != 2 {
 			return fmt.Errorf("usage: roots remove FOLDER")

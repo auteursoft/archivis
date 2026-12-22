@@ -210,11 +210,14 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					return nil
 				}
 				ix.Stats.Seen.Add(1)
+				var known *store.Known // as catalogued at p, if it is
 				if !ix.cfg.Force {
 					k, err := ix.store.Lookup(p)
 					if err != nil { // analysed again; whether it moved is checked then
 						ix.logf("warning: looking up %s: %v\n", p, err)
 						ix.Stats.Gaps.Add(1)
+					} else {
+						known = k
 					}
 					if err == nil && k != nil && k.Size == info.Size() && k.MTime == info.ModTime().Unix() && k.Version >= store.SchemaVersion {
 						ix.Stats.Unchanged.Add(1)
@@ -228,10 +231,6 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					}
 				}
 				ix.Stats.Queued.Add(1)
-				var known *store.Known
-				if !ix.cfg.Force {
-					known, _ = ix.store.Lookup(p)
-				}
 				select {
 				case jobs <- job{p, info, known}:
 				case <-ctx.Done():

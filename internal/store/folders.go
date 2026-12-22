@@ -596,20 +596,12 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // below new, and returns how many photos it re-pointed. Albums are worked
 // out again afterwards (the photos' paths changed). Callers hold the index
 // lock.
+//
+// The new folder is not known to hold the same files (a sample is read, at
+// most), so each photo re-pointed is left to be confirmed by its content
+// when it is next indexed (its date set to 0, so it doesn't pass for
+// unchanged), keeping its record only if it is the same file.
 func (s *Store) RelocatePrefix(old, new string) (int64, error) {
-	return s.relocate(old, new, false)
-}
-
-// RelocateUnconfirmed is RelocatePrefix for a collection whose new folder
-// is not known to hold the same files: each photo relocated is left to be
-// confirmed by its content when it is next indexed (its date set to 0, so
-// it doesn't pass for unchanged), keeping its record only if it is the
-// same file.
-func (s *Store) RelocateUnconfirmed(old, new string) (int64, error) {
-	return s.relocate(old, new, true)
-}
-
-func (s *Store) relocate(old, new string, unconfirmed bool) (int64, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -619,11 +611,9 @@ func (s *Store) relocate(old, new string, unconfirmed bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if unconfirmed {
-		for _, r := range underRanges(TrimDir(new)) {
-			if _, err := tx.Exec(`UPDATE photos SET mtime = 0 WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
-				return 0, err
-			}
+	for _, r := range underRanges(TrimDir(new)) {
+		if _, err := tx.Exec(`UPDATE photos SET mtime = 0 WHERE path >= ? AND path < ?`, r[0], r[1]); err != nil {
+			return 0, err
 		}
 	}
 	return n, tx.Commit()

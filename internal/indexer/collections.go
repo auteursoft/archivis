@@ -269,5 +269,5 @@ func RelocateCollection(st *store.Store, old, new, dataDir string, force bool) (
 	}
 	// each photo is confirmed by its content at the next index: a sample
 	// can't tell for every file
-	return st.RelocateUnconfirmed(p.Old, p.New)
+	return st.RelocatePrefix(p.Old, p.New)
 }
