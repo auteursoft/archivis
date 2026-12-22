@@ -52,6 +52,7 @@ archivis_guides = ["README.md", "DEPLOY.md", "VALIDATION.md", "CONTRIBUTING.md",
 archivis_left_out = {
     "SECURITY.md": "still the policy of another project (Aveloxis), with its versions, logins and database",
     "20261026-release.md": "the steps of one upgrade, kept as notes",
+    "ROADMAP.md": "a dated list of tasks ahead and their order, kept as working notes",
     "osx-index-nightly-agent.md": "a launch agent as one shell command, kept as notes; DEPLOY.md has the steps",
     "osx-make-launch-agent.md": "a launch agent as one shell command, kept as notes; DEPLOY.md has the steps",
 }
