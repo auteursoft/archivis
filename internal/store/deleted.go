@@ -265,6 +265,40 @@ func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	return d, err
 }
 
+// deletedPathsFirst is a batch to catalogue in the order to take it in:
+// the results at a path a photo was deleted from, not restored yet, before
+// the others. A deleted photo is known anywhere by its content, so a copy
+// of it elsewhere, catalogued before the file put back at its path, would
+// be given what was kept and leave that file with nothing; index workers
+// finish in any order. The batch handed in is left as it is.
+func deletedPathsFirst(tx *sql.Tx, results []*Result) ([]*Result, error) {
+	var any bool
+	if len(results) < 2 {
+		return results, nil
+	}
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM deleted_photos WHERE restored_at = 0)`).Scan(&any); err != nil || !any {
+		return results, err
+	}
+	at, err := tx.Prepare(`SELECT EXISTS (SELECT 1 FROM deleted_photos WHERE restored_at = 0 AND path = ?)`)
+	if err != nil {
+		return nil, err
+	}
+	defer at.Close()
+	first, rest := make([]*Result, 0, len(results)), make([]*Result, 0, len(results))
+	for _, r := range results {
+		var own bool
+		if err := at.QueryRow(r.Photo.Path).Scan(&own); err != nil {
+			return nil, err
+		}
+		if own {
+			first = append(first, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	return append(first, rest...), nil
+}
+
 // nameFaces gives the faces found again (by their boxes) the names they
 // had: a face of the new analysis overlapping a named one by more than half
 // takes its name, by hand. It returns the named faces not found again,

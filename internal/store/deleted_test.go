@@ -995,3 +995,37 @@ func TestDeletedPhotoFlagsComeBack(t *testing.T) {
 	// a flag given since it came back is not replaced by one kept
 	_ = p
 }
+
+// The deleted photo's file back at its path and a copy of it elsewhere,
+// catalogued in one batch: the file at its path is the photo, whichever the
+// index finished first. The copy is one more identical photo.
+func TestDeletedReturningAtItsPathBeforeACopyInTheSameBatch(t *testing.T) {
+	for _, copyFirst := range []bool{true, false} {
+		st, p, id := deletedFixture(t)
+		cp := &Result{Photo: Photo{Path: "/other/a copy.jpg", Size: 10, MTime: 555, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+		at := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 777, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+		batch := []*Result{at, cp}
+		if copyFirst {
+			batch = []*Result{cp, at}
+		}
+		if err := st.Save(batch); err != nil {
+			t.Fatal(err)
+		}
+		if copyFirst && (batch[0] != cp || batch[1] != at) {
+			t.Fatal("the batch handed in was reordered")
+		}
+		if fb, _ := st.PhotoFeedback(at.Photo.ID, "ann"); fb == nil {
+			t.Fatalf("copy first %v: the rating did not come back to the file at its path", copyFirst)
+		}
+		if fb, _ := st.PhotoFeedback(cp.Photo.ID, "ann"); fb != nil {
+			t.Fatalf("copy first %v: the copy took the deleted photo's rating", copyFirst)
+		}
+		var onto int64
+		if err := st.DB.QueryRow(`SELECT COUNT(*) FROM stars WHERE photo_id = ?`, at.Photo.ID).Scan(&onto); err != nil || onto != 1 {
+			t.Fatalf("copy first %v: %d stars on the file at its path (%v)", copyFirst, onto, err)
+		}
+		if d, _ := st.DeletedPhoto(id); d.RestoredAt == 0 {
+			t.Fatal("not marked restored")
+		}
+	}
+}

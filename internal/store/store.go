@@ -995,7 +995,13 @@ func (s *Store) Save(results []*Result) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range results {
+	// a deleted photo's own path first: a copy of it elsewhere in the same
+	// batch is not taken for it before the file at its path is
+	order, err := deletedPathsFirst(tx, results)
+	if err != nil {
+		return err
+	}
+	for _, r := range order {
 		p := &r.Photo
 		var back *DeletedPhoto
 		var unnamed []GivenFace // of back's named faces, those not found again
