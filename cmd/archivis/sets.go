@@ -24,7 +24,8 @@ interface's Sets page). On the server you see and change every set.
   sets delete SET              (its photos stay catalogued)
   sets give SET --user NAME    hand it to an account: it is theirs from
                                then on, private unless it is shared
-SET is a set's number (from sets) or its name. archivis list --set SET and
+SET is a set's number (from sets) or its name; a number that is one set's
+number and another's name is refused. archivis list --set SET and
 archivis export --set SET list or copy its photos.
 A set made before the first account is no account's: everyone sees it,
 admins change it, and sets give hands it to an account.`
@@ -197,11 +198,14 @@ func setOwner(st *store.Store, user string) (int64, error) {
 }
 
 // findSet is the set named by its number or its name (in any case, as
-// Unicode has it: NameKey).
+// Unicode has it: NameKey). A number that is one set's number and another
+// set's name names neither: which was meant can't be told, and the
+// commands delete and change.
 func findSet(st *store.Store, ref string) (*store.Set, error) {
+	var numbered *store.Set
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		if x, err := st.Set(id); err != nil || x != nil {
-			return x, err
+		if numbered, err = st.Set(id); err != nil {
+			return nil, err
 		}
 	}
 	sets, err := st.VisibleSets(store.SetViewer{Admin: true, Accounts: true})
@@ -213,6 +217,19 @@ func findSet(st *store.Store, ref string) (*store.Set, error) {
 		if store.NameKey(x.Name) == store.NameKey(strings.Join(strings.Fields(ref), " ")) {
 			hits = append(hits, x)
 		}
+	}
+	if numbered != nil {
+		var named []string
+		for _, x := range hits {
+			if x.ID != numbered.ID {
+				named = append(named, fmt.Sprintf("set %d", x.ID))
+			}
+		}
+		if len(named) == 0 {
+			return numbered, nil
+		}
+		return nil, fmt.Errorf("%q is the number of the set %q and the name of %s: give the first by its name, the other by its number (see archivis sets)",
+			ref, numbered.Name, strings.Join(named, ", "))
 	}
 	switch len(hits) {
 	case 0:

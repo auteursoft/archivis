@@ -143,3 +143,45 @@ func TestSetsGive(t *testing.T) {
 		}
 	})
 }
+
+// A number that is one set's number and another set's name names neither:
+// the command refuses, saying which two, and each is still reached the
+// other way.
+func TestSetsNumberThatIsAlsoAName(t *testing.T) {
+	g, _, _ := flagsCatalogue(t)
+	withStore(t, g, func(st *store.Store) {
+		var out bytes.Buffer
+		run := func(args ...string) error {
+			out.Reset()
+			return setsCmd(st, args, "", &out)
+		}
+		for _, name := range []string{"2", "Book", "3"} { // sets 1, 2 and 3
+			if err := run("create", name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{{"delete", "2"}, {"rename", "2", "Other"}, {"share", "2", "on"}, {"add", "2", "1"}} {
+			err := run(args...)
+			if err == nil || !strings.Contains(err.Error(), "Book") || !strings.Contains(err.Error(), "set 1") {
+				t.Fatalf("%v with a number that is also another set's name: %v", args, err)
+			}
+		}
+		if sets, _ := st.VisibleSets(store.SetViewer{}); len(sets) != 3 {
+			t.Fatalf("%d sets left", len(sets))
+		}
+		if x, _ := st.Set(2); x == nil || x.Name != "Book" || x.Shared {
+			t.Fatalf("set 2 was changed: %+v", x)
+		}
+		// set 3 is called "3": its number and its name are the same set
+		if err := run("share", "3", "on"); err != nil {
+			t.Fatal(err)
+		}
+		// each of the two is reached the other way
+		if err := run("delete", "book"); err != nil || !strings.Contains(out.String(), "deleted set 2") {
+			t.Fatalf("by its name: %v %q", err, out.String())
+		}
+		if err := run("delete", "1"); err != nil || !strings.Contains(out.String(), "deleted set 1 (2)") {
+			t.Fatalf("by its number: %v %q", err, out.String())
+		}
+	})
+}
