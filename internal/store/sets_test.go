@@ -541,3 +541,102 @@ func TestSetIDsDeletedBeforeTheRebuildNotReused(t *testing.T) {
 		})
 	}
 }
+
+// putInSet puts the photo in the set as the account by did at at.
+func putInSet(t *testing.T, st *Store, set, by, at, photo int64) {
+	t.Helper()
+	if n, err := st.AddToSet(set, by, []int64{photo}); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if _, err := st.DB.Exec(`UPDATE set_photos SET added_at = ? WHERE set_id = ? AND photo_id = ?`, at, set, photo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A place in a set passed to an identical photo when its own is pruned is
+// as it was: put there by the same account, at the same time. In a set
+// the identical photo is in already, its own place stands.
+func TestSetPlacePassedToTwinIsAsItWas(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	gone, kept := filepath.Join(dir, "a", "x.jpg"), filepath.Join(dir, "b", "x.jpg")
+	os.MkdirAll(filepath.Dir(kept), 0o755)
+	os.WriteFile(kept, []byte("x"), 0o644)
+	os.MkdirAll(filepath.Dir(gone), 0o755)
+	os.WriteFile(filepath.Join(filepath.Dir(gone), "other.jpg"), []byte("y"), 0o644)
+	fp := "0123456789abcdef0123456789abcdef"
+	rs := []*Result{
+		{Photo: Photo{Path: gone, Size: 1, MTime: 1, Fingerprint: fp, Version: SchemaVersion}},
+		{Photo: Photo{Path: kept, Size: 1, MTime: 1, Fingerprint: fp, Version: SchemaVersion}},
+		{Photo: Photo{Path: filepath.Join(filepath.Dir(gone), "other.jpg"), Size: 1, MTime: 1, Fingerprint: "o", Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	picks, _ := st.CreateSet(0, "picks")
+	both, _ := st.CreateSet(0, "both")
+	putInSet(t, st, picks, 7, 1000, rs[0].Photo.ID)
+	putInSet(t, st, both, 7, 1001, rs[0].Photo.ID)
+	putInSet(t, st, both, 9, 2000, rs[1].Photo.ID)
+	if _, err := st.Prune([]string{dir}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := setPlaces(t, st, rs[0].Photo.ID); len(got) != 0 {
+		t.Fatalf("the pruned photo is still in sets: %v", got)
+	}
+	if got, want := setPlaces(t, st, rs[1].Photo.ID), [][3]int64{{picks, 7, 1000}, {both, 9, 2000}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the identical photo's places in sets: %v, want %v (set, who put it there, when)", got, want)
+	}
+}
+
+// A place in a set that a clean-up passes from a copy to the photo it
+// copies is as it was: put there by the same account, at the same time. In
+// a set the photo is in already, its own place stands.
+func TestCleanupsPassSetPlacesAsTheyWere(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mk := func(path string, hash uint64, at int64) *Result {
+		return &Result{Photo: Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: hash, TakenAt: at,
+			CameraModel: "Z 8", Version: SchemaVersion}}
+	}
+	lib := "/Users/sean/Pictures/Photos Library.photoslibrary"
+	const u1 = "AAAA1111-0000-4000-8000-000000000001"
+	orig := mk("/Shoots/Weddings.cocatalog/Originals/2024/IMG_1.NEF", 0xF0F0, 1_700_000_000)
+	thumb := mk("/Shoots/Weddings.cocatalog/Cache/Thumbnails/IMG_1.jpg", 0xF0F0^0b111, 1_700_000_000)
+	libOrig := mk(lib+"/originals/A/"+u1+".heic", 0x9999, 0)
+	libCopy := mk(lib+"/resources/derivatives/A/"+u1+"_1_105_c.jpeg", 0x9999, 0)
+	if err := st.Save([]*Result{orig, thumb, libOrig, libCopy}); err != nil {
+		t.Fatal(err)
+	}
+	picks, _ := st.CreateSet(1, "Picks")
+	both, _ := st.CreateSet(1, "Both")
+	for _, c := range []struct{ copy, of *Result }{{thumb, orig}, {libCopy, libOrig}} {
+		putInSet(t, st, picks, 7, 1000, c.copy.Photo.ID)
+		putInSet(t, st, both, 7, 1001, c.copy.Photo.ID)
+		putInSet(t, st, both, 9, 2000, c.of.Photo.ID)
+	}
+	if res, err := st.CleanPhotosLibraries(context.Background()); err != nil || res.Removed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if res, err := st.CleanAppCaches(context.Background()); err != nil || res.Removed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	want := [][3]int64{{picks, 7, 1000}, {both, 9, 2000}}
+	for _, c := range []struct {
+		name string
+		r    *Result
+		want [][3]int64
+	}{{"the cache copy's twin", orig, want}, {"the removed cache copy", thumb, nil},
+		{"the library original", libOrig, want}, {"the removed library copy", libCopy, nil}} {
+		if got := setPlaces(t, st, c.r.Photo.ID); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: its places in sets %v, want %v (set, who put it there, when)", c.name, got, c.want)
+		}
+	}
+}
