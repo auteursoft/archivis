@@ -10,18 +10,27 @@ import (
 	"github.com/auteursoft/archivis/internal/xmp"
 )
 
+// now is the time (tests set it).
+var now = time.Now
+
 // What files say about themselves (XMP, IPTC-IIM, sidecars) is read when a
 // photo is indexed, copied or moved; again when its sidecar changes; and
 // for photos catalogued before, by BackfillMeta.
 
+// settle is how long after its date a sidecar could still be saved again
+// with that same date: disks date files to a second or two (FAT), so one
+// saved again in place that soon, the same size, looks like the one read.
+const settle = 2 * time.Second
+
 // ReadFileMeta reads a photo file's metadata.
 func ReadFileMeta(path string) (*store.FileMeta, error) {
+	at := now() // before it is read: a save after this is the one to notice
 	m, side, info, err := xmp.ReadInfo(path)
 	if err != nil {
 		return nil, err
 	}
 	fm := &store.FileMeta{Title: m.Title, Caption: m.Caption, Headline: m.Headline, Keywords: m.Keywords, Rating: m.Rating,
-		Label: m.Label, Creator: strings.Join(m.Creator, ", "), Place: m.Place(), Sources: m.Sources, ReadAt: time.Now().Unix()}
+		Label: m.Label, Creator: strings.Join(m.Creator, ", "), Place: m.Place(), Sources: m.Sources, ReadAt: at.Unix()}
 	for _, r := range m.People {
 		fm.People = append(fm.People, store.FileRegion{Name: r.Name, X: r.X, Y: r.Y, W: r.W, H: r.H})
 	}
@@ -29,6 +38,13 @@ func ReadFileMeta(path string) (*store.FileMeta, error) {
 		// of the file read, not of one saved over it since: that one
 		// looks changed next time, and is read again
 		fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, info.Size(), info.ModTime().UnixNano()
+		// read within settle of its date, it gets no date: so it looks
+		// changed next time and is read once more, then with its date. One
+		// dated further ahead of the clock keeps its date, or it would be
+		// read on every run
+		if d := at.Sub(info.ModTime()); d > -settle && d < settle {
+			fm.SidecarMTime = 0
+		}
 	}
 	return fm, nil
 }

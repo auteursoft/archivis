@@ -22,7 +22,8 @@ type FileMeta struct {
 	People                   []FileRegion // named faces
 	Sources                  []string     // "embedded XMP", "IPTC", the sidecar's name
 	// the sidecar read ("" for none), with its size and date (Unix
-	// nanoseconds)
+	// nanoseconds; 0 for one read too soon after it was saved to tell a
+	// later save by its date: it is read again)
 	Sidecar                   string
 	SidecarSize, SidecarMTime int64
 	ReadAt                    int64

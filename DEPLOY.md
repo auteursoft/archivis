@@ -1081,6 +1081,8 @@ them on the photo's page under **From the file**:
   the sidecar wins. The page says which of them it read.
 - **When:** each index reads them for new, changed, copied and moved photos,
   and again for an unchanged photo whose sidecar appeared, changed or went.
+  A sidecar read within two seconds of being saved is read once more by the
+  next index, in case it was saved again just then.
   Photos catalogued before this release are read once you run:
 
   ```sh

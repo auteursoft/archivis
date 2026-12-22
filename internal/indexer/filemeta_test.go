@@ -395,3 +395,48 @@ func TestSidecarThatCantBeLookedUp(t *testing.T) {
 		t.Fatal("not read again")
 	}
 }
+
+// A sidecar saved again in place within the second or two its disk dates
+// files to, the same size, has the date and size of the one read. So one
+// read that soon after it was saved has no date noted: the next run reads
+// it once more, and, its date by then settled, notes it and reads no more.
+func TestSidecarSavedAgainWithinItsDate(t *testing.T) {
+	r := newMetaRig(t)
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+	b := filepath.Join(r.root, "b.jpg")
+	coffee, _ := os.ReadFile("../imageio/testdata/coffee.jpg")
+	write(t, b, coffee, day)
+	side := filepath.Join(r.root, "b.xmp")
+	saved := day.Add(time.Hour)
+	t.Cleanup(func() { now = time.Now })
+	now = func() time.Time { return saved.Add(time.Second) }
+
+	write(t, side, []byte(packet("First")), saved)
+	r.run()
+	if m := r.meta(b); m == nil || m.Title != "First" || m.Sidecar != side {
+		t.Fatalf("%+v", m)
+	}
+	write(t, side, []byte(packet("Again")), saved) // the same size and date
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).Title != "Again" {
+		t.Fatalf("saved again within its date: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	// not for ever: once its date is two seconds old it is read, noted, and left
+	now = func() time.Time { return saved.Add(2 * time.Second) }
+	if ix := r.run(); ix.Stats.Meta.Load() != 1 || r.meta(b).SidecarMTime != saved.UnixNano() {
+		t.Fatalf("settled: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+	if ix := r.run(); ix.Stats.Meta.Load() != 0 || r.meta(b).Title != "Again" {
+		t.Fatalf("read again for ever: meta %d, %+v", ix.Stats.Meta.Load(), r.meta(b))
+	}
+
+	// a date ahead of the clock: within the two seconds it is as new; further
+	// (a clock set wrong) it is a date like another, or it would be read on
+	// every run
+	for ahead, want := range map[time.Duration]int64{time.Second: 0, time.Hour: saved.Add(2*time.Second + time.Hour).UnixNano()} {
+		write(t, side, []byte(packet("Ahead")), saved.Add(2*time.Second+ahead))
+		m, err := ReadFileMeta(b)
+		if err != nil || m.Title != "Ahead" || m.SidecarMTime != want || m.SidecarSize == 0 {
+			t.Fatalf("dated %v ahead: %+v %v", ahead, m, err)
+		}
+	}
+}
