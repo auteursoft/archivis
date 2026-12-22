@@ -308,6 +308,13 @@ class ConfTest(unittest.TestCase):
         # a command's summary is prose: "--face IMAGE" must not become an en dash
         self.assertIs(self.conf.get("smartquotes"), False)
 
+    def test_the_footer_names_the_copyright_holder(self):
+        with open(os.path.join(DOCS, "..", "LICENSE.md"), encoding="utf-8") as f:
+            m = re.search(r"^Copyright \(c\) (\d{4} .+?)\s*$", f.read(), re.M)
+        self.assertIsNotNone(m, "LICENSE.md: no Copyright (c) line")
+        # Sphinx writes "Copyright" and the sign before it
+        self.assertTrue(self.conf["copyright"].startswith(m.group(1) + ". "), self.conf["copyright"])
+
     def test_the_preview_asks_for_the_python_the_site_is_built_with(self):
         def found(path, pattern):
             with open(os.path.join(DOCS, *path), encoding="utf-8") as f:
