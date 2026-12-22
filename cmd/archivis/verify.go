@@ -15,7 +15,8 @@ import (
 const verifyHelp = `Read photos again and compare their content with what was catalogued
 (fixity). A photo whose size and date are as catalogued but whose content
 is not has been corrupted on disk: restore it from a backup before the
-backup ages out. Those checked longest ago (or never) go first.
+backup ages out. Those checked longest ago (or never) go first, and with
+them, in every run, those found corrupted.
   verify                    check up to --limit photos (default 1000)
   verify --all              check every photo
   verify --for 30m          check for up to 30 minutes

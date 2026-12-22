@@ -338,3 +338,27 @@ func TestVerifyAccept(t *testing.T) {
 		t.Fatal("accepted a file not catalogued")
 	}
 }
+
+// A corrupted photo restored from a backup is cleared by the next run,
+// however few photos it checks: failures are checked first.
+func TestVerifyChecksFailuresFirst(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bbbb", "c.jpg": "cccc", "rot.jpg": "rrrr"})
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{}); err != nil || res.OK != 4 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 1000`)
+	p, id := f.src("rot.jpg"), f.ids["rot.jpg"]
+	rewrite(t, p, "RRRR")
+	if res, err := Verify(context.Background(), f.st, VerifyOptions{}); err != nil || len(res.Corrupt) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	rewrite(t, p, "rrrr") // restored; the next night's run has time for one photo
+	f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 1})
+	if err != nil || res.Checked != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
+		t.Fatal("the restored photo is still recorded as corrupted: the run checked another")
+	}
+}

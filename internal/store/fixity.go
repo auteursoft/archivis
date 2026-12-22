@@ -35,7 +35,7 @@ const (
 
 // ToVerify is a photo to check, with its place in the queue (Key: when it
 // was last checked with its content, or tried and could not be, whichever
-// is later; 0 for never; then ID).
+// is later; 0 for never, and for one whose check failed; then ID).
 type ToVerify struct {
 	ID          int64
 	Path        string
@@ -52,12 +52,14 @@ type ToVerify struct {
 // were last checked before the time before (a run's start: those it has
 // checked are not listed again), after the place after (the last one of
 // the previous batch; the zero value for the start): those never checked
-// with their current content (nor tried) first, then those checked or
-// tried longest ago. A photo that can't be checked (on a drive not
-// mounted, say) is tried and goes to the end, so it doesn't hold every run.
+// with their current content (nor tried) first, and with them those whose
+// check failed (in every run: one restored from a backup is cleared by the
+// next, not a whole round later), then those checked or tried longest ago.
+// A photo that can't be checked (on a drive not mounted, say) is tried and
+// goes to the end, so it doesn't hold every run.
 func (s *Store) VerifyQueue(dir string, before int64, after ToVerify, limit int) ([]ToVerify, error) {
-	const key = `MAX(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE 0 END,
-		CASE WHEN t.fingerprint = p.fingerprint THEN t.tried_at ELSE 0 END)`
+	const key = `(CASE WHEN ` + fixityFailed + ` THEN 0 ELSE MAX(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE 0 END,
+		CASE WHEN t.fingerprint = p.fingerprint THEN t.tried_at ELSE 0 END) END)`
 	const rot = fixityRot + ` AND NOT COALESCE(x.fingerprint = p.fingerprint AND x.ok, 0)`
 	where, args := []string{"(" + key + ", p.id) > (?, ?)", key + " < ?"}, []any{after.Key, after.ID, before}
 	if dir != "" {

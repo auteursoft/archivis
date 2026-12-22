@@ -33,18 +33,19 @@ func TestFixityQueue(t *testing.T) {
 	st.RecordFixity(id(0), full('1'), "")
 	st.RecordFixity(id(1), full('2'), "something else")
 	q, _ = st.VerifyQueue("", 1<<40, ToVerify{}, 10)
-	if q[0].ID != id(2) || q[1].ID != id(3) {
-		t.Fatalf("never checked first: %+v", q)
+	if q[0].ID != id(1) || q[1].ID != id(2) || q[2].ID != id(3) {
+		t.Fatalf("the failed one and those never checked first: %+v", q)
 	}
 	// past a cursor
-	if next, _ := st.VerifyQueue("", 1<<40, q[1], 10); len(next) != 2 || next[0].ID == id(2) || next[0].ID == id(3) {
+	if next, _ := st.VerifyQueue("", 1<<40, q[2], 10); len(next) != 1 || next[0].ID != id(0) {
 		t.Fatalf("after the cursor: %+v", next)
 	}
 	if q, _ := st.VerifyQueue("/a", 1<<40, ToVerify{}, 10); len(q) != 3 {
 		t.Fatalf("below /a: %+v", q)
 	}
-	// those checked since a run began are not listed to it again
-	if q, _ := st.VerifyQueue("", 1, ToVerify{}, 10); len(q) != 2 {
+	// those checked since a run began are not listed to it again (the
+	// failed one is, to a later run: it is passed by the cursor)
+	if q, _ := st.VerifyQueue("", 1, ToVerify{}, 10); len(q) != 3 {
 		t.Fatalf("before 1: %+v", q)
 	}
 	if at, ok, _ := st.FixityOf(id(0)); at == 0 || !ok {
@@ -253,7 +254,7 @@ func TestFixityFailureStaysWhenIndexedAgain(t *testing.T) {
 	}
 	failed("indexed again", id, "/a/1.jpg")
 	q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
-	if err != nil || len(q) != 2 || q[0].Rot || q[1].ID != id || !q[1].Rot {
+	if err != nil || len(q) != 2 || q[0].ID != id || !q[0].Rot || q[1].Rot {
 		t.Fatalf("queue: %+v %v", q, err)
 	}
 	if was, err := st.RotOf(full('r')); err != nil || len(was) != 1 || was[0] != full('1') {
@@ -360,5 +361,42 @@ func TestFixityFailuresOfEarlierCatalogue(t *testing.T) {
 	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('r'), Version: SchemaVersion}}})
 	if at, ok, err := st.FixityOf(r.Photo.ID); err != nil || at != 5 || ok {
 		t.Fatalf("%d %v %v", at, ok, err)
+	}
+}
+
+// A photo whose check failed is at the head of every run's queue, with
+// those never checked (key 0): restored from a backup, it is cleared by the
+// next run, not when its turn comes round again.
+func TestFixityQueueFailedFirst(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "q.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var rs []*Result
+	for i := range 4 {
+		rs = append(rs, &Result{Photo: Photo{Path: fmt.Sprintf("/q/%d.jpg", i), Size: 1, MTime: 1, Fingerprint: full(byte('1' + i)), Version: SchemaVersion}})
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	id := func(i int) int64 { return rs[i].Photo.ID }
+	// 0 and 1 checked long ago, 2 failed just now, 3 never checked
+	st.RecordFixity(id(0), full('1'), "")
+	st.RecordFixity(id(1), full('2'), "")
+	st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 1000`)
+	st.RecordFixity(id(2), full('3'), full('x'))
+	q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+	if err != nil || len(q) != 4 || q[0].ID != id(2) || q[0].Key != 0 || q[1].ID != id(3) || q[2].ID != id(0) {
+		t.Fatalf("%+v %v", q, err)
+	}
+	// a run that has passed it is not given it again
+	if next, _ := st.VerifyQueue("", 1<<40, q[0], 10); len(next) != 3 || next[0].ID != id(3) {
+		t.Fatalf("after it: %+v", next)
+	}
+	// checked and found good, it takes its turn
+	st.RecordFixity(id(2), full('3'), "")
+	if q, _ := st.VerifyQueue("", 1<<40, ToVerify{}, 10); len(q) != 4 || q[0].ID != id(3) || q[1].ID != id(0) || q[3].ID != id(2) {
+		t.Fatalf("once good: %+v", q)
 	}
 }

@@ -873,7 +873,8 @@ archivis verify status       # how much is checked, what failed, photos with onl
   (`index --force`, its date touched, its folder renamed): the catalogue
   then holds the fingerprint of the damaged file, and that is no check
   passed. It is cleared when a check finds the content first catalogued
-  again, that is, once you have restored it.
+  again, that is, once you have restored it. Corrupted photos are checked
+  first in every run, so the next one clears it.
 - If you changed the photo yourself with a tool that kept its date, it is
   not damaged, but Archivis can't tell. Index its folder again with
   `--force`, then say so: `archivis verify accept /path/to/photo.jpg`. The
