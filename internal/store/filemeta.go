@@ -69,10 +69,14 @@ func setFileMeta(tx *sql.Tx, id int64, m *FileMeta) error {
 		at = time.Now().Unix()
 	}
 	// keywords that differ only in case as Unicode has it (Straße,
-	// STRASSE), or in how an accent is written, are one: as first spelt
+	// STRASSE), or in how an accent is written, are one: as first spelt.
+	// They are kept a line each, so a line break in one is a space
 	var kws []string
 	seen := map[string]bool{}
 	for _, k := range m.Keywords {
+		if strings.ContainsAny(k, "\r\n") {
+			k = strings.Join(strings.Fields(k), " ")
+		}
 		if k = strings.TrimSpace(k); k != "" && !seen[NameKey(k)] {
 			seen[NameKey(k)] = true
 			kws = append(kws, k)
