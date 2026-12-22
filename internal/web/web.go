@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/flags", s.apiFlags)
 	mux.HandleFunc("GET /admin/flags", s.handleFlagReview)
 	mux.HandleFunc("POST /admin/flags/accept", s.acceptFlags)
+	mux.HandleFunc("POST /admin/flags/{action}", s.restoreFlag) // restore, unrestore
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)

@@ -319,11 +319,19 @@ type FlagApply struct {
 	// still catalogued
 	LabelsMoved, RatingsMoved, StarsMoved int
 	Sidecars                              int // sidecar files moved or copied along
+	// photos moved back from the delete location (restores asked for),
+	// and restores not done yet: reported, but they hold nothing up
+	Restores RestoreResult
+	// deleted photos whose file left the delete location (the folder
+	// emptied) longer than store.KeepDeleted ago: what people gave them
+	// is no longer kept
+	Forgotten int
 }
 
 // Nothing reports whether there was nothing to do or say.
 func (a FlagApply) Nothing() bool {
-	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady) == 0
+	r := a.Restores
+	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting)+a.Forgotten == 0
 }
 
 // FlagApplyOptions say what ApplyFlags does.
@@ -386,6 +394,13 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 		clear(started)
 		for _, m := range ms {
 			started[m.Photo] = m
+		}
+	}
+	// restores first: a photo asked back is not moved anywhere else. They
+	// are the delete location's work: --only cold leaves them waiting
+	if o.Only == 0 || o.Only == store.FlagDelete {
+		if a.Restores, err = ApplyRestores(st, o.DryRun, logf); err != nil {
+			return a, err
 		}
 	}
 	for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
@@ -532,6 +547,8 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				err := moveFile(p.Path, dest, want)
 				at = want.at
 				switch {
+				case errors.Is(err, errContent):
+					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed, though its size and date did not, so the next index does not read it again: archivis index --force on its folder does"})
 				case errors.Is(err, errChanged):
 					a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its file changed since it was indexed; the next index reads it again"})
 				case errors.Is(err, errExists):
@@ -545,7 +562,7 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				}
 			}
 			if !o.DryRun {
-				err := recordMove(st, flag, p, dest, at, &a)
+				err := recordMove(st, flag, p, dest, at, roots, &a)
 				switch {
 				case errors.Is(err, errNotOurs):
 					// what is at dest is not what was moved: nothing to
@@ -591,7 +608,80 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 			}
 		}
 	}
+	if !o.DryRun && (o.Only == 0 || o.Only == store.FlagDelete) {
+		if a.Forgotten, err = ForgetGoneDeleted(st, time.Now()); err != nil {
+			return a, err
+		}
+	}
 	return a, nil
+}
+
+// ForgetGoneDeleted notes when each deleted photo's file is found gone from
+// the delete location (the folder emptied), and forgets what people gave
+// those gone longer than store.KeepDeleted: until then a copy put back by
+// hand still gets it back. Only while the location is ready (a drive not
+// mounted is not an emptied folder: it is looked at again after each file
+// not found, since a drive can go away during the run), and only for files
+// in it now (a past
+// location's can't be told, and none of its photos is forgotten while that
+// is so); a restore under way is never forgotten, nor a
+// photo whose file can't be looked for now (a lookup that fails otherwise
+// than "not there", or a link in the place of one of its folders), though
+// it was found gone before. It returns how many
+// were forgotten.
+func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
+	loc := st.FlagLocation(store.FlagDelete)
+	if loc.Dir == "" || FlagDirProblem(st, loc) != nil {
+		return 0, nil
+	}
+	ds, err := st.AllDeleted()
+	if err != nil {
+		return 0, err
+	}
+	// found gone before, and now it can't be told whether they still are:
+	// kept, however long ago that was
+	var hold []int64
+	for _, d := range ds {
+		if !store.InDir(d.DeletedPath, loc.Dir) {
+			// in a location used before, which can't be looked at: one
+			// found gone while it was the location may be back there
+			if d.GoneAt != 0 {
+				hold = append(hold, d.ID)
+			}
+			continue
+		}
+		// looked for through real folders only: what a link put in a
+		// folder's place leads to says nothing of the deleted copy
+		err := folderUnder(loc.Dir, filepath.Dir(d.DeletedPath), false)
+		if err == nil {
+			_, err = lstatDeleted(d.DeletedPath)
+		}
+		// not there: only if the location still is. Its drive unplugged
+		// since the run began leaves every file "not there"; nothing more
+		// can be told in this run, and nothing is forgotten in it
+		if os.IsNotExist(err) && FlagDirProblem(st, loc) != nil {
+			return 0, nil
+		}
+		switch {
+		case err == nil && d.GoneAt != 0:
+			err = st.SetDeletedGone(d.ID, 0) // back again
+		case os.IsNotExist(err) && d.GoneAt == 0:
+			err = st.SetDeletedGone(d.ID, now.Unix())
+		case err != nil && !os.IsNotExist(err):
+			// no access, an I/O error, a folder replaced by a file or a
+			// link: the lookup tells nothing
+			if d.GoneAt != 0 {
+				hold = append(hold, d.ID)
+			}
+			err = nil
+		default:
+			err = nil // as it was
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return st.ForgetDeletedGoneBefore(now.Add(-store.KeepDeleted).Unix(), hold...)
 }
 
 // sourceFolderThere reports whether the folder a photo's file was in can
@@ -917,7 +1007,7 @@ var errNotOurs = errors.New("what is there now is not the file that was moved (a
 // left it as at: first it checks that dest still is that very file (the
 // same file, size and time), so the catalogue is never pointed at
 // something else that has taken its place since.
-func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at os.FileInfo, a *FlagApply) error {
+func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at os.FileInfo, roots []string, a *FlagApply) error {
 	fi, err := os.Lstat(dest)
 	if err != nil || at == nil || !fi.Mode().IsRegular() || !os.SameFile(at, fi) || fi.Size() != p.Size || !fi.ModTime().Equal(at.ModTime()) {
 		return errNotOurs
@@ -925,7 +1015,13 @@ func recordMove(st *store.Store, flag int, p store.DecidedPhoto, dest string, at
 	if flag == store.FlagSlow {
 		return st.MovedToSlow(p.ID, p.Path, dest, fi.ModTime().Unix(), p.By)
 	}
-	res, err := st.MovedToDelete(p.ID, p.Path, dest, p.By)
+	// one in slow storage goes back, if restored, to the collection it
+	// came from (slow storage is never indexed)
+	back, err := slowOrigin(st, p.Path, roots)
+	if err != nil {
+		return err
+	}
+	res, err := st.MovedToDeleteFrom(p.ID, p.Path, back, dest, p.By)
 	a.LabelsMoved += res.LabelsMoved
 	a.RatingsMoved += res.RatingsMoved
 	a.StarsMoved += res.StarsMoved
@@ -942,6 +1038,10 @@ type expect struct {
 var (
 	// errChanged: the file is not, or no longer, the one catalogued.
 	errChanged = errors.New("the file changed while it was being moved")
+	// errContent is an errChanged: the file has the size and date
+	// catalogued, but not the content. The index, which goes by size and
+	// date, does not read such a file again by itself.
+	errContent = fmt.Errorf("its content is not what was catalogued: %w", errChanged)
 	// errExists: the destination is taken.
 	errExists = errors.New("something is already there")
 	// errStranded: the file was given its new name, turned out not to be
@@ -1180,7 +1280,7 @@ func copyVerified(src, dst string, want *expect) (was, placed os.FileInfo, err e
 		return nil, nil, err
 	}
 	if want != nil && want.Fingerprint != "" && b != want.Fingerprint && !(len(want.Fingerprint) == 24 && matchesFingerprint(tmp, ti.Size(), want.Fingerprint)) {
-		err = errChanged // same size and time as catalogued, other content
+		err = errContent // same size and time as catalogued, other content
 		return nil, nil, err
 	}
 	if err = putAt(tmp, dst, nil); err != nil {

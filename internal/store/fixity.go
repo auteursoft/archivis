@@ -259,6 +259,35 @@ func (s *Store) TriedFixityAs(v ToVerify) (still bool, err error) {
 	return n > 0, nil
 }
 
+// rotOfFile, of fixity_rot r, is about the file that was catalogued with
+// the date and name given (its arguments: the date, the name, see rotName):
+// as rotSameFile, for a file whose record is gone.
+const rotOfFile = `r.mtime IN (0, ?) AND r.name IN ('', ?)`
+
+// rotFollows gives the photo p, the deleted photo d catalogued again with
+// content a check found in d's file in place of what d was catalogued
+// with, that failure as its own: found when it first was, in the file as
+// it is now (a drive that keeps dates coarsely gives it back with another
+// date). Nothing is noted when no check found it.
+func rotFollows(tx *sql.Tx, d *DeletedPhoto, p *Photo) error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime, name, photo_id)
+		SELECT r.got, r.fingerprint, MIN(r.found_at), ?, ?, ? FROM fixity_rot r
+		WHERE r.got = ? AND r.fingerprint = ? AND `+rotOfFile+` GROUP BY r.got, r.fingerprint`,
+		p.MTime, rotName(p.Path), p.ID, p.Fingerprint, d.Fingerprint, d.MTime, rotName(d.Path))
+	return err
+}
+
+// RotInFile reports whether a check found the content got in place of
+// fingerprint in the file that was catalogued at path with the date mtime:
+// the file itself, by its name and date, not the content alone (a marker
+// from before these were kept stands for any file).
+func (s *Store) RotInFile(got, fingerprint, path string, mtime int64) (bool, error) {
+	var is bool
+	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = ? AND r.fingerprint = ? AND `+rotOfFile+`)`,
+		got, fingerprint, mtime, rotName(path)).Scan(&is)
+	return is, err
+}
+
 // RotOf lists what the content got was found in place of, in any file:
 // the fingerprints photos were catalogued with when a check found got in
 // their files.

@@ -286,11 +286,15 @@ func (ix *Indexer) Run(ctx context.Context) error {
 				}
 				saved = append(saved, r)
 			}
+			ix.sayNamesLost(saved)
 			if len(saved) > 0 && ix.cfg.OnSaved != nil {
 				ix.cfg.OnSaved(saved)
 			}
-		} else if ix.cfg.OnSaved != nil {
-			ix.cfg.OnSaved(batch)
+		} else {
+			ix.sayNamesLost(batch)
+			if ix.cfg.OnSaved != nil {
+				ix.cfg.OnSaved(batch)
+			}
 		}
 		batch = batch[:0]
 	}
@@ -506,6 +510,17 @@ func (ix *Indexer) copyResult(p store.Photo, j job) (*store.Result, error) {
 		}
 	}
 	return &store.Result{Photo: np, Faces: faces, Tags: tags, AestheticScores: scores}, nil
+}
+
+// sayNamesLost says which photos, deleted and now catalogued again, came
+// back without a name they had (store.Result.NamesLost).
+func (ix *Indexer) sayNamesLost(saved []*store.Result) {
+	for _, r := range saved {
+		if len(r.NamesLost) > 0 {
+			ix.logf("\nwarning: %s is restored, but its faces named %s are left unnamed: those people were removed after it was deleted\n",
+				r.Photo.Path, strings.Join(r.NamesLost, ", "))
+		}
+	}
 }
 
 func (ix *Indexer) logf(format string, args ...any) {

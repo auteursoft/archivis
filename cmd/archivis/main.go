@@ -427,6 +427,16 @@ func runIndex(g *globals, args []string) error {
 	if err := cat.Store.RecordRoots(asked); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
 	}
+	if *applyFl {
+		// photos asked back from the delete location go back before the
+		// index, which catalogues them again tonight, with what people
+		// had given them
+		res, err := indexer.ApplyRestores(cat.Store, false, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f, a...) })
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: restoring photos from the delete location: %v (retried on the next run)\n", err)
+		}
+		reportRestores(os.Stderr, res, false)
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 	ix := indexer.New(indexer.Config{

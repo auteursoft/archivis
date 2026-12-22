@@ -1219,7 +1219,74 @@ archivis flags apply               # move it
 - **Delete:** the file is moved to the delete location and the photo leaves
   the catalogue. Nothing is erased: look through that folder, then empty it
   yourself. Names, ratings and stars a person gave the photo pass to an
-  identical copy, if one is still catalogued.
+  identical copy, if one is still catalogued, and are kept for a restore.
+- **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
+  deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
+  lists them). The server moves the file back where it was on its next run,
+  with the sidecars that went with it. That is `archivis flags apply`, or
+  the nightly index with `--apply-flags`, which does it before indexing, so
+  the photo is back that night.
+  - Once it is catalogued again, its named faces (found again by their
+    place in the photo), ratings and stars come back, and so do its keep
+    and slow-storage flags, with their dates. Flags for deletion do not:
+    restoring the photo takes that decision back, and the next run would
+    delete it again. A named face not
+    found then (an index with `--no-faces`, say) keeps its name waiting:
+    the photo reads *restored, names to come*, and the face is named when
+    an index that reads the photo again (`archivis index --force`) finds
+    it. A name goes back to its person, whatever they are called by then;
+    a person you removed meanwhile is not made again: the face stays
+    unnamed, and the index log, `archivis flags deleted` and the Moved
+    list say so.
+  - A file you copy back yourself, anywhere, gets them too, when the next
+    index catalogues it: it is known by its content. Elsewhere than at
+    its own place, not while a restore of it is asked for (it is then
+    expected at its own place), and not while an identical copy is still
+    catalogued: that copy was passed them when the photo was deleted, and
+    a restore does not give them a second time. At its own place it gets
+    them whether or not a restore is asked for. `flags apply` itself
+    calls one you put back there moved back only once its copy is gone
+    from the delete location; while a copy is still there it moves
+    nothing and says so, and that copy is yours to remove. Its sidecars
+    are taken from the delete location through real folders only, as the
+    file would be. Put back over
+    the file of another photo catalogued at its place since, it comes
+    back onto that record.
+  - A photo deleted from slow storage goes back to the collection it came
+    from (slow storage is never indexed, so it could not be catalogued
+    there).
+  - What was given is kept while the file is in the delete location, and
+    for 90 days after it has gone from there (once you empty the folder);
+    then `flags apply`, or the nightly index with `--apply-flags`, forgets
+    it. A restore asked for is never forgotten; take it back to let it go.
+    Nor is what was given for a file in a delete location used before:
+    that folder is not looked at, so its files are not taken for gone.
+    Names still to come are not forgotten while their photo is catalogued.
+  - The file goes back only inside a collection that is there (not an
+    unplugged drive's empty mount point), and never onto another file. An
+    empty folder below the collection is taken for such a mount point too
+    when the catalogue holds photos in it (their files would be there if
+    the drive were): nothing is put into it, or into new folders below
+    it, until it holds something again. A folder the delete left empty
+    (the photo was the only one in it) is not one, and the photo goes
+    back into it. Nor does it go back to a
+    place where another photo has been catalogued since, even with that
+    one's file away: put that file back, or `archivis prune` its folder.
+    It is moved back only from the delete location as it is set now,
+    through real folders (never through a link put in their place): for
+    a photo still in a delete location used before, set that folder as
+    the delete location again first.
+    A restore that can't be done yet stays asked for, and the log says
+    why.
+  - A file that does not have the content its photo was catalogued with
+    (changed with its size and date kept, before it was deleted or since)
+    is not moved back: what was kept belongs to the photo as catalogued.
+    Take the restore back and copy the file back yourself; it is then
+    catalogued as a new photo.
+    One exception: a photo that `archivis verify` found corrupted before
+    it was deleted is moved back as the file it is, with what it was
+    given, and verify goes on reporting it until it is put right from a
+    backup or accepted.
 - A file is moved only if it is still the one that was indexed (same size
   and date, checked before the move and again on the moved file) and
   nothing is at its destination. Nothing there is ever replaced, even a

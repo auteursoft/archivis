@@ -25,6 +25,9 @@ const (
 	FlagKeep   = 1
 	FlagSlow   = 2
 	FlagDelete = 3
+	// MoveRestored is the kind flag_moves gives a photo moved back from the
+	// delete location (not a flag anyone gives)
+	MoveRestored = 4
 )
 
 var flagNames = [...]string{"", "keep", "slow", "delete"}
@@ -533,13 +536,32 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 	return tx.Commit()
 }
 
+// MovedToSlowFrom is where the photo now at path was catalogued when it was
+// moved there, to slow storage (the latest such move recorded), or "" if
+// no move to path is recorded.
+func (s *Store) MovedToSlowFrom(path string) (string, error) {
+	var from string
+	err := s.DB.QueryRow(`SELECT from_path FROM flag_moves WHERE kind = ? AND to_path = ? ORDER BY id DESC LIMIT 1`, FlagSlow, path).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return from, err
+}
+
 // MovedToDelete records that the photo's file was moved to the delete
 // location, at to: the photo leaves the catalogue as a pruned one does
 // (what a person gave it passes to an identical photo still there, if
 // any; res counts that), and the move is logged. Only if the photo is still
 // at from and still decided for deletion (else ErrNotDecided, as for
-// MovedToSlow).
+// MovedToSlow). A restore moves it back to from.
 func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, error) {
+	return s.MovedToDeleteFrom(id, from, "", to, decided)
+}
+
+// MovedToDeleteFrom is MovedToDelete for a photo whose restore goes back to
+// back (its collection, for one in slow storage), not to from ("" for
+// from).
+func (s *Store) MovedToDeleteFrom(id int64, from, back, to, decided string) (PruneResult, error) {
 	var res PruneResult
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -558,13 +580,21 @@ func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, 
 	case cur != from:
 		return res, fmt.Errorf("photo %d is no longer catalogued at %s", id, from)
 	}
+	// what people gave it, kept for a restore: before an identical
+	// photo is handed its ratings
+	// one reading of the clock for the record and the move's row, which
+	// finds the record by it (DeletedAt)
+	now := time.Now().Unix()
+	if err := keepDeleted(tx, id, back, to, decided, now); err != nil {
+		return res, err
+	}
 	if err := moveToTwin(tx, from, map[string]bool{from: true}, &res); err != nil {
 		return res, err
 	}
 	if _, err := tx.Exec(`DELETE FROM photos WHERE id = ?`, id); err != nil {
 		return res, err
 	}
-	if err := logMove(tx, FlagDelete, from, to, decided); err != nil {
+	if err := logMoveAt(tx, FlagDelete, from, to, decided, now); err != nil {
 		return res, err
 	}
 	res.Gone = []string{from}
@@ -572,8 +602,12 @@ func (s *Store) MovedToDelete(id int64, from, to, decided string) (PruneResult, 
 }
 
 func logMove(tx *sql.Tx, kind int, from, to, decided string) error {
+	return logMoveAt(tx, kind, from, to, decided, time.Now().Unix())
+}
+
+func logMoveAt(tx *sql.Tx, kind int, from, to, decided string, at int64) error {
 	_, err := tx.Exec(`INSERT INTO flag_moves (at, kind, from_path, to_path, decided) VALUES (?, ?, ?, ?, ?)`,
-		time.Now().Unix(), kind, from, to, decided)
+		at, kind, from, to, decided)
 	return err
 }
 
