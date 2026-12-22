@@ -1283,6 +1283,10 @@ archivis flags apply               # move it
     is not moved back: what was kept belongs to the photo as catalogued.
     Take the restore back and copy the file back yourself; it is then
     catalogued as a new photo.
+    One exception: a photo that `archivis verify` found corrupted before
+    it was deleted is moved back as the file it is, with what it was
+    given, and verify goes on reporting it until it is put right from a
+    backup or accepted.
 - A file is moved only if it is still the one that was indexed (same size
   and date, checked before the move and again on the moved file) and
   nothing is at its destination. Nothing there is ever replaced, even a

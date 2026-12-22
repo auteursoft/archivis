@@ -100,6 +100,15 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			// and first and last 64 KiB) is believed only with the date
 			// the file had when deleted, as a move back believes it
 			like := fi.Mode().IsRegular() && fi.Size() == d.Size && matchesFingerprint(d.Path, d.Size, d.Fingerprint)
+			// or what a check found in its file, corrupted, before it was
+			// deleted: put back as it is, it is that file
+			if !like && fi.Mode().IsRegular() && fi.Size() == d.Size {
+				got, err := corruptedAs(st, d.Path, d)
+				if err != nil {
+					return res, err
+				}
+				like = got != ""
+			}
 			if like && len(d.Fingerprint) == 24 && fi.ModTime().Unix() != d.MTime {
 				res.Failed = append(res.Failed, SkippedMove{d.Path, "something like it is back at its place, but with another date: it was catalogued before Archivis read whole files, so only its date can show it is the file deleted. Put it back with its date kept (move it, or copy it with its date)"})
 				continue
@@ -177,8 +186,18 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		// the deleted file, by its content, not only its size and date:
 		// what was kept of it goes with it
 		if !matchesFingerprint(d.DeletedPath, d.Size, d.Fingerprint) {
-			res.Failed = append(res.Failed, SkippedMove{d.Path, notAsCatalogued(d)})
-			continue
+			// unless it holds what a check found in the photo's own file,
+			// corrupted, before it was deleted: it is that file still, and
+			// goes back as it is (verify goes on reporting it)
+			got, err := corruptedAs(st, d.DeletedPath, d)
+			if err != nil {
+				return res, err
+			}
+			if got == "" {
+				res.Failed = append(res.Failed, SkippedMove{d.Path, notAsCatalogued(d)})
+				continue
+			}
+			want.Fingerprint = got
 		}
 		// a whole-content fingerprint says it is the file, whatever date
 		// it has there (a drive that keeps dates coarsely shifts it): the
@@ -209,6 +228,24 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 		res.Restored = append(res.Restored, d.Path)
 	}
 	return res, nil
+}
+
+// corruptedAs is the content of the file at path when it is what a check
+// (archivis verify) found in the deleted photo d's own file, in place of
+// what d was catalogued with, before it was deleted: "" when it is not, or
+// can't be read. Only a whole-content fingerprint tells.
+func corruptedAs(st *store.Store, path string, d store.DeletedPhoto) (string, error) {
+	if len(d.Fingerprint) != 32 {
+		return "", nil
+	}
+	got, err := Fingerprint(path, d.Size)
+	if err != nil {
+		return "", nil
+	}
+	if is, err := st.RotInFile(got, d.Fingerprint, d.Path, d.MTime); err != nil || !is {
+		return "", err
+	}
+	return got, nil
 }
 
 // notAsCatalogued says why a deleted photo whose file does not have the

@@ -1105,6 +1105,14 @@ func (s *Store) Save(results []*Result) error {
 			if err := back.restoreOnto(tx, p.ID, unnamed, r.NamesLost); err != nil {
 				return err
 			}
+			// back with the content a check found in its file, corrupted,
+			// before it was deleted: the failure is this record's now,
+			// under the date the file came back with
+			if back.Fingerprint != p.Fingerprint && len(back.Fingerprint) == 32 && len(p.Fingerprint) == 32 {
+				if err := rotFollows(tx, back, p); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return tx.Commit()

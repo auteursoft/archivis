@@ -247,18 +247,25 @@ func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 // an identical photo is catalogued (one more copy of that is not the
 // deleted one coming back). At its old path, when both have a
 // whole-content fingerprint, they must match too: another file of the same
-// size and date put there is not it. Of several (identical photos, each
+// size and date put there is not it. But the content a check found in the
+// photo's own file before it was deleted, corrupted (fixity_rot), is it,
+// whatever date the file has now: it is restored as the file it is. Of
+// several (identical photos, each
 // deleted), the one deleted from this path comes first, and one moved back
 // before one that was not: another's record is only like it, and its file
 // is still deleted. Then the latest deleted.
 func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 	d, err := scanDeleted(tx.QueryRow(`SELECT `+deletedCols+` FROM deleted_photos
 		WHERE restored_at = 0 AND (
-			(path = ? AND size = ? AND mtime = ? AND (fingerprint = ? OR length(fingerprint) != 32 OR length(?) != 32))
+			(path = ? AND size = ? AND (
+				(mtime = ? AND (fingerprint = ? OR length(fingerprint) != 32 OR length(?) != 32))
+				OR EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = ? AND r.fingerprint = deleted_photos.fingerprint
+					AND r.mtime IN (0, deleted_photos.mtime) AND r.name IN ('', ?))))
 			OR (fingerprint = ? AND length(?) = 32 AND (path = ? OR (restore_requested_at = 0 AND moved_back_at = 0
 				AND NOT EXISTS (SELECT 1 FROM photos WHERE fingerprint = ?)))))
 		ORDER BY path = ? DESC, moved_back_at > 0 DESC, deleted_at DESC, id DESC LIMIT 1`,
-		p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Fingerprint, p.Path, p.Fingerprint, p.Path))
+		p.Path, p.Size, p.MTime, p.Fingerprint, p.Fingerprint, p.Fingerprint, rotName(p.Path),
+		p.Fingerprint, p.Fingerprint, p.Path, p.Fingerprint, p.Path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
