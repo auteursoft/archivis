@@ -177,8 +177,16 @@ CREATE TABLE IF NOT EXISTS photo_clip (
 CREATE TABLE IF NOT EXISTS people (
 	id         INTEGER PRIMARY KEY,
 	name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	-- the person's own, given once (by the trigger below) and never to
+	-- another: an id is given out again once its person is removed, even
+	-- within the second, so the id and created_at do not say who it is
+	token      TEXT NOT NULL DEFAULT ''
 );
+CREATE TRIGGER IF NOT EXISTS people_token AFTER INSERT ON people WHEN NEW.token = ''
+BEGIN
+	UPDATE people SET token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS faces (
 	id            INTEGER PRIMARY KEY,
@@ -332,13 +340,98 @@ CREATE TABLE IF NOT EXISTS flag_moves (
 -- Moves under way: written before a file is touched, removed once the
 -- catalogue has the move or the file is where it was. A row left by a run
 -- that was cut short is what lets the next one take the file at to_path
--- for this photo's.
+-- for this photo's. token is that of the location to_path is in: what is
+-- found, or not, at to_path counts only while that location is there.
 CREATE TABLE IF NOT EXISTS flag_moving (
 	photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
 	kind INTEGER NOT NULL,
 	from_path TEXT NOT NULL,
 	to_path TEXT NOT NULL,
-	at INTEGER NOT NULL
+	at INTEGER NOT NULL,
+	token TEXT NOT NULL DEFAULT ''
+);
+
+-- Photos moved to the delete location (deleted.go): what people gave each
+-- (named faces, ratings and verdicts, stars) is kept here when it leaves
+-- the catalogue, so that restoring it brings that back. A restore is
+-- requested in the web interface or with archivis flags restore; the
+-- server moves the file back, and the next index run that catalogues it
+-- (by path, size and date, or by content) puts back what was kept.
+CREATE TABLE IF NOT EXISTS deleted_photos (
+	id                   INTEGER PRIMARY KEY,
+	fingerprint          TEXT NOT NULL,
+	size                 INTEGER NOT NULL,
+	mtime                INTEGER NOT NULL,
+	path                 TEXT NOT NULL,
+	deleted_path         TEXT NOT NULL,
+	given                TEXT NOT NULL,
+	deleted_at           INTEGER NOT NULL,
+	decided              TEXT NOT NULL DEFAULT '',
+	restore_requested_at INTEGER NOT NULL DEFAULT 0,
+	restore_requested_by TEXT NOT NULL DEFAULT '',
+	moved_back_at        INTEGER NOT NULL DEFAULT 0,
+	restored_at          INTEGER NOT NULL DEFAULT 0,
+	gone_at              INTEGER NOT NULL DEFAULT 0,
+	-- where it was catalogued when moved to the delete location: path, or
+	-- for one deleted from slow storage, its place there
+	moved_from           TEXT NOT NULL DEFAULT '',
+	-- named faces not found again when it was catalogued again (as in
+	-- given; '' for none), and the photo they are still to come to
+	names_pending        TEXT NOT NULL DEFAULT '',
+	restored_photo       INTEGER NOT NULL DEFAULT 0,
+	-- names not given back, their people removed since ('' for none)
+	names_lost           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS deleted_photos_fp   ON deleted_photos(fingerprint) WHERE restored_at = 0;
+CREATE INDEX IF NOT EXISTS deleted_photos_path ON deleted_photos(path) WHERE restored_at = 0;
+CREATE INDEX IF NOT EXISTS deleted_photos_names ON deleted_photos(restored_photo) WHERE names_pending != '';
+
+-- A photo that leaves the catalogue no longer waits for names: its id may
+-- be given to another photo.
+CREATE TRIGGER IF NOT EXISTS photos_names_pending AFTER DELETE ON photos
+BEGIN
+	UPDATE deleted_photos SET names_pending = '', restored_photo = 0 WHERE restored_photo = OLD.id AND names_pending != '';
+END;
+
+-- Fixity (fixity.go): each photo's file read again, and its content
+-- compared with the fingerprint it was catalogued with. fingerprint is the
+-- one checked: a photo indexed again with new content is unchecked again.
+-- A check that failed (ok 0) found other content (got), or could not read
+-- the file though it was there (error: why).
+CREATE TABLE IF NOT EXISTS fixity (
+	photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	fingerprint TEXT NOT NULL,
+	checked_at  INTEGER NOT NULL,
+	ok          INTEGER NOT NULL,
+	got         TEXT NOT NULL DEFAULT '',
+	error       TEXT NOT NULL DEFAULT ''
+);
+-- content a check found in a file (got, a whole-content fingerprint) in
+-- place of what its photo was catalogued with (fingerprint), and the file
+-- it was found in: its photo's record (photo_id), its name without its
+-- folder (name) and its date (mtime); 0, '' and 0 in rows kept before each
+-- was: any. The corrupted file's photo, catalogued with got (indexed
+-- again), is still failed. The record is not a reference: a renamed
+-- folder's file is catalogued anew, and is known by its name and date once
+-- its old record is gone. Not the content alone: another photo may
+-- properly hold it.
+CREATE TABLE IF NOT EXISTS fixity_rot (
+	got         TEXT NOT NULL,
+	fingerprint TEXT NOT NULL,
+	found_at    INTEGER NOT NULL,
+	mtime       INTEGER NOT NULL DEFAULT 0,
+	name        TEXT NOT NULL DEFAULT '',
+	photo_id    INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (got, fingerprint, mtime, name, photo_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS fixity_failed ON fixity(photo_id) WHERE ok = 0;
+-- when verify last tried a photo it could not check (not there, edited
+-- since, unreadable): it goes to the end of the queue all the same, while
+-- it is catalogued with the content it had then (fingerprint)
+CREATE TABLE IF NOT EXISTS fixity_tries (
+	photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+	tried_at    INTEGER NOT NULL,
+	fingerprint TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -411,11 +504,74 @@ func Open(path string) (*Store, error) {
 	if strings.Contains(oldDef, "camera_make, camera_model, taken_at") {
 		db.Exec(`DROP INDEX photos_burst`)
 	}
+	// a fixity_rot made before it kept the file it was found in (its key
+	// was the two fingerprints alone, then those and the file's date) is
+	// made anew, its rows kept with what they have
+	var rotKey int
+	db.QueryRow(`SELECT COALESCE(SUM(pk > 0), 0) FROM pragma_table_info('fixity_rot')`).Scan(&rotKey)
+	if rotKey == 2 || rotKey == 3 {
+		if err := remakeFixityRot(db, rotKey == 3); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
 	}
+	// failures recorded before fixity_rot was kept, each for its own photo.
+	// Looked for first: an open with nothing to carry over writes nothing,
+	// so it doesn't wait for (or fail on) another process that is writing
+	var one int
+	if db.QueryRow(`SELECT 1`+fixityUncarried+` LIMIT 1`).Scan(&one) == nil {
+		if _, err := db.Exec(fixityCarry); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
+	}
+	// people made before each had a token of their own. Looked for first:
+	// an open with nothing to do writes nothing
+	if db.QueryRow(`SELECT 1 FROM people WHERE token = '' LIMIT 1`).Scan(&one) == nil {
+		if _, err := db.Exec(`UPDATE people SET token = lower(hex(randomblob(16))) WHERE token = ''`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
+	}
 	return &Store{DB: db}, nil
+}
+
+// remakeFixityRot makes anew a fixity_rot from before it kept the file its
+// content was found in: its rows are kept, with the file's date if the
+// table had it (dated), and no name or record (any file with that date).
+func remakeFixityRot(db *sql.DB, dated bool) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	mtime := "0" // (a date column added to the old table meanwhile holds 0 too)
+	if dated {
+		mtime = "mtime"
+	}
+	for _, q := range []string{
+		`ALTER TABLE fixity_rot RENAME TO fixity_rot_before`,
+		`CREATE TABLE fixity_rot (
+			got         TEXT NOT NULL,
+			fingerprint TEXT NOT NULL,
+			found_at    INTEGER NOT NULL,
+			mtime       INTEGER NOT NULL DEFAULT 0,
+			name        TEXT NOT NULL DEFAULT '',
+			photo_id    INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (got, fingerprint, mtime, name, photo_id)
+		) WITHOUT ROWID`,
+		`INSERT INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT got, fingerprint, found_at, ` + mtime + ` FROM fixity_rot_before`,
+		`DROP TABLE fixity_rot_before`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
@@ -823,6 +979,9 @@ type Result struct {
 	// AestheticScores holds each aesthetic model's rating of the photo, by
 	// model ID; Photo.Aesthetic is their blend.
 	AestheticScores map[string]float64
+	// NamesLost is filled in by Save for a deleted photo coming back: the
+	// names of its faces left unnamed, their person having been removed.
+	NamesLost []string
 }
 
 // Save writes results in a single transaction, replacing earlier versions of
@@ -848,6 +1007,7 @@ func (s *Store) Save(results []*Result) error {
 	insC := ps.prep(`INSERT INTO photo_clip (photo_id, clip) VALUES (?,?)`)
 	insA := ps.prep(`INSERT OR REPLACE INTO aesthetic_scores (photo_id, model, score) VALUES (?,?,?)`)
 	delE := ps.prep(`DELETE FROM errors WHERE path = ?`)
+	waits := ps.prep(`SELECT id, names_pending FROM deleted_photos WHERE restored_photo = ? AND names_pending != ''`)
 	setSeq := ps.prep(`UPDATE photos SET seq = ? WHERE id = ?`)
 	if ps.err != nil {
 		return ps.err
@@ -856,8 +1016,17 @@ func (s *Store) Save(results []*Result) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range results {
+	// a deleted photo's own path first: a copy of it elsewhere in the same
+	// batch is not taken for it before the file at its path is
+	order, err := deletedPathsFirst(tx, results)
+	if err != nil {
+		return err
+	}
+	for _, r := range order {
 		p := &r.Photo
+		var back *DeletedPhoto
+		var unnamed []GivenFace // of back's named faces, those not found again
+		r.NamesLost = nil
 		kept, err := preserveLabels(tx, p.Path, r.Faces)
 		if err != nil {
 			return err
@@ -867,6 +1036,22 @@ func (s *Store) Save(results []*Result) error {
 		var existing int64
 		var oldFP string
 		if err := find.QueryRow(p.Path).Scan(&existing, &oldFP); err == nil {
+			// other content at a path catalogued: it may be the photo
+			// deleted from this very path, its file put back by hand over
+			// that of a photo catalogued here since. It comes back onto
+			// this record then, with what it was given
+			if oldFP != p.Fingerprint {
+				d, err := deletedReturning(tx, p)
+				if err != nil {
+					return err
+				}
+				if d != nil && d.Path == p.Path {
+					back = d
+					if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+						return err
+					}
+				}
+			}
 			if _, err := upd.Exec(append(p.insertArgs(), existing)...); err != nil {
 				return fmt.Errorf("update %s: %w", p.Path, err)
 			}
@@ -885,7 +1070,23 @@ func (s *Store) Save(results []*Result) error {
 				}
 			}
 			p.ID = existing
+			// a deleted photo that came back with a named face not found:
+			// an analysis with faces may find it now
+			if back == nil && len(r.Faces) > 0 {
+				if r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
+					return err
+				}
+			}
 		} else {
+			// a deleted photo coming back: what people gave it returns
+			if back, err = deletedReturning(tx, p); err != nil {
+				return err
+			}
+			if back != nil {
+				if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+					return err
+				}
+			}
 			res, err := ins.Exec(p.insertArgs()...)
 			if err != nil {
 				return fmt.Errorf("insert %s: %w", p.Path, err)
@@ -926,6 +1127,19 @@ func (s *Store) Save(results []*Result) error {
 		}
 		if _, err := delE.Exec(p.Path); err != nil {
 			return err
+		}
+		if back != nil {
+			if err := back.restoreOnto(tx, p.ID, unnamed, r.NamesLost); err != nil {
+				return err
+			}
+			// back with the content a check found in its file, corrupted,
+			// before it was deleted: the failure is this record's now,
+			// under the date the file came back with
+			if back.Fingerprint != p.Fingerprint && len(back.Fingerprint) == 32 && len(p.Fingerprint) == 32 {
+				if err := rotFollows(tx, back, p); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return tx.Commit()
