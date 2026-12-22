@@ -3,9 +3,11 @@ package xmp
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -91,7 +93,10 @@ func TestLocate(t *testing.T) {
 		{"TIFF raw (II)", tiffWith(binary.LittleEndian, 700, 7, []byte(lightroom)), "Place de la République", true},
 		{"TIFF raw (MM)", tiffWith(binary.BigEndian, 700, 1, []byte(darktable)), "night", true},
 		{"TIFF raw without XMP", tiffWith(binary.LittleEndian, 305, 2, []byte("Camera 1.0\x00")), "", true},
-		{"TIFF, XMP of an odd type", tiffWith(binary.LittleEndian, 700, 3, []byte(lightroom)), "", false},
+		{"TIFF, XMP as text", tiffWith(binary.LittleEndian, 700, 2, []byte(lightroom+"\x00")), "Place de la République", true},
+		{"TIFF, XMP of an odd type: the decoy is not read", tiffWith(binary.LittleEndian, 700, 3, []byte(lightroom)), "", true},
+		{"TIFF, XMP too large: the decoy is not read", tiffWith(binary.LittleEndian, 700, 1, make([]byte, MaxScan+1)), "", true},
+		{"TIFF cut short before its XMP: the decoy is not read", tiffWith(binary.LittleEndian, 700, 1, []byte(lightroom))[:3<<20+100], "", true},
 		{"PNG", append([]byte("\x89PNG\r\n\x1a\n"), lightroom...), "", false},
 		{"tiny", []byte{0xFF, 0xD8}, "", false},
 	} {
@@ -137,5 +142,33 @@ func TestReadLocatesOrScans(t *testing.T) {
 	os.WriteFile(clean, jpegSegments(), 0o644)
 	if m, _, _ := Read(clean); !m.Empty() {
 		t.Fatalf("a JPEG without XMP read the decoy: %+v", m)
+	}
+}
+
+// failingReader fails reads at or past from, as a bad sector does.
+type failingReader struct {
+	r    *bytes.Reader
+	from int64
+}
+
+func (f *failingReader) ReadAt(p []byte, off int64) (int, error) {
+	if off >= f.from {
+		return 0, syscall.EIO
+	}
+	return f.r.ReadAt(p, off)
+}
+
+// A raw file whose image data holds something like a packet, and whose own
+// XMP can't be used, has no embedded XMP; one whose XMP can't be read now
+// is an error, so that what was read before is kept.
+func TestReadNotFromImageData(t *testing.T) {
+	odd := filepath.Join(t.TempDir(), "DSC_2.NEF")
+	os.WriteFile(odd, tiffWith(binary.BigEndian, 700, 3, []byte(lightroom)), 0o644)
+	if m, _, err := Read(odd); err != nil || !m.Empty() {
+		t.Fatalf("read the image data as metadata: %+v %v", m, err)
+	}
+	b := tiffWith(binary.LittleEndian, 700, 1, []byte(lightroom))
+	if p, _, err := locate(&failingReader{bytes.NewReader(b), 3 << 20}); !errors.Is(err, syscall.EIO) || p != nil {
+		t.Fatalf("an XMP that can't be read: %.40q, %v", p, err)
 	}
 }
