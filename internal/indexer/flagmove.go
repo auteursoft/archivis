@@ -620,7 +620,9 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 // the delete location (the folder emptied), and forgets what people gave
 // those gone longer than store.KeepDeleted: until then a copy put back by
 // hand still gets it back. Only while the location is ready (a drive not
-// mounted is not an emptied folder), and only for files in it now (a past
+// mounted is not an emptied folder: it is looked at again after each file
+// not found, since a drive can go away during the run), and only for files
+// in it now (a past
 // location's can't be told, and none of its photos is forgotten while that
 // is so); a restore under way is never forgotten, nor a
 // photo whose file can't be looked for now (a lookup that fails otherwise
@@ -653,6 +655,12 @@ func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 		err := folderUnder(loc.Dir, filepath.Dir(d.DeletedPath), false)
 		if err == nil {
 			_, err = lstatDeleted(d.DeletedPath)
+		}
+		// not there: only if the location still is. Its drive unplugged
+		// since the run began leaves every file "not there"; nothing more
+		// can be told in this run, and nothing is forgotten in it
+		if os.IsNotExist(err) && FlagDirProblem(st, loc) != nil {
+			return 0, nil
 		}
 		switch {
 		case err == nil && d.GoneAt != 0:

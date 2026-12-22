@@ -315,6 +315,11 @@ func deletedCopyGone(st *store.Store, deleted string) (why string, wait bool) {
 	case err == nil:
 		return fmt.Sprintf("its deleted copy is still at %s, so nothing is moved: the next index gives the one at its place what it had, and the copy in the delete location is yours to remove (or remove the one put back, and it is moved back)", deleted), false
 	case os.IsNotExist(err):
+		// not there: only if the location still is (its drive may have
+		// gone away since it was looked at)
+		if err := FlagDirProblem(st, loc); err != nil {
+			return fmt.Sprintf("whether its deleted copy at %s is gone can't be told: %v", deleted, err), true
+		}
 		return "", false
 	default:
 		return fmt.Sprintf("its deleted copy at %s can't be checked: %v", deleted, err), true

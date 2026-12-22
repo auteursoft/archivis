@@ -1277,3 +1277,99 @@ func TestForgetGoneDeletedLooksThroughNoLink(t *testing.T) {
 		t.Fatalf("with the link gone: %d %v", n, err)
 	}
 }
+
+// The delete location's drive unplugged while the deleted photos are looked
+// for (it was ready when the run began): a file not found then is not
+// known gone. Nothing is found gone, and nothing found gone before is
+// forgotten, until a run in which the location is still there afterwards.
+func TestForgetGoneDeletedNotWhenTheLocationGoesAwayMeanwhile(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb", "c.jpg": "cccc"})
+	ida, gonea := f.deleteAndAsk("a.jpg")
+	if err := f.st.CancelRestore(ida); err != nil {
+		t.Fatal(err)
+	}
+	// a's file is gone from the delete location, and found gone
+	if err := os.Remove(gonea); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	// c is deleted too, and its file is still there
+	f.flag("c.jpg", store.FlagDelete)
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	ds, _, _ := f.st.DeletedPhotos(10, 0)
+	if len(ds) != 2 {
+		t.Fatalf("%d deleted photos", len(ds))
+	}
+	var idc int64
+	for _, d := range ds {
+		if d.ID != ida {
+			idc = d.ID
+		}
+	}
+	// the drive goes away at the first lookup: every file reads as not there
+	marker := filepath.Join(f.trash, StorageMarker)
+	token, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := lstatDeleted
+	t.Cleanup(func() { lstatDeleted = old })
+	lstatDeleted = func(p string) (os.FileInfo, error) {
+		os.Remove(marker)
+		return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.ENOENT}
+	}
+	later := now.Add(store.KeepDeleted + time.Hour)
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 0 {
+		t.Fatalf("forgotten though the location went away: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(idc); d == nil || d.GoneAt != 0 {
+		t.Fatalf("a file on an unplugged drive was found gone: %+v", d)
+	}
+	if d, _ := f.st.DeletedPhoto(ida); d == nil || d.GoneAt != now.Unix() {
+		t.Fatalf("the one found gone before: %+v", d)
+	}
+	// the drive back: what is gone is forgotten, what is there is not
+	lstatDeleted = old
+	if err := os.WriteFile(marker, token, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 1 {
+		t.Fatalf("with the location back: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(idc); d == nil || d.GoneAt != 0 {
+		t.Fatalf("the file still there: %+v", d)
+	}
+}
+
+// A file put back by hand is taken for the photo only once its deleted copy
+// is known gone: not when the delete location goes away just as the copy is
+// looked for.
+func TestRestorePutBackNotWhenTheLocationGoesAwayMeanwhile(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	_, gone := f.deleteAndAsk("a.jpg")
+	if err := os.WriteFile(f.src("a.jpg"), []byte("aaaa"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(f.trash, StorageMarker)
+	old := lstatDeleted
+	t.Cleanup(func() { lstatDeleted = old })
+	lstatDeleted = func(p string) (os.FileInfo, error) {
+		if p == gone {
+			os.Remove(marker)
+			return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.ENOENT}
+		}
+		return old(p)
+	}
+	res, err := ApplyRestores(f.st, false, func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Restored) != 0 || len(res.Waiting) != 1 {
+		t.Fatalf("taken as restored though the location went away: %+v", res)
+	}
+}
