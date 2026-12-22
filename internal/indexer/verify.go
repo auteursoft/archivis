@@ -33,10 +33,14 @@ type VerifyProblem struct{ Path, Why string }
 // VerifyResult says what Verify found.
 type VerifyResult struct {
 	Checked, OK int
-	Corrupt     []VerifyProblem // content changed with size and date as catalogued
-	Changed     int             // edited since indexed (the next index reads them)
-	Missing     int             // not there (deleted, or a drive not mounted)
-	Unreadable  []VerifyProblem
+	// Edges: photos catalogued with the earlier size-and-edges fingerprint
+	// whose size and first and last 64 KiB are as catalogued. Damage
+	// elsewhere in the file does not show, so they are not in Checked.
+	Edges      int
+	Corrupt    []VerifyProblem // content changed with size and date as catalogued
+	Changed    int             // edited since indexed (the next index reads them)
+	Missing    int             // not there (deleted, or a drive not mounted)
+	Unreadable []VerifyProblem
 }
 
 // Verify checks the photos checked longest ago (or never), oldest first,
@@ -119,21 +123,28 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				}
 				continue
 			}
-			res.Checked++
 			var err error
 			switch {
+			case got == want && len(want) == 24:
+				// size and edges only: recorded with that fingerprint,
+				// which says how little was compared
+				res.Edges++
+				err = st.RecordFixity(v.ID, want, "")
 			case got == want:
+				res.Checked++
 				res.OK++
 				err = st.RecordFixity(v.ID, want, "")
 			case v.Rot:
 				// the failure stands as recorded: the catalogue holding
 				// the fingerprint of what the file holds is no check
+				res.Checked++
 				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "it was found corrupted, and indexed again as it is: restore it from a backup (or, if you changed it yourself, archivis verify accept)"})
 				logf("CORRUPT: %s\n", v.Path)
 				if got != v.Fingerprint {
 					err = st.RotAgain(v.Fingerprint, got)
 				}
 			default:
+				res.Checked++
 				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "its content is not what was catalogued, though its size and date are: restore it from a backup"})
 				logf("CORRUPT: %s\n", v.Path)
 				err = st.RecordFixity(v.ID, want, got)

@@ -87,6 +87,9 @@ func runVerify(g *globals, args []string) error {
 // reportVerify says what a check found.
 func reportVerify(w io.Writer, res indexer.VerifyResult, err error) {
 	fmt.Fprintf(w, "verify: %d photos read again, %d as catalogued", res.Checked, res.OK)
+	if res.Edges > 0 {
+		fmt.Fprintf(w, "; %d compared by size and edges only (catalogued with an earlier, partial fingerprint: damage in the middle of the file would not show)", res.Edges)
+	}
 	if res.Changed > 0 {
 		fmt.Fprintf(w, "; %d edited since indexed (the next index reads them)", res.Changed)
 	}
@@ -151,6 +154,9 @@ func verifyStatus(st *store.Store, under string, w io.Writer) error {
 		fmt.Fprintf(w, " (the oldest check %s)", time.Unix(s.Since, 0).Format("2006-01-02"))
 	}
 	fmt.Fprintf(w, "; %d in the last 7 days\n", s.Checked7)
+	if s.Edges > 0 {
+		fmt.Fprintf(w, "%d more compared by size and edges only (their first and last 64 KiB): they were catalogued with an earlier, partial fingerprint, so damage in the middle of the file would not show; the index gives them a whole one when it reads them again (index --force)\n", s.Edges)
+	}
 	fmt.Fprintf(w, "%d photos have no other copy catalogued (archivis list --copies one); a backup may still hold them\n", s.OneCopy)
 	if s.Failed == 0 {
 		fmt.Fprintln(w, "no photo's content was found changed")

@@ -72,7 +72,7 @@
       {{if .Artist}}<tr><th>Artist</th><td>{{.Artist}}</td></tr>{{end}}
       {{end}}
       <tr><th>Copies</th><td>{{with .CopyPaths}}{{len .}} more with the same content: {{range $i, $c := .}}{{if $i}}, {{end}}<code class="path">{{$c}}</code>{{end}}{{else}}<span class="warn" title="No other file with this content is catalogued. A backup may still hold it: Archivis can't see backups.">no other copy catalogued</span>{{end}}</td></tr>
-      <tr><th>Checked</th><td>{{if not .CheckedAt}}<span class="note">its content has not been checked since it was indexed (archivis verify)</span>{{else if .CheckedOK}}content as catalogued, {{date .CheckedAt}}{{else}}<b class="bad">its content changed on disk, though its size and date did not ({{date .CheckedAt}}): restore it from a backup</b>{{end}}</td></tr>
+      <tr><th>Checked</th><td>{{if not .CheckedAt}}<span class="note">its content has not been checked since it was indexed (archivis verify)</span>{{else if .CheckedEdges}}<span class="note" title="It was catalogued with an earlier fingerprint, of its size and edges only. The index gives it one of its whole content when it reads it again (archivis index --force).">only its size and its first and last 64 KiB could be compared ({{date .CheckedAt}}): damage in the middle of the file would not show</span>{{else if .CheckedOK}}content as catalogued, {{date .CheckedAt}}{{else}}<b class="bad">its content changed on disk, though its size and date did not ({{date .CheckedAt}}): restore it from a backup</b>{{end}}</td></tr>
     </table>
   </aside>
 </div>

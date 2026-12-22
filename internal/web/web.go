@@ -757,6 +757,9 @@ type photoData struct {
 	CopyPaths []string
 	CheckedAt int64
 	CheckedOK bool
+	// CheckedEdges: only its size and edges were compared (it is catalogued
+	// with an earlier, partial fingerprint)
+	CheckedEdges bool
 }
 
 type metricRow struct {
@@ -782,8 +785,9 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 	var errs pageErrs
 	d.CopyPaths, err = s.cat.Store.CopiesOf(id)
 	errs.note("copies", err)
-	d.CheckedAt, d.CheckedOK, err = s.cat.Store.FixityOf(id)
+	fx, err := s.cat.Store.Fixity(id)
 	errs.note("content check", err)
+	d.CheckedAt, d.CheckedOK, d.CheckedEdges = fx.At, fx.OK, fx.Edges
 	faces, err := s.cat.Store.FacesForPhoto(id)
 	errs.note("faces", err)
 	names := s.personNames()

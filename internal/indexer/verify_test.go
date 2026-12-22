@@ -65,7 +65,7 @@ func TestVerify(t *testing.T) {
 }
 
 // Photos catalogued with the earlier, size-and-edges fingerprint are
-// checked with it.
+// compared with it (which is no check of their whole content).
 func TestVerifyLegacyFingerprint(t *testing.T) {
 	f := newFlagMoveFixture(t, map[string]string{"old.jpg": "aaaa"})
 	p := f.src("old.jpg")
@@ -76,7 +76,7 @@ func TestVerifyLegacyFingerprint(t *testing.T) {
 	}
 	f.st.DB.Exec(`UPDATE photos SET fingerprint = ? WHERE id = ?`, legacy, f.ids["old.jpg"])
 	res, err := Verify(context.Background(), f.st, VerifyOptions{})
-	if err != nil || res.OK != 1 || len(res.Corrupt) != 0 {
+	if err != nil || res.Edges != 1 || res.OK != 0 || len(res.Corrupt) != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	_ = store.FlagSlow
@@ -360,5 +360,51 @@ func TestVerifyChecksFailuresFirst(t *testing.T) {
 	}
 	if at, ok, _ := f.st.FixityOf(id); at == 0 || !ok {
 		t.Fatal("the restored photo is still recorded as corrupted: the run checked another")
+	}
+}
+
+// A photo catalogued with the earlier size-and-edges fingerprint can only
+// be compared by those: damage in the middle of its file does not show, so
+// a match is not a check of its content, and is counted apart.
+func TestVerifyLegacyMatchIsEdgesOnly(t *testing.T) {
+	body := make([]byte, 300<<10)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	f := newFlagMoveFixture(t, map[string]string{"old.jpg": string(body), "new.jpg": "aaaa"})
+	p, id := f.src("old.jpg"), f.ids["old.jpg"]
+	legacy, err := LegacyFingerprint(p, int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.st.DB.Exec(`UPDATE photos SET fingerprint = ? WHERE id = ?`, legacy, id)
+	body[150<<10] ^= 0xff // rot the edges don't cover
+	rewrite(t, p, string(body))
+	res, err := Verify(context.Background(), f.st, VerifyOptions{})
+	if err != nil || res.Checked != 1 || res.OK != 1 || res.Edges != 1 || len(res.Corrupt) != 0 {
+		t.Fatalf("%+v %v: a match of size and edges counted as a check of the content", res, err)
+	}
+	s, err := f.st.FixityStatusOf("")
+	if err != nil || s.Checked != 1 || s.Edges != 1 || s.Checked7 != 1 || s.Failed != 0 {
+		t.Fatalf("status %+v %v: a match of size and edges counted as checked", s, err)
+	}
+	if x, err := f.st.Fixity(id); err != nil || x.At == 0 || !x.OK || !x.Edges {
+		t.Fatalf("recorded %+v %v", x, err)
+	}
+	if x, _ := f.st.Fixity(f.ids["new.jpg"]); x.At == 0 || !x.OK || x.Edges {
+		t.Fatalf("the photo with a whole-content fingerprint: %+v", x)
+	}
+	// it takes its turn in the queue like a photo checked
+	if q, _ := f.st.VerifyQueue("", 1<<40, store.ToVerify{}, 10); len(q) != 2 || q[0].Key == 0 || q[1].Key == 0 {
+		t.Fatalf("queue: %+v", q)
+	}
+	// damage its edges cover is found
+	body[0] ^= 0xff
+	rewrite(t, p, string(body))
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 1 || res.Edges != 0 || res.Checked != 2 {
+		t.Fatalf("its first bytes damaged: %+v %v", res, err)
+	}
+	if s, _ := f.st.FixityStatusOf(""); s.Failed != 1 || s.Edges != 0 || s.Checked != 2 {
+		t.Fatalf("status with the failure: %+v", s)
 	}
 }

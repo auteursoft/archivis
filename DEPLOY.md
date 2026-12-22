@@ -884,6 +884,13 @@ archivis verify status       # how much is checked, what failed, photos with onl
   failure: the next index reads it again.
 - A missing photo, or one on a drive that isn't plugged in, is skipped and
   checked another time.
+- Photos catalogued by an early version of Archivis have a fingerprint of
+  their size and their first and last 64 KiB only. Those can be compared
+  by that much and no more, so damage in the middle of the file would not
+  show: `verify`, `verify status` and the photo's page count them apart
+  ("size and edges only"), not as checked. The index gives a photo a
+  fingerprint of its whole content when it reads it again
+  (`archivis index --force`).
 
 Add `--verify 30m` to the nightly index (see [Index new photos every
 night](#7-index-new-photos-every-night)) to check a slice every night: the

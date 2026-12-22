@@ -130,3 +130,27 @@ func TestVerifyAcceptCommand(t *testing.T) {
 		t.Fatal("accepted a photo not corrupted")
 	}
 }
+
+// A photo catalogued with the earlier size-and-edges fingerprint is not
+// reported as read again and as catalogued, by verify or by verify status:
+// it is counted apart, with what that means.
+func TestVerifyCommandEdgesOnly(t *testing.T) {
+	g, root, ids := flagsCatalogue(t)
+	p := filepath.Join(root, "a.jpg")
+	fi, _ := os.Stat(p)
+	legacy, err := indexer.LegacyFingerprint(p, fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		st.DB.Exec(`UPDATE photos SET fingerprint = ? WHERE id = ?`, legacy, ids["a.jpg"])
+	})
+	out, err := verifyOut(t, func() error { return runVerify(g, nil) })
+	if err != nil || !strings.Contains(out, "verify: 1 photos read again, 1 as catalogued") || !strings.Contains(out, "1 compared by size and edges only") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err = verifyOut(t, func() error { return runVerify(g, []string{"status"}) })
+	if err != nil || !strings.Contains(out, "2 photos; 1 checked") || !strings.Contains(out, "1 more compared by size and edges only") {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+}

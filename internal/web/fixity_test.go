@@ -34,3 +34,23 @@ func TestPhotoPageCopiesAndChecks(t *testing.T) {
 		t.Fatal("an unknown copies value narrowed the page")
 	}
 }
+
+// A photo catalogued with the earlier size-and-edges fingerprint, compared
+// by it, is not shown as "content as catalogued".
+func TestPhotoPageEdgesOnlyCheck(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	legacy := strings.Repeat("e", 24)
+	r := &store.Result{Photo: store.Photo{Path: "/fx/old.jpg", Size: 1, MTime: 1, Fingerprint: legacy, Version: store.SchemaVersion}}
+	if err := cat.Store.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.Store.RecordFixity(r.Photo.ID, legacy, ""); err != nil {
+		t.Fatal(err)
+	}
+	b := &browser{t: t, h: s.Handler()}
+	page := b.do("GET", fmt.Sprintf("/photo/%d", r.Photo.ID), nil).Body.String()
+	mustContain(t, "a photo compared by its edges", page, "only its size and its first and last 64 KiB")
+	if strings.Contains(page, "content as catalogued") {
+		t.Fatal("shown as a check of its content")
+	}
+}

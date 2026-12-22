@@ -29,6 +29,9 @@ const (
 	// p's content was checked, and failed (a check of its own decides)
 	fixityChecked = `(` + fixityMine + ` OR ` + fixityRot + `)`
 	fixityFailed  = `(CASE WHEN ` + fixityMine + ` THEN x.ok = 0 ELSE ` + fixityRot + ` END)`
+	// the check that passed compared size and edges only: p is catalogued
+	// with the earlier fingerprint (24 digits), which is of no more
+	fixityEdges = `COALESCE(` + fixityMine + ` AND x.ok AND length(x.fingerprint) = 24, 0)`
 	// when (NULL: never)
 	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE r.got = p.fingerprint) END)`
 )
@@ -160,15 +163,33 @@ func (s *Store) TriedFixity(id int64) error {
 	return err
 }
 
-// FixityOf is a photo's last check: when, and whether its content matched
-// (checked 0: never checked with its current content).
-func (s *Store) FixityOf(id int64) (checked int64, ok bool, err error) {
-	err = s.DB.QueryRow(`SELECT COALESCE(`+fixityAt+`, 0), COALESCE(`+fixityChecked+` AND NOT `+fixityFailed+`, 0)
-		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id WHERE p.id = ?`, id).Scan(&checked, &ok)
+// Fixity is what the last check of a photo found.
+type Fixity struct {
+	At int64 // when (0: never checked with its current content)
+	OK bool  // what was compared was as catalogued
+	// Edges: only its size and first and last 64 KiB were compared (it is
+	// catalogued with the earlier fingerprint, which is of no more): damage
+	// elsewhere in the file would not show, so this is no check of its content
+	Edges bool
+}
+
+// Fixity is the photo id's last check.
+func (s *Store) Fixity(id int64) (Fixity, error) {
+	var f Fixity
+	err := s.DB.QueryRow(`SELECT COALESCE(`+fixityAt+`, 0), COALESCE(`+fixityChecked+` AND NOT `+fixityFailed+`, 0), `+fixityEdges+`
+		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id WHERE p.id = ?`, id).Scan(&f.At, &f.OK, &f.Edges)
 	if err != nil && strings.Contains(err.Error(), "no rows") {
-		return 0, false, nil
+		return Fixity{}, nil
 	}
-	return checked, ok, err
+	return f, err
+}
+
+// FixityOf is a photo's last check: when, and whether what was compared
+// matched (checked 0: never checked with its current content). Fixity says
+// more.
+func (s *Store) FixityOf(id int64) (checked int64, ok bool, err error) {
+	f, err := s.Fixity(id)
+	return f.At, f.OK, err
 }
 
 // FixityFailure is a photo whose content no longer matches.
@@ -218,6 +239,7 @@ func (s *Store) FixityFailuresUnder(dir string, limit int) ([]FixityFailure, err
 type FixityStatus struct {
 	Photos   int   // catalogued
 	Checked  int   // checked with their current content
+	Edges    int   // compared by size and edges only (Fixity.Edges): not in Checked
 	Since    int64 // the oldest of those checks (0: none)
 	Failed   int   // whose content no longer matches
 	OneCopy  int   // with no other copy of their content catalogued (as CopiesOf)
@@ -237,13 +259,14 @@ func (s *Store) FixityStatusOf(dir string) (FixityStatus, error) {
 		where = "WHERE " + strings.Join(parts, " OR ")
 	}
 	err := s.DB.QueryRow(`SELECT COUNT(*),
-		COALESCE(SUM(`+fixityChecked+`), 0),
-		COALESCE(MIN(`+fixityAt+`), 0),
+		COALESCE(SUM(`+fixityChecked+` AND NOT `+fixityEdges+`), 0),
+		COALESCE(SUM(`+fixityEdges+`), 0),
+		COALESCE(MIN(CASE WHEN NOT `+fixityEdges+` THEN `+fixityAt+` END), 0),
 		COALESCE(SUM(`+fixityFailed+`), 0),
 		COALESCE(SUM(length(p.fingerprint) != 32 OR NOT EXISTS (SELECT 1 FROM photos q WHERE q.fingerprint = p.fingerprint AND q.id != p.id)), 0),
-		COALESCE(SUM(`+fixityAt+` >= ?1), 0)
+		COALESCE(SUM(NOT `+fixityEdges+` AND `+fixityAt+` >= ?1), 0)
 		FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id `+where, args...).
-		Scan(&st.Photos, &st.Checked, &st.Since, &st.Failed, &st.OneCopy, &st.Checked7)
+		Scan(&st.Photos, &st.Checked, &st.Edges, &st.Since, &st.Failed, &st.OneCopy, &st.Checked7)
 	return st, err
 }
 
