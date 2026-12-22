@@ -1072,3 +1072,123 @@ func TestWriteSidecarsReadOnly(t *testing.T) {
 		}
 	})
 }
+
+// Only a sidecar is put back as the sidecar: of the hidden files beside a
+// photo, an empty one (the placeholder of a name, left by a move aside cut
+// short) and one that can't be read as XMP are not. And what Archivis left
+// in a folder more than a day ago and nothing needs is removed when the
+// folder is next visited, and said: its temporary files, and such empty
+// placeholders. A file that holds something and is not its temporary file
+// is never removed.
+func TestWriteSidecarsHiddenLeftovers(t *testing.T) {
+	logged := func(log *strings.Builder, dry bool) SidecarOptions {
+		return SidecarOptions{DryRun: dry, Logf: func(f string, a ...any) { fmt.Fprintf(log, f, a...) }}
+	}
+	old := func(t *testing.T, p string) {
+		t.Helper()
+		then := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(p, then, then); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("an empty placeholder is not the sidecar", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		side := r.path("a.jpg.xmp")
+		placeholder := filepath.Join(filepath.Dir(side), ".a.jpg.xmp"+asideMark+"12345")
+		if err := os.WriteFile(placeholder, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := r.write(SidecarOptions{})
+		if len(res.Written) != 1 || len(res.Skipped) != 0 || len(res.Failed) != 0 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("%+v", res)
+		}
+		if fi, _ := os.Stat(side); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 { // the photo's, not the placeholder's
+			t.Fatalf("permissions %v", fi.Mode().Perm())
+		}
+		// made a moment ago, it may be in use: it stays for now
+		if !regular(placeholder) {
+			t.Fatal("a placeholder just made was removed")
+		}
+		old(t, placeholder)
+		var log strings.Builder
+		if res := r.write(logged(&log, true)); res.Unchanged != 1 || !regular(placeholder) {
+			t.Fatalf("dry: %+v, there %v", res, regular(placeholder))
+		}
+		log.Reset()
+		if res := r.write(logged(&log, false)); res.Unchanged != 1 || regular(placeholder) || !strings.Contains(log.String(), filepath.Base(placeholder)) {
+			t.Fatalf("a day on: %+v, there %v, said:\n%s", res, regular(placeholder), log.String())
+		}
+	})
+	t.Run("one that can't be read as XMP is not put back", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		side := r.path("a.jpg.xmp")
+		stray := filepath.Join(filepath.Dir(side), ".a.jpg.xmp"+asideMark+"12345")
+		os.WriteFile(stray, []byte("<not xml"), 0o644)
+		old(t, stray)
+		var log strings.Builder
+		res := r.write(logged(&log, false))
+		if len(res.Written) != 1 || len(res.Failed) != 0 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("%+v", res)
+		}
+		if read(t, stray) != "<not xml" || !strings.Contains(log.String(), filepath.Base(stray)) {
+			t.Fatalf("it is not kept where it was, or not said:\n%s", log.String())
+		}
+	})
+	t.Run("temporary files", func(t *testing.T) {
+		r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+		r.label("a.jpg", "Ada", 0)
+		r.write(SidecarOptions{})
+		dir := filepath.Dir(r.path("a.jpg"))
+		keep := map[string]string{
+			".a.jpg.xmp.archivis-111":            "a temporary file just made",
+			".a.jpg.xmp" + asideMark + "222":     theirSidecar, // a sidecar kept aside: never removed
+			".a.jpg.xmp" + cutMark + "333":       "half a file kept",
+			".b.txt.archivis-444":                "not a sidecar's",
+			".a.jpg.xmp.archivis-moving-555":     "another's",
+			".a.jpg.xmp.swp":                     "an editor's",
+			"a.jpg.xmp.archivis-666":             "not hidden",
+			".archivis-storage":                  "",
+			".a.jpg.xmp" + asideMark + "777.bak": "",
+		}
+		gone := map[string]string{
+			".a.jpg.xmp.archivis-888":        "a temporary file left by a write cut short",
+			".a.jpg.XMP.archivis-999":        "",
+			".a.jpg.xmp" + asideMark + "121": "",
+			".a.jpg.xmp" + cutMark + "131":   "",
+		}
+		for name, b := range keep {
+			os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600)
+			if name != ".a.jpg.xmp.archivis-111" {
+				old(t, filepath.Join(dir, name))
+			}
+		}
+		for name, b := range gone {
+			os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600)
+			old(t, filepath.Join(dir, name))
+		}
+		var log strings.Builder
+		r.write(logged(&log, true))
+		for name := range gone {
+			if !regular(filepath.Join(dir, name)) {
+				t.Fatalf("a dry run removed %s", name)
+			}
+		}
+		log.Reset()
+		// the photo's names are as written: its folder is visited all the same
+		if res := r.write(logged(&log, false)); res.Unchanged != 1 || len(res.Failed) != 0 {
+			t.Fatalf("%+v", res)
+		}
+		for name := range gone {
+			if regular(filepath.Join(dir, name)) || !strings.Contains(log.String(), name) {
+				t.Errorf("%s: still there %v, said:\n%s", name, regular(filepath.Join(dir, name)), log.String())
+			}
+		}
+		for name, b := range keep {
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != b {
+				t.Errorf("%s was removed or changed: %v", name, err)
+			}
+		}
+	})
+}

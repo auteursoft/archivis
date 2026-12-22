@@ -1167,7 +1167,13 @@ by a rename that never replaces a file. Only where the system has no such
 rename either is it written at its name, and power lost just then leaves
 an empty file, or half of one, there: the next index puts your sidecar
 back in its place all the same, and keeps half a file beside it as
-`.NAME.xmp.archivis-cut-short-NNN`.
+`.NAME.xmp.archivis-cut-short-NNN`. Only a file that can be read as XMP is
+put back as the sidecar; any other hidden file that holds something stays
+where it is, and the log names it. What a run cut short left behind and
+nothing needs (the temporary file a new sidecar was written to,
+`.NAME.xmp.archivis-NNN`, and empty files under the hidden names above)
+is removed once it is a day old, when an index next comes to a photo
+with names in that folder, and the log says what was removed.
 
 **Who can read them:** a new sidecar gets its photo's permissions, so the
 names written beside a photo are no more readable than the photo itself;

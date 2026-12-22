@@ -58,7 +58,8 @@ type folder struct {
 	// back: sidecars left aside that a write would put back first, each
 	// with where it is now. A dry run, which puts nothing back, sees them
 	// where they would be.
-	back map[string]string
+	back  map[string]string
+	swept map[string]bool // the folders swept this run
 }
 
 func (f *folder) list(dir string) []string {
@@ -75,6 +76,66 @@ func (f *folder) list(dir string) []string {
 
 // forget drops the listing (a file was made in it).
 func (f *folder) forget() { f.read = false }
+
+// leftoverAge is how old what Archivis left in a folder must be before it
+// is removed: nothing of a run under way is that old.
+const leftoverAge = 24 * time.Hour
+
+// isSidecarName reports whether name is a sidecar's (it ends in .xmp).
+func isSidecarName(name string) bool { return strings.EqualFold(filepath.Ext(name), ".xmp") }
+
+// leftover says what the file called name, of size bytes, is, if it is
+// something Archivis left beside a sidecar that nothing needs ("" if not):
+// the temporary file it wrote a new sidecar to (.SIDECAR.archivis-NNN), or
+// the empty placeholder of a hidden name it was about to move a file to. A
+// file moved aside that holds something is never one: it is the owner's.
+func leftover(name string, size int64) string {
+	for _, mark := range []string{asideMark, cutMark} {
+		if of := hiddenOf(name, mark); of != "" {
+			if size == 0 && isSidecarName(of) {
+				return "an empty file left by a write cut short"
+			}
+			return ""
+		}
+	}
+	if of := hiddenOf(name, tempMark); isSidecarName(of) {
+		return "a temporary file left by a write cut short"
+	}
+	return ""
+}
+
+// sweep removes from dir, once a run, what Archivis left there more than a
+// day ago and nothing needs (leftover), and says so. A dry run says what
+// would be removed.
+func (f *folder) sweep(dir string, dry bool, logf func(string, ...any)) {
+	if f.swept[dir] {
+		return
+	}
+	if f.swept == nil {
+		f.swept = map[string]bool{}
+	}
+	f.swept[dir] = true
+	for _, n := range f.list(dir) {
+		if !strings.HasPrefix(n, ".") || !strings.Contains(n, tempMark) {
+			continue
+		}
+		p := filepath.Join(dir, n)
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() || now().Sub(fi.ModTime()) < leftoverAge {
+			continue
+		}
+		what := leftover(n, fi.Size())
+		if what == "" {
+			continue
+		}
+		if dry {
+			logf("would remove %s: %s\n", p, what)
+		} else if err := os.Remove(p); err == nil {
+			f.forget()
+			logf("removed %s: %s\n", p, what)
+		}
+	}
+}
 
 // sidecarFor is the sidecar to write a photo's names into: the one it has,
 // found as the reader finds it (xmp.Sidecars: NAME.EXT.xmp, else NAME.xmp,
@@ -241,6 +302,7 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		}
 		return nil
 	}
+	f.sweep(filepath.Dir(c.Path), dry, logf)
 	names, digest := sidecarNames(c, ori, known)
 	names.Wrote = c.Names
 	// up to date: the names as written, in a sidecar still there beside
@@ -255,7 +317,11 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	// write follows from what is there. A dry run changes nothing: it sees
 	// it where it would be, and reads it where it is
 	var cut map[string]cutShort
-	f.back, cut = leftAside(c.Path, c.Sidecar, f)
+	var kept []string
+	f.back, cut, kept = leftAside(c.Path, c.Sidecar, f)
+	for _, k := range kept {
+		logf("%s\n", k)
+	}
 	for _, side := range slices.Sorted(maps.Keys(f.back)) {
 		aside := f.back[side]
 		if dry {
@@ -444,7 +510,7 @@ func writeOver(path string, b []byte, was os.FileInfo, read []byte, mode fs.File
 	if was != nil {
 		mode = was.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".archivis-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+tempMark+"*")
 	if err != nil {
 		return err
 	}
@@ -602,19 +668,32 @@ func putAside(aside, path string) bool {
 	return true
 }
 
-// asideOf is the name of the sidecar that the file called name was moved
-// aside from ("" if name is not such a file's: .SIDECAR.archivis-old-NNN).
-func asideOf(name string) string {
-	i := strings.LastIndex(name, asideMark)
+// tempMark is in the name of the file a new sidecar is written to, before
+// it is put in place.
+const tempMark = ".archivis-"
+
+// hiddenOf is the name of the file that the hidden file called name was
+// made for, with mark in its name ("" if name is not such a file's:
+// .NAME, mark, digits).
+func hiddenOf(name, mark string) string {
+	i := strings.LastIndex(name, mark)
 	if i < 2 || name[0] != '.' {
 		return ""
 	}
-	digits := name[i+len(asideMark):]
+	digits := name[i+len(mark):]
 	if digits == "" || strings.Trim(digits, "0123456789") != "" {
 		return ""
 	}
 	return name[1:i]
 }
+
+// asideOf is the name of the sidecar that the file called name was moved
+// aside from ("" if name is not such a file's: .SIDECAR.archivis-old-NNN).
+func asideOf(name string) string { return hiddenOf(name, asideMark) }
+
+// cutOf is the name of the sidecar at whose name the file called name was
+// left by a write cut short ("" if name is not such a file's).
+func cutOf(name string) string { return hiddenOf(name, cutMark) }
 
 // cutShort is what a write cut short left at a sidecar's name, as read.
 type cutShort struct {
@@ -629,11 +708,13 @@ type cutShort struct {
 // folder's or the photo's name), under every name a sidecar of the photo
 // has (xmp.Sidecars, and the one recorded as written), not only the one a
 // new sidecar would get. One is left out if there is more than one such
-// file, so that it can't be told which it was, or if there is something at
-// its name: unless that is what the write cut short left there, on a disk
-// where the new sidecar is written at its name (cut), an empty file or one
-// that can't be read as XMP, while the one aside can.
-func leftAside(path, recorded string, f *folder) (back map[string]string, cut map[string]cutShort) {
+// file, so that it can't be told which it was; if it is no sidecar itself
+// (it can't be read as XMP; an empty one, the placeholder of a name, is not
+// counted at all); or if there is something at its name: unless that is
+// what the write cut short left there, on a disk where the new sidecar is
+// written at its name (cut), an empty file or one that can't be read as
+// XMP. Those left out stay where they are, and kept says so.
+func leftAside(path, recorded string, f *folder) (back map[string]string, cut map[string]cutShort, kept []string) {
 	dir := filepath.Dir(path)
 	fold := foldsCase(path)
 	wanted := xmp.Sidecars(path)
@@ -646,6 +727,10 @@ func leftAside(path, recorded string, f *folder) (back map[string]string, cut ma
 		if of == "" {
 			continue
 		}
+		// an empty one is the placeholder of a name, not a sidecar
+		if fi, err := os.Lstat(filepath.Join(dir, n)); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			continue
+		}
 		for _, w := range wanted {
 			if wn := filepath.Base(w); of == wn || (fold && strings.EqualFold(of, wn)) {
 				found[of] = append(found[of], n)
@@ -654,29 +739,43 @@ func leftAside(path, recorded string, f *folder) (back map[string]string, cut ma
 		}
 	}
 	back, cut = map[string]string{}, map[string]cutShort{}
-	for of, asides := range found {
-		if len(asides) != 1 {
-			continue
-		}
+	for _, of := range slices.Sorted(maps.Keys(found)) {
+		asides := found[of]
 		side, aside := filepath.Join(dir, of), filepath.Join(dir, asides[0])
+		stays := func(why string) {
+			kept = append(kept, fmt.Sprintf("%s is kept beside %s, and not put back: %s", strings.Join(asides, ", "), side, why))
+		}
+		if len(asides) != 1 {
+			stays("which of them was the sidecar can't be told")
+			continue
+		}
 		fi, err := os.Lstat(side)
-		if os.IsNotExist(err) {
-			back[side] = aside
-			continue
+		there := !os.IsNotExist(err)
+		var b []byte
+		if there {
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() > xmp.MaxSidecar {
+				stays("what is at its name is no file Archivis can read")
+				continue
+			}
+			if b, err = os.ReadFile(side); err != nil || xmp.Check(b) == nil {
+				stays("a sidecar is at its name, and this is one from before")
+				continue
+			}
 		}
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() > xmp.MaxSidecar {
+		// only a sidecar is put back as the sidecar
+		if afi, err := os.Lstat(aside); err != nil || afi.Size() > xmp.MaxSidecar {
+			stays("it can't be read")
 			continue
-		}
-		b, err := os.ReadFile(side)
-		if err != nil || xmp.Check(b) == nil {
-			continue // a sidecar: the one aside is an older one
 		}
 		if a, err := os.ReadFile(aside); err != nil || xmp.Check(a) != nil {
-			continue // no better
+			stays("it can't be read as XMP")
+			continue
 		}
-		back[side], cut[side] = aside, cutShort{fi, b}
+		if back[side] = aside; there {
+			cut[side] = cutShort{fi, b}
+		}
 	}
-	return back, cut
+	return back, cut, kept
 }
 
 // clearCutShort moves what a write cut short left at a sidecar's name
