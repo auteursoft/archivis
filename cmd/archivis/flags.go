@@ -145,6 +145,9 @@ func flagsDeleted(st *store.Store, w io.Writer) error {
 		g := d.Given
 		fmt.Fprintf(w, "%5d  %s  %s -> %s\n       %d named faces, %d judgements, %d stars; %s\n",
 			d.ID, time.Unix(d.DeletedAt, 0).Format("2006-01-02"), d.Path, d.DeletedPath, len(g.Faces), len(g.Feedback), len(g.Stars), d.State())
+		if len(d.NamesLost) > 0 {
+			fmt.Fprintf(w, "       not named again (the person was removed after it was deleted): %s\n", strings.Join(d.NamesLost, ", "))
+		}
 	}
 	if total > len(ds) {
 		fmt.Fprintf(w, "… and %d earlier\n", total-len(ds))

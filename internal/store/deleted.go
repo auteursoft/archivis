@@ -20,10 +20,16 @@ type Given struct {
 	Stars    []GivenStar     `json:"stars,omitempty"`
 }
 
-// GivenFace is a face named by hand.
+// GivenFace is a face named by hand: its box, and the person, who may be
+// called otherwise by the time the photo is restored. PersonID and
+// PersonSince (the person's id, and when they were made: an id can be
+// given again once its person is removed) are 0 in what was kept before
+// they were: the name alone says who then.
 type GivenFace struct {
 	X1, Y1, X2, Y2 float64
 	Person         string
+	PersonID       int64 `json:",omitempty"`
+	PersonSince    int64 `json:",omitempty"`
 }
 
 // GivenFeedback is a judgement of the aesthetic score.
@@ -62,6 +68,9 @@ type DeletedPhoto struct {
 	// named faces not found again when it was catalogued again: they are
 	// named once an index of the photo finds them
 	NamesPending []GivenFace
+	// names not given back, their faces left unnamed: the person was
+	// removed after the photo was deleted
+	NamesLost []string
 	// when its file was first found gone from the delete location (the
 	// folder emptied), 0 while it is there: kept KeepDeleted from then
 	GoneAt int64
@@ -95,14 +104,14 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 		path = back // where a restore puts it, and the index finds it again
 	}
 	var g Given
-	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name FROM faces f JOIN people p ON p.id = f.person_id
+	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name, p.id, p.created_at FROM faces f JOIN people p ON p.id = f.person_id
 		WHERE f.photo_id = ? AND f.person_source = 'manual' ORDER BY f.ordinal`, id)
 	if err != nil {
 		return err
 	}
 	if err := eachRow(rows, func() error {
 		var f GivenFace
-		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person); err != nil {
+		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person, &f.PersonID, &f.PersonSince); err != nil {
 			return err
 		}
 		g.Faces = append(g.Faces, f)
@@ -174,14 +183,19 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string) error {
 }
 
 const deletedCols = `id, fingerprint, size, mtime, path, deleted_path, given, deleted_at, decided,
-	restore_requested_at, restore_requested_by, moved_back_at, restored_at, gone_at, names_pending`
+	restore_requested_at, restore_requested_by, moved_back_at, restored_at, gone_at, names_pending, names_lost`
 
 func scanDeleted(sc interface{ Scan(...any) error }) (*DeletedPhoto, error) {
 	var d DeletedPhoto
-	var given, pending string
+	var given, pending, lost string
 	if err := sc.Scan(&d.ID, &d.Fingerprint, &d.Size, &d.MTime, &d.Path, &d.DeletedPath, &given, &d.DeletedAt, &d.Decided,
-		&d.RestoreRequestedAt, &d.RestoreRequestedBy, &d.MovedBackAt, &d.RestoredAt, &d.GoneAt, &pending); err != nil {
+		&d.RestoreRequestedAt, &d.RestoreRequestedBy, &d.MovedBackAt, &d.RestoredAt, &d.GoneAt, &pending, &lost); err != nil {
 		return nil, err
+	}
+	if lost != "" {
+		if err := json.Unmarshal([]byte(lost), &d.NamesLost); err != nil {
+			return nil, fmt.Errorf("deleted photo %d: %w", d.ID, err)
+		}
 	}
 	if err := json.Unmarshal([]byte(given), &d.Given); err != nil {
 		return nil, fmt.Errorf("deleted photo %d: %w", d.ID, err)
@@ -227,10 +241,21 @@ func deletedReturning(tx *sql.Tx, p *Photo) (*DeletedPhoto, error) {
 // had: a face of the new analysis overlapping a named one by more than half
 // takes its name, by hand. It returns the named faces not found again,
 // whose names are still to come (namePending). A face someone has named by
-// hand since keeps that name, and the one kept for it is let go.
-func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, err error) {
+// hand since keeps that name, and the one kept for it is let go. A name
+// goes to its person as they are now, renamed or not; nobody is made: the
+// names of people removed since are returned as lost, their faces left
+// unnamed.
+func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, lost []string, err error) {
 	mine := map[int]bool{} // faces named here
 	for _, gf := range g.Faces {
+		id, err := gf.person(tx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id == 0 {
+			lost = append(lost, gf.Person)
+			continue
+		}
 		o := Face{X1: gf.X1, Y1: gf.Y1, X2: gf.X2, Y2: gf.Y2}
 		best, bestIoU := -1, 0.5
 		for i := range faces {
@@ -245,26 +270,22 @@ func (g Given) nameFaces(tx *sql.Tx, faces []Face) (unnamed []GivenFace, err err
 		if faces[best].PersonID.Valid && faces[best].PersonSource.String == "manual" {
 			continue
 		}
-		id, err := personIn(tx, gf.Person)
-		if err != nil {
-			return nil, err
-		}
 		faces[best].PersonID = sql.NullInt64{Int64: id, Valid: true}
 		faces[best].PersonSource = sql.NullString{String: "manual", Valid: true}
 		faces[best].PersonSim = sql.NullFloat64{}
 		mine[best] = true
 	}
-	return unnamed, nil
+	return unnamed, lost, nil
 }
 
 // namePending names the faces of the photo id, analysed again, that were
 // named by hand before it was deleted and not found when it came back
 // (waits lists what is still to come to a photo). What is still not found
-// goes on waiting.
-func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) error {
+// goes on waiting. It returns the names lost (nameFaces).
+func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) (lost []string, err error) {
 	rows, err := waits.Query(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pending := map[int64]string{}
 	if err := eachRow(rows, func() error {
@@ -276,22 +297,50 @@ func namePending(tx *sql.Tx, waits *sql.Stmt, id int64, faces []Face) error {
 		pending[did] = names
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	for did, names := range pending {
 		var g Given
 		if err := json.Unmarshal([]byte(names), &g.Faces); err != nil {
-			return fmt.Errorf("deleted photo %d: %w", did, err)
+			return nil, fmt.Errorf("deleted photo %d: %w", did, err)
 		}
-		unnamed, err := g.nameFaces(tx, faces)
+		unnamed, gone, err := g.nameFaces(tx, faces)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := setNamesPending(tx, did, id, unnamed); err != nil {
-			return err
+			return nil, err
+		}
+		if err := addNamesLost(tx, did, gone); err != nil {
+			return nil, err
+		}
+		lost = append(lost, gone...)
+	}
+	return lost, nil
+}
+
+// addNamesLost adds to the names the deleted photo did was not given back,
+// their people having been removed.
+func addNamesLost(tx *sql.Tx, did int64, lost []string) error {
+	if len(lost) == 0 {
+		return nil
+	}
+	var was string
+	if err := tx.QueryRow(`SELECT names_lost FROM deleted_photos WHERE id = ?`, did).Scan(&was); err != nil {
+		return err
+	}
+	var all []string
+	if was != "" {
+		if err := json.Unmarshal([]byte(was), &all); err != nil {
+			return fmt.Errorf("deleted photo %d: %w", did, err)
 		}
 	}
-	return nil
+	b, err := json.Marshal(append(all, lost...))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE deleted_photos SET names_lost = ? WHERE id = ?`, string(b), did)
+	return err
 }
 
 // setNamesPending records the named faces of the deleted photo did still
@@ -311,27 +360,32 @@ func setNamesPending(tx *sql.Tx, did, photo int64, unnamed []GivenFace) error {
 	return err
 }
 
-// personIn is the id of the person called name, made if there is none.
-func personIn(tx *sql.Tx, name string) (int64, error) {
+// person is the id of the person the face was named, as they are now: the
+// one with the id kept (and made when that one was), whatever they are
+// called; for a name kept without an id, the one called that. 0 if there
+// is none: removed, merged into another, or (without an id) renamed.
+func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 	var id int64
-	err := tx.QueryRow(`SELECT id FROM people WHERE name = ?`, name).Scan(&id)
+	var err error
+	if gf.PersonID != 0 {
+		err = tx.QueryRow(`SELECT id FROM people WHERE id = ? AND created_at = ?`, gf.PersonID, gf.PersonSince).Scan(&id)
+	} else {
+		err = tx.QueryRow(`SELECT id FROM people WHERE name = ?`, gf.Person).Scan(&id)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		r, err := tx.Exec(`INSERT INTO people (name, created_at) VALUES (?, ?)`, name, time.Now().Unix())
-		if err != nil {
-			return 0, err
-		}
-		return r.LastInsertId()
+		return 0, nil
 	}
 	return id, err
 }
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
 // ratings and stars it had, and marks it restored; unnamed are its named
-// faces not found again, whose names are still to come to it. A judgement
-// an identical catalogued photo holds (the twin it passed to when the
-// photo was deleted; a whole-content fingerprint shows it identical) is
-// not given a second time.
-func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace) error {
+// faces not found again, whose names are still to come to it, lost the
+// names of people removed since. A judgement another, identical catalogued
+// photo holds (the twin it passed to when the photo was deleted; a
+// whole-content fingerprint shows it identical) is not given a second
+// time.
+func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace, lost []string) error {
 	for _, f := range d.Given.Feedback {
 		var rating sql.NullFloat64
 		if f.Rating != nil {
@@ -353,6 +407,9 @@ func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace) er
 		}
 	}
 	if err := setNamesPending(tx, d.ID, id, unnamed); err != nil {
+		return err
+	}
+	if err := addNamesLost(tx, d.ID, lost); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE deleted_photos SET restored_at = ? WHERE id = ?`, time.Now().Unix(), d.ID)

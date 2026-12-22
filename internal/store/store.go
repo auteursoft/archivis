@@ -348,7 +348,9 @@ CREATE TABLE IF NOT EXISTS deleted_photos (
 	-- named faces not found again when it was catalogued again (as in
 	-- given; '' for none), and the photo they are still to come to
 	names_pending        TEXT NOT NULL DEFAULT '',
-	restored_photo       INTEGER NOT NULL DEFAULT 0
+	restored_photo       INTEGER NOT NULL DEFAULT 0,
+	-- names not given back, their people removed since ('' for none)
+	names_lost           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS deleted_photos_fp   ON deleted_photos(fingerprint) WHERE restored_at = 0;
 CREATE INDEX IF NOT EXISTS deleted_photos_path ON deleted_photos(path) WHERE restored_at = 0;
@@ -843,6 +845,9 @@ type Result struct {
 	// AestheticScores holds each aesthetic model's rating of the photo, by
 	// model ID; Photo.Aesthetic is their blend.
 	AestheticScores map[string]float64
+	// NamesLost is filled in by Save for a deleted photo coming back: the
+	// names of its faces left unnamed, their person having been removed.
+	NamesLost []string
 }
 
 // Save writes results in a single transaction, replacing earlier versions of
@@ -880,6 +885,7 @@ func (s *Store) Save(results []*Result) error {
 		p := &r.Photo
 		var back *DeletedPhoto
 		var unnamed []GivenFace // of back's named faces, those not found again
+		r.NamesLost = nil
 		if err := preserveLabels(tx, p.Path, r.Faces); err != nil {
 			return err
 		}
@@ -909,7 +915,7 @@ func (s *Store) Save(results []*Result) error {
 			// a deleted photo that came back with a named face not found:
 			// an analysis with faces may find it now
 			if len(r.Faces) > 0 {
-				if err := namePending(tx, waits, existing, r.Faces); err != nil {
+				if r.NamesLost, err = namePending(tx, waits, existing, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -919,7 +925,7 @@ func (s *Store) Save(results []*Result) error {
 				return err
 			}
 			if back != nil {
-				if unnamed, err = back.Given.nameFaces(tx, r.Faces); err != nil {
+				if unnamed, r.NamesLost, err = back.Given.nameFaces(tx, r.Faces); err != nil {
 					return err
 				}
 			}
@@ -960,7 +966,7 @@ func (s *Store) Save(results []*Result) error {
 			return err
 		}
 		if back != nil {
-			if err := back.restoreOnto(tx, p.ID, unnamed); err != nil {
+			if err := back.restoreOnto(tx, p.ID, unnamed, r.NamesLost); err != nil {
 				return err
 			}
 		}

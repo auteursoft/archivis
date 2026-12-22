@@ -1,10 +1,12 @@
 package indexer
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -616,4 +618,79 @@ func TestRestoreFromSlowStorageByWhereItCameFrom(t *testing.T) {
 			t.Fatalf("says: %s", why)
 		}
 	})
+}
+
+// lockedLog collects what an index run says (its progress is written from
+// more than one goroutine).
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// The index says when a photo comes back without a name it had: the person
+// was removed after it was deleted, and is not made again.
+func TestIndexSaysWhichNamesAreNotGivenBack(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a.jpg")
+	writeJPEG(t, a, 640, 480)
+	st, err := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	layout := Layout{Dir: t.TempDir()}
+	run := func() string {
+		var log lockedLog
+		ix := New(Config{Roots: []string{root}, Workers: 1, MinBytes: 1, Progress: &log}, st, &Engines{}, layout)
+		if err := ix.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return log.String()
+	}
+	run()
+	k, err := st.Lookup(a)
+	if err != nil || k == nil {
+		t.Fatalf("not catalogued: %v", err)
+	}
+	// a face of it, named by hand; then the photo is deleted (its file put
+	// back, as a restore leaves it) and the person removed
+	r, err := st.DB.Exec(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, score, width_px, sharpness, yaw, embedding)
+		VALUES (?, 0, .1, .1, .3, .4, .9, 50, 1, 0, ?)`, k.ID, make([]byte, 1024))
+	if err != nil {
+		t.Fatal(err)
+	}
+	face, _ := r.LastInsertId()
+	ada, err := st.LabelFaces("Ada", []int64{face})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetFlag(0, k.ID, store.FlagDelete)
+	if _, err := st.MovedToDelete(k.ID, a, filepath.Join(t.TempDir(), "a.jpg"), "root"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePerson(ada); err != nil {
+		t.Fatal(err)
+	}
+	said := run()
+	if !strings.Contains(said, a) || !strings.Contains(said, "Ada") || !strings.Contains(said, "left unnamed") {
+		t.Fatalf("the index said:\n%s", said)
+	}
+	if ps, _ := st.People(); len(ps) != 0 {
+		t.Fatalf("made again: %+v", ps)
+	}
+	if ds, _, _ := st.DeletedPhotos(1, 0); len(ds) != 1 || ds[0].State() != "restored" || len(ds[0].NamesLost) != 1 {
+		t.Fatalf("%+v", ds)
+	}
 }

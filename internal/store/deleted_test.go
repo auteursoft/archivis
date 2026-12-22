@@ -413,12 +413,15 @@ func TestOpenUpgradesDeletedPhotos(t *testing.T) {
 	if err != nil || d == nil || d.State() != "deleted" || len(d.Given.Faces) != 1 {
 		t.Fatalf("%+v %v", d, err)
 	}
+	if _, err := st.EnsurePerson("Ada"); err != nil { // its name was kept without the person's number
+		t.Fatal(err)
+	}
 	r := &Result{Photo: Photo{Path: "/pics/a.jpg", Size: 10, MTime: 100, Fingerprint: d.Fingerprint, Version: SchemaVersion}}
 	if err := st.Save([]*Result{r}); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := st.DeletedPhoto(1); d.State() != "restored, names to come" {
-		t.Fatalf("state %s", d.State())
+	if d, _ := st.DeletedPhoto(1); d.State() != "restored, names to come" || len(d.NamesLost) != 0 {
+		t.Fatalf("state %s: %+v", d.State(), d)
 	}
 }
 
@@ -607,5 +610,115 @@ func TestDeletedReturningNotByAnyIdenticalCopy(t *testing.T) {
 		if n := ratingsBy(t, st, "ann"); n != 1 {
 			t.Fatalf("ann has %d ratings", n)
 		}
+	})
+}
+
+// A name comes back to its person, whoever they are called now, and not to
+// a person made anew: one renamed since is not doubled, one removed since
+// does not come back (the face stays unnamed, and the record says so).
+func TestDeletedPhotoNamesGoToTheirPerson(t *testing.T) {
+	// the deleted photo back at its path, its faces found again
+	restore := func(t *testing.T, st *Store, p Photo) *Result {
+		t.Helper()
+		r := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint, Version: SchemaVersion},
+			Faces: []Face{faceAt(0, .1, .1, .3, .4), faceAt(1, .6, .1, .8, .4)}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	people := func(t *testing.T, st *Store) []string {
+		t.Helper()
+		ps, err := st.People()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+	// left unnamed: no face named, nobody made, and the record and the
+	// result say whose name it was
+	unnamed := func(t *testing.T, st *Store, id int64, r *Result, others ...string) {
+		t.Helper()
+		if got := namedIn(t, st, r.Photo.ID); len(got) != 2 || got[0] != "" || got[1] != "" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := people(t, st); len(got) != len(others) || (len(got) == 1 && got[0] != others[0]) {
+			t.Fatalf("people: %q", got)
+		}
+		d, _ := st.DeletedPhoto(id)
+		if d.State() != "restored" || len(d.NamesLost) != 1 || d.NamesLost[0] != "Ada" || len(r.NamesLost) != 1 || r.NamesLost[0] != "Ada" {
+			t.Fatalf("not said: %+v; %q", d, r.NamesLost)
+		}
+	}
+	t.Run("renamed since", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		ada, _ := st.PersonByName("Ada")
+		if err := st.RenamePerson(ada.ID, "Ada Lovelace"); err != nil {
+			t.Fatal(err)
+		}
+		r := restore(t, st, p)
+		if got := namedIn(t, st, r.Photo.ID); got[0] != "Ada Lovelace" || got[1] != "" {
+			t.Fatalf("named: %q", got)
+		}
+		if got := people(t, st); len(got) != 1 {
+			t.Fatalf("people: %q", got)
+		}
+		if d, _ := st.DeletedPhoto(id); d.State() != "restored" || len(d.NamesLost) != 0 || len(r.NamesLost) != 0 {
+			t.Fatalf("%+v", d)
+		}
+	})
+	t.Run("removed since", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		ada, _ := st.PersonByName("Ada")
+		if err := st.DeletePerson(ada.ID); err != nil {
+			t.Fatal(err)
+		}
+		unnamed(t, st, id, restore(t, st, p))
+	})
+	t.Run("removed since, and their number given to another", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		ada, _ := st.PersonByName("Ada")
+		st.DeletePerson(ada.ID)
+		bob, err := st.EnsurePerson("Bob")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bob != ada.ID {
+			t.Skipf("the number was not given again (%d, %d)", ada.ID, bob)
+		}
+		st.DB.Exec(`UPDATE people SET created_at = created_at + 60 WHERE id = ?`, bob) // not in the same second
+		unnamed(t, st, id, restore(t, st, p), "Bob")
+	})
+	t.Run("removed while the name waited for its face", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		none := &Result{Photo: Photo{Path: p.Path, Size: p.Size, MTime: p.MTime, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+		if err := st.Save([]*Result{none}); err != nil {
+			t.Fatal(err)
+		}
+		ada, _ := st.PersonByName("Ada")
+		st.DeletePerson(ada.ID)
+		unnamed(t, st, id, restore(t, st, p))
+	})
+	// kept before the person's number was (by name alone): the person of
+	// that name, if there is one; nobody is made
+	const byName = `{"faces":[{"X1":0.1,"Y1":0.1,"X2":0.3,"Y2":0.4,"Person":"Ada"}]}`
+	t.Run("kept by name, the person there", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		st.DB.Exec(`UPDATE deleted_photos SET given = ? WHERE id = ?`, byName, id)
+		r := restore(t, st, p)
+		if got := namedIn(t, st, r.Photo.ID); got[0] != "Ada" || got[1] != "" {
+			t.Fatalf("named: %q", got)
+		}
+	})
+	t.Run("kept by name, the person renamed", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		st.DB.Exec(`UPDATE deleted_photos SET given = ? WHERE id = ?`, byName, id)
+		ada, _ := st.PersonByName("Ada")
+		st.RenamePerson(ada.ID, "Ada Lovelace")
+		unnamed(t, st, id, restore(t, st, p), "Ada Lovelace")
 	})
 }

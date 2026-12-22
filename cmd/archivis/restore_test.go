@@ -90,3 +90,21 @@ func TestReportRestoresCountsSidecars(t *testing.T) {
 		t.Fatal(b.String())
 	}
 }
+
+// flags deleted says whose names a restored photo was not given back.
+func TestFlagsDeletedSaysNamesNotGivenBack(t *testing.T) {
+	g, root, ids := flagsCatalogue(t)
+	withStore(t, g, func(st *store.Store) {
+		st.SetFlag(0, ids["a.jpg"], store.FlagDelete)
+		if _, err := st.MovedToDelete(ids["a.jpg"], filepath.Join(root, "a.jpg"), "/trash/a.jpg", "root"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB.Exec(`UPDATE deleted_photos SET restored_at = 5, names_lost = '["Ada","Bo"]'`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out, err := captureStdout(t, func() error { return runFlags(g, []string{"deleted"}) })
+	if err != nil || !strings.Contains(out, "; restored\n") || !strings.Contains(out, "not named again (the person was removed after it was deleted): Ada, Bo\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

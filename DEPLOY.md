@@ -1154,7 +1154,10 @@ archivis flags apply               # move it
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds
-    it.
+    it. A name goes back to its person, whatever they are called by then;
+    a person you removed meanwhile is not made again: the face stays
+    unnamed, and the index log, `archivis flags deleted` and the Moved
+    list say so.
   - A file you copy back yourself, anywhere, gets them too: it is known by
     its content. Not while a restore of it is asked for (it is then
     expected at its own place), and not while an identical copy is still

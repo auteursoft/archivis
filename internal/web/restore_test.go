@@ -106,3 +106,20 @@ func TestMovedListSaysNamesAreToCome(t *testing.T) {
 	admin.login("root", testPassword)
 	mustContain(t, "moved list", admin.do("GET", "/admin/flags?list=moved", nil).Body.String(), "restored; 1 named faces not found again yet")
 }
+
+// The Moved list says whose names a restored photo was not given back.
+func TestMovedListSaysNamesNotGivenBack(t *testing.T) {
+	s, cat, root := accountsServer(t)
+	ids := starPhotos(t, cat, 2)
+	cat.Store.SetFlag(root.ID, ids[0], store.FlagDelete)
+	ps, _ := cat.Store.Photos([]int64{ids[0]})
+	if _, err := cat.Store.MovedToDelete(ids[0], ps[0].Path, "/trash"+ps[0].Path, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Store.DB.Exec(`UPDATE deleted_photos SET restored_at = 5, names_lost = '["Ada","Bo"]'`); err != nil {
+		t.Fatal(err)
+	}
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	mustContain(t, "moved list", admin.do("GET", "/admin/flags?list=moved", nil).Body.String(), "not named again (the person was removed after it was deleted): Ada, Bo<")
+}
