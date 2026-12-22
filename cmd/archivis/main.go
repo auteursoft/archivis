@@ -251,6 +251,18 @@ func (g *globals) engines(n need, workers int) (*indexer.Engines, error) {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+// commands is every command by name. The usage above lists each of them
+// (TestUsageListsEveryCommand).
+func commands() map[string]func(*globals, []string) error {
+	return map[string]func(*globals, []string) error{
+		"setup": runSetup, "index": runIndex, "serve": runServe, "search": runSearch,
+		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
+		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
+		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
+		"roots": runRoots, "verify": runVerify,
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
 		fmt.Print(usage)
@@ -262,14 +274,7 @@ func main() {
 		printVersion(os.Stdout)
 		return
 	}
-	cmds := map[string]func(*globals, []string) error{
-		"setup": runSetup, "index": runIndex, "serve": runServe, "search": runSearch,
-		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
-		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
-		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots, "verify": runVerify,
-	}
-	fn, ok := cmds[cmd]
+	fn, ok := commands()[cmd]
 	if cmd == "" {
 		fmt.Print(usage)
 		os.Exit(2)

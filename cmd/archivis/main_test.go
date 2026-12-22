@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/auteursoft/archivis/internal/indexer"
@@ -199,5 +202,49 @@ func TestAestheticChangesWaitForIndex(t *testing.T) {
 	unlock()
 	if err := runAesthetic(g, []string{"use", "eva"}); err != nil {
 		t.Errorf("use after the index: %v", err)
+	}
+}
+
+// The usage lists exactly the commands there are, each on one line as
+// "  NAME  summary", up to the empty line before "Global flags": the
+// documentation site's command reference is generated from these lines
+// (docs/_ext/includes.py), and stops the build at one it cannot read.
+func TestUsageListsEveryCommand(t *testing.T) {
+	_, rest, ok := strings.Cut(usage, "\nCommands:\n")
+	if !ok {
+		t.Fatal(`the usage has no "Commands:" line`)
+	}
+	block, after, ok := strings.Cut(rest, "\n\n")
+	if !ok || !strings.HasPrefix(after, "Global flags") {
+		t.Fatalf(`the commands do not end with an empty line and "Global flags": %q`, after)
+	}
+	line := regexp.MustCompile(`^  (\S+)\s{2,}\S.*$`)
+	listed := map[string]bool{}
+	for _, l := range strings.Split(block, "\n") {
+		m := line.FindStringSubmatch(l)
+		if m == nil {
+			t.Errorf(`not "  NAME  summary" on one line: %q`, l)
+			continue
+		}
+		if listed[m[1]] {
+			t.Errorf("%s is listed twice", m[1])
+		}
+		listed[m[1]] = true
+	}
+	var missing, unknown []string
+	for name := range commands() {
+		if !listed[name] {
+			missing = append(missing, name)
+		}
+	}
+	for name := range listed {
+		if commands()[name] == nil {
+			unknown = append(unknown, name)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(unknown)
+	if len(missing) > 0 || len(unknown) > 0 {
+		t.Errorf("commands missing from the usage: %v; listed there but no command: %v", missing, unknown)
 	}
 }

@@ -50,3 +50,7 @@ __pycache__/
 # OS
 .DS_Store
 ._*
+
+# The documentation site, built locally (docs/project/these-pages.md)
+docs/_build/
+.venv/
