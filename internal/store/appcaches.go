@@ -66,7 +66,7 @@ type AppCacheCleanup struct {
 	Removed       int // copies removed
 	LabelsMoved   int // manual face names moved to the twin
 	FeedbackMoved int // aesthetic judgements moved to the twin
-	Kept          int // copies kept: no twin, and either hand-named faces or ratings on them, or the only copy of a Photos library photo
+	Kept          int // copies kept: no twin, and hand-named faces, ratings, stars or a place in a set on them, or the only copy of a Photos library photo
 }
 
 const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
@@ -76,9 +76,9 @@ const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
 // in the library), and iPhoto, Aperture and Capture One caches. Each copy's
 // twin is looked for (the same perceptual hash, or a photo taken within a
 // second by the same camera that looks alike) outside any cache; manual
-// face names, aesthetic judgements and places in sets move to it, and the
-// copy goes. A copy without a twin goes too, unless it holds hand-named
-// faces, ratings or a place in a set, or it is in a Photos library (it may be a photo's only copy, its
+// face names, aesthetic judgements, stars and places in sets move to it, and
+// the copy goes. A copy without a twin goes too, unless it holds hand-named
+// faces, ratings, stars or a place in a set, or it is in a Photos library (it may be a photo's only copy, its
 // original kept in iCloud): those stay, and are reported. Once nothing is
 // left, later runs do nothing.
 func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
@@ -135,7 +135,8 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 					var personal int
 					if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM faces WHERE photo_id = ? AND person_source = 'manual')
 						+ (SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ?)
-						+ (SELECT COUNT(*) FROM set_photos WHERE photo_id = ?)`, c.id, c.id, c.id).Scan(&personal); err != nil {
+						+ (SELECT COUNT(*) FROM stars WHERE photo_id = ?)
+						+ (SELECT COUNT(*) FROM set_photos WHERE photo_id = ?)`, c.id, c.id, c.id, c.id).Scan(&personal); err != nil {
 						return err
 					}
 					if lib, _ := libraryParts(c.path); personal > 0 || lib != "" {
@@ -167,8 +168,12 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 						res.Kept++
 						continue
 					}
-					// the copy goes: its places in sets are its twin's now (not
-					// before, or a set would hold a kept copy and its twin both)
+					// the copy goes: its stars and places in sets are its twin's
+					// now (not before, or a set would hold a kept copy and its
+					// twin both)
+					if _, err := moveStars(tx, c.id, twin); err != nil {
+						return err
+					}
 					if err := moveSetPlaces(tx, c.id, twin); err != nil {
 						return err
 					}

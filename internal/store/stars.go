@@ -61,6 +61,18 @@ func (s *Store) Starred(user int64, ids []int64) (map[int64]bool, error) {
 	return out, nil
 }
 
+// moveStars stars photo to for every account that starred photo from, as
+// prune and the clean-ups do before removing a copy for the photo it
+// copies, and returns how many stars that added.
+func moveStars(tx *sql.Tx, from, to int64) (int, error) {
+	r, err := tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) SELECT user_id, ?, at FROM stars WHERE photo_id = ?`, to, from)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := r.RowsAffected()
+	return int(n), nil
+}
+
 // StarCount is how many photos user has starred.
 func (s *Store) StarCount(user int64) (int, error) {
 	var n int

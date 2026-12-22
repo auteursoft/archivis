@@ -135,3 +135,93 @@ func TestUnstarMissingPhoto(t *testing.T) {
 		t.Fatalf("unstarring a photo never starred: %v", err)
 	}
 }
+
+// A star is something a person gave a photo: the nightly clean-ups hand a
+// removed copy's stars to the photo it copies (each account's own), keep a
+// cache copy with no twin that is starred, and leave a star on a copy that
+// stays for another reason where it is.
+func TestCleanupsKeepStars(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	face := Face{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: []byte{1}}
+	mk := func(path string, hash uint64, at int64, faces ...Face) *Result {
+		return &Result{Photo: Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: hash, TakenAt: at,
+			CameraModel: "Z 8", FaceCount: len(faces), Version: SchemaVersion}, Faces: faces}
+	}
+	lib := "/Users/sean/Pictures/Photos Library.photoslibrary"
+	const u1 = "AAAA1111-0000-4000-8000-000000000001"
+	orig := mk("/Shoots/Weddings.cocatalog/Originals/2024/IMG_1.NEF", 0xF0F0, 1_700_000_000)
+	thumb := mk("/Shoots/Weddings.cocatalog/Cache/Thumbnails/IMG_1.jpg", 0xF0F0^0b111, 1_700_000_000)
+	proxy := mk("/Sessions/Smith/Capture/CaptureOne/Cache/Proxies/IMG_9.jpg", 0x1234, 0) // no twin
+	plain := mk("/Sessions/Smith/Capture/CaptureOne/Cache/Proxies/IMG_8.jpg", 0x4321, 0) // no twin, no star
+	noFaces := mk("/Shoots/A.cocatalog/Originals/IMG_2.NEF", 0x0F0F, 1_700_000_100)
+	named := mk("/Shoots/A.cocatalog/Cache/Thumbnails/IMG_2.jpg", 0x0F0F, 1_700_000_100, face) // its name can't move: it stays
+	libOrig := mk(lib+"/originals/A/"+u1+".heic", 0x9999, 0)
+	libCopy := mk(lib+"/resources/derivatives/A/"+u1+"_1_105_c.jpeg", 0x9999, 0)
+	if err := st.Save([]*Result{orig, thumb, proxy, plain, noFaces, named, libOrig, libCopy}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LabelFaces("Ada", []int64{named.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	alice, bob := mustUser(t, st, "alice", RoleEditor), mustUser(t, st, "bob", RoleViewer)
+	star := func(user int64, rs ...*Result) {
+		t.Helper()
+		for _, r := range rs {
+			if err := st.SetStar(user, r.Photo.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	star(alice, thumb, proxy, named, libCopy)
+	star(bob, thumb, orig, libCopy) // bob starred the copy and the photo it copies
+	if _, err := st.CleanPhotosLibraries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CleanAppCaches(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	all := []*Result{orig, thumb, proxy, plain, noFaces, named, libOrig, libCopy}
+	var ids []int64
+	for _, r := range all {
+		ids = append(ids, r.Photo.ID)
+	}
+	exists := func(r *Result) bool {
+		var n int
+		st.DB.QueryRow(`SELECT COUNT(*) FROM photos WHERE id = ?`, r.Photo.ID).Scan(&n)
+		return n == 1
+	}
+	for _, c := range []struct {
+		name string
+		r    *Result
+		want bool
+	}{{"the cache copy with a twin", thumb, false}, {"the starred cache copy with no twin", proxy, true},
+		{"the cache copy with no twin and no star", plain, false}, {"the copy whose name can't move", named, true},
+		{"the library copy", libCopy, false}} {
+		if exists(c.r) != c.want {
+			t.Errorf("%s: catalogued %v, want %v", c.name, !c.want, c.want)
+		}
+	}
+	for _, u := range []struct {
+		name string
+		id   int64
+		want []*Result
+	}{{"alice", alice, []*Result{orig, proxy, named, libOrig}}, {"bob", bob, []*Result{orig, libOrig}}} {
+		got, err := st.Starred(u.id, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int64]bool{}
+		for _, r := range u.want {
+			want[r.Photo.ID] = true
+		}
+		for _, r := range all {
+			if got[r.Photo.ID] != want[r.Photo.ID] {
+				t.Errorf("%s: %s starred %v, want %v", u.name, r.Photo.Path, got[r.Photo.ID], want[r.Photo.ID])
+			}
+		}
+	}
+}

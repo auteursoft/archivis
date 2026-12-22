@@ -599,12 +599,11 @@ func moveToTwin(tx *sql.Tx, path string, gone map[string]bool, res *PruneResult)
 	}
 	m, _ := r.RowsAffected()
 	res.RatingsMoved += int(m)
-	r, err = tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) SELECT user_id, ?, at FROM stars WHERE photo_id = ?`, twin, id)
+	stars, err := moveStars(tx, id, twin)
 	if err != nil {
 		return err
 	}
-	m, _ = r.RowsAffected()
-	res.StarsMoved += int(m)
+	res.StarsMoved += stars
 	// and its place in the sets it was in
 	return moveSetPlaces(tx, id, twin)
 }
