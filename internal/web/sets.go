@@ -14,8 +14,9 @@ import (
 // Sets: photos people put together by hand, from any folder. Anyone
 // signed in makes and fills their own (viewers too, as with stars); a set
 // is private until its owner shares it; admins see and may change every
-// set. Visibility is checked here, on every request: the role rule only
-// says who may post at all.
+// set. A set made before accounts is no account's: everyone sees it and
+// admins change it. Visibility is checked here, on every request: the role
+// rule only says who may post at all.
 
 // setViewer is who asks.
 func (s *Server) setViewer(r *http.Request) store.SetViewer {
@@ -28,7 +29,8 @@ func (s *Server) setViewer(r *http.Request) store.SetViewer {
 }
 
 // addToSet is the form that adds the photos on a page to one of the
-// viewer's sets, or to a new one.
+// viewer's sets (for an admin, also those from before accounts), or to a
+// new one.
 type addToSet struct {
 	Sets []store.Set
 	IDs  []int64
@@ -53,6 +55,7 @@ func (s *Server) addToSetForm(r *http.Request, d *browseData) *addToSet {
 
 type setsData struct {
 	Mine, Shared, Others []store.Set // others: other accounts' private sets, for admins
+	Unowned              []store.Set // made before accounts: no account's, seen by everyone
 	Accounts             bool
 }
 
@@ -62,8 +65,10 @@ func (s *Server) handleSets(w http.ResponseWriter, r *http.Request) {
 	d := &setsData{Accounts: v.Accounts}
 	for _, x := range sets {
 		switch {
-		case !v.Accounts || x.Owner == v.User:
+		case v.Owns(&x):
 			d.Mine = append(d.Mine, x)
+		case v.Unowned(&x):
+			d.Unowned = append(d.Unowned, x)
 		case x.Shared:
 			d.Shared = append(d.Shared, x)
 		default:
@@ -82,6 +87,7 @@ type setData struct {
 	Set     store.Set
 	CanEdit bool
 	Mine    bool // the viewer's own
+	Unowned bool // no account's: made before accounts, seen by everyone
 	Edit    bool // choosing photos to take out
 }
 
@@ -120,7 +126,7 @@ func (s *Server) handleSet(w http.ResponseWriter, r *http.Request) {
 		p.Params["source"] = "all" // the form shows what the page shows
 	}
 	p.Params["reset"] = path
-	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: !v.Accounts || x.Owner == v.User,
+	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: v.Owns(x), Unowned: v.Unowned(x),
 		Edit: r.URL.Query().Get("edit") == "1"}
 	d.browseData = s.browse(r, p, f, text, path, -1)
 	if !d.CanEdit {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,12 +22,16 @@ interface's Sets page). On the server you see and change every set.
   sets share SET on|off        show it to everyone, or only its owner
   sets rename SET NAME
   sets delete SET              (its photos stay catalogued)
+  sets give SET --user NAME    hand it to an account: it is theirs from
+                               then on, private unless it is shared
 SET is a set's number (from sets) or its name. archivis list --set SET and
-archivis export --set SET list or copy its photos.`
+archivis export --set SET list or copy its photos.
+A set made before the first account is no account's: everyone sees it,
+admins change it, and sets give hands it to an account.`
 
 func runSets(g *globals, args []string) error {
 	fs := newFlagSet("sets", setsHelp)
-	user := fs.String("user", "", "create: the account the set belongs to")
+	user := fs.String("user", "", "create, give: the account the set belongs to")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
@@ -61,6 +66,10 @@ func setsCmd(st *store.Store, pos []string, user string, out io.Writer) error {
 		if len(sets) == 0 {
 			fmt.Fprintln(out, "no sets yet (archivis sets create NAME, or the web interface's Sets page)")
 		}
+		accounts, err := st.HasUsers()
+		if err != nil {
+			return err
+		}
 		for _, x := range sets {
 			owner := x.OwnerName
 			if owner == "" {
@@ -69,6 +78,11 @@ func setsCmd(st *store.Store, pos []string, user string, out io.Writer) error {
 			sharing := "private"
 			if x.Shared {
 				sharing = "shared"
+			}
+			if accounts && x.Owner == 0 {
+				// made before accounts: seen by everyone whatever it says
+				owner = "no account's: everyone sees it (archivis sets give " + strconv.FormatInt(x.ID, 10) + " --user NAME)"
+				sharing += " once given"
 			}
 			fmt.Fprintf(out, "%4d  %-30s %6d photos  %s, %s\n", x.ID, x.Name, x.Count, owner, sharing)
 		}
@@ -117,6 +131,36 @@ func setsCmd(st *store.Store, pos []string, user string, out io.Writer) error {
 			return err
 		}
 		return st.RenameSet(x.ID, pos[2])
+	case pos[0] == "give" && len(pos) == 2:
+		x, err := findSet(st, pos[1])
+		if err != nil {
+			return err
+		}
+		if user == "" {
+			return fmt.Errorf("give the account the set goes to: --user NAME")
+		}
+		owner, err := setOwner(st, user)
+		if err != nil {
+			return err
+		}
+		if err := st.GiveSet(x.ID, owner); errors.Is(err, store.ErrSetNameTaken) {
+			return fmt.Errorf("%s already has a set called %q: rename one of them first (archivis sets rename)", user, x.Name)
+		} else if err != nil {
+			return err
+		}
+		was := "no account's"
+		if x.OwnerName != "" {
+			was = x.OwnerName + "'s"
+		}
+		if y, err := st.Set(x.ID); err == nil && y != nil {
+			user = y.OwnerName // as the account spells it
+		}
+		now := "shared with everyone"
+		if !x.Shared {
+			now = "private (archivis sets share " + strconv.FormatInt(x.ID, 10) + " on shows it to everyone)"
+		}
+		fmt.Fprintf(out, "set %d (%s) is %s's now, and %s; it was %s\n", x.ID, x.Name, user, now, was)
+		return nil
 	case pos[0] == "delete" && len(pos) == 2:
 		x, err := findSet(st, pos[1])
 		if err != nil {
@@ -128,7 +172,7 @@ func setsCmd(st *store.Store, pos []string, user string, out io.Writer) error {
 		fmt.Fprintf(out, "deleted set %d (%s); its photos stay catalogued\n", x.ID, x.Name)
 		return nil
 	}
-	return fmt.Errorf("usage: sets [list] | create NAME [--user ACCOUNT] | add SET ID... | remove SET ID... | share SET on|off | rename SET NAME | delete SET")
+	return fmt.Errorf("usage: sets [list] | create NAME [--user ACCOUNT] | add SET ID... | remove SET ID... | share SET on|off | rename SET NAME | delete SET | give SET --user ACCOUNT")
 }
 
 // setOwner is the account a set made on the server belongs to: the one

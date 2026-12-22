@@ -40,7 +40,7 @@ Commands:
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
   people       list | add NAME FACE_ID... | match | rename | merge | delete
-  sets         photos put together by hand: list | create | add | remove | share
+  sets         photos put together by hand: list | create | add | remove | share | give
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist

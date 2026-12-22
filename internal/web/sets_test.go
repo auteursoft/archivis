@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/auteursoft/archivis/internal/auth"
 	"github.com/auteursoft/archivis/internal/store"
 )
 
@@ -322,5 +323,70 @@ func TestNewSetNameWinsOverTheChosenSet(t *testing.T) {
 	}
 	if x, _ := cat.Store.Set(book); x.Count != 1 {
 		t.Fatalf("after the refusal the set holds %d", x.Count)
+	}
+}
+
+// A set made before the first account is everyone's to see once there are
+// accounts, and the admins' to change and to add to; its pages say whose
+// it is.
+func TestSetsFromBeforeAccountsOnTheWeb(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	ids := starPhotos(t, cat, 2)
+	old, err := cat.Store.CreateSet(0, "Old picks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Store.AddToSet(old, 0, ids[:1]); err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := auth.HashPassword(testPassword)
+	if _, err := cat.Store.CreateUser("root", store.RoleAdmin, hash); err != nil {
+		t.Fatal(err)
+	}
+	vi, _ := signIn(t, s, cat, "vi", store.RoleViewer)
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	set := fmt.Sprintf("/set/%d", old)
+	option := fmt.Sprintf(`<option value="%d">Old picks</option>`, old)
+	photo := fmt.Sprintf("/photo/%d", ids[0])
+
+	// another account: sees it, listed with the shared ones; can't change it
+	list := vi.do("GET", "/sets", nil).Body.String()
+	mustContain(t, "a viewer's sets", list, "Old picks", "From before accounts")
+	page := vi.do("GET", set, nil)
+	if page.Code != 200 || strings.Contains(page.Body.String(), "Change this set") {
+		t.Fatalf("a viewer on the set's page: %d (or it offered changes)", page.Code)
+	}
+	if strings.Contains(page.Body.String(), "private") {
+		t.Error("a set everyone sees is called private")
+	}
+	if rec := vi.do("POST", set+"/add", formIDs(ids[1])); rec.Code != http.StatusForbidden {
+		t.Fatalf("a viewer added to it: %d", rec.Code)
+	}
+	if strings.Contains(vi.do("GET", "/", nil).Body.String(), option) {
+		t.Error("the add form offers a viewer a set they can't change")
+	}
+	body := vi.do("GET", photo, nil).Body.String()
+	mustContain(t, "a viewer's photo page", body, `<a href="`+set+`"`)
+	if strings.Contains(body, `title="&#39;s set"`) || strings.Contains(body, `action="`+set+`/`) {
+		t.Error("a viewer's photo page: a set of no one's, or buttons to change it")
+	}
+
+	// an admin: changes it, and the forms offer it
+	list = admin.do("GET", "/sets", nil).Body.String()
+	mustContain(t, "an admin's sets", list, "Old picks", "From before accounts")
+	if strings.Contains(list, "Others' private sets") {
+		t.Error("an admin's list calls it another's private set")
+	}
+	mustContain(t, "an admin on the set's page", admin.do("GET", set, nil).Body.String(), "Change this set", "archivis sets give")
+	mustContain(t, "an admin's add form", admin.do("GET", "/", nil).Body.String(), option)
+	mustContain(t, "an admin's photo page", admin.do("GET", fmt.Sprintf("/photo/%d", ids[1]), nil).Body.String(), `action="`+set+`/add"`)
+	f := formIDs(ids[1])
+	f.Set("set", fmt.Sprint(old))
+	if rec := admin.do("POST", "/sets/add", f); rec.Code != http.StatusSeeOther {
+		t.Fatalf("an admin added to it: %d", rec.Code)
+	}
+	if x, _ := cat.Store.Set(old); x.Count != 2 {
+		t.Fatalf("after the admin added: %d photos", x.Count)
 	}
 }

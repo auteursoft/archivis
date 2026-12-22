@@ -436,3 +436,57 @@ func TestSetIDsNotReusedInAnOldCatalogue(t *testing.T) {
 		t.Fatal("a deleted set's photos stayed (no cascade after the rebuild)")
 	}
 }
+
+// A set made before the first account (no account's, owner 0) is not
+// stranded once there are accounts: everyone sees it, as a shared one;
+// admins change it, and it is among the sets they add photos to; no one
+// else's own.
+func TestSetsFromBeforeAccounts(t *testing.T) {
+	st, ps := flagFixture(t, 1)
+	old, err := st.CreateSet(0, "Old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddToSet(old, 0, []int64{ps[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	alice := mustUser(t, st, "alice", RoleEditor)
+	root := mustUser(t, st, "root", RoleAdmin)
+	A := SetViewer{User: alice, Accounts: true}
+	R := SetViewer{User: root, Admin: true, Accounts: true}
+	x, err := st.Set(old)
+	if err != nil || x == nil {
+		t.Fatal(x, err)
+	}
+	has := func(xs []Set, err error) bool {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range xs {
+			if x.ID == old {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range []struct {
+		name            string
+		v               SetViewer
+		see, edit, adds bool
+	}{{"an account", A, true, false, false}, {"an admin", R, true, true, true},
+		{"no account, with accounts", SetViewer{Accounts: true}, true, false, false}} {
+		if c.v.CanSee(x) != c.see || c.v.CanEdit(x) != c.edit {
+			t.Errorf("%s: sees it %v, changes it %v; want %v, %v", c.name, c.v.CanSee(x), c.v.CanEdit(x), c.see, c.edit)
+		}
+		if got := has(st.VisibleSets(c.v)); got != c.see {
+			t.Errorf("%s: listed %v, want %v", c.name, got, c.see)
+		}
+		if got := has(st.SetsWithPhoto(ps[0].ID, c.v)); got != c.see {
+			t.Errorf("%s: listed with its photo %v, want %v", c.name, got, c.see)
+		}
+		if got := has(st.OwnSets(c.v)); got != c.adds {
+			t.Errorf("%s: among the sets to add to %v, want %v", c.name, got, c.adds)
+		}
+	}
+}

@@ -1089,6 +1089,13 @@ and screenshots put in a set show unless the filter hides them).
   own) and can change any: share or unshare, rename, change, delete.
   Viewers can make sets too, as with stars. Without accounts, everyone the
   server admits sees and changes every set.
+- **Sets made before accounts:** a set made before the first account was
+  created is no account's. Once there are accounts, everyone still sees it
+  (the Sets page lists it under **From before accounts**), admins change
+  it, and the forms that add photos offer it to admins only. To hand one
+  to an account, run `archivis sets give SET --user NAME` on the server:
+  it is theirs from then on, and private unless it was shared (`archivis
+  sets share SET on` shows it to everyone again).
 - A photo deleted from its folder that has an identical copy still
   catalogued passes its place in sets to that copy, like names and stars.
 
@@ -1099,6 +1106,7 @@ archivis sets                                   # every set: number, name, photo
 archivis sets create "Book picks" --user alice  # (--user only with accounts: its owner)
 archivis sets add "Book picks" 1234 5678        # photo ids, as archivis list --format csv shows them
 archivis sets share "Book picks" on
+archivis sets give "Old picks" --user alice     # hand a set to an account (one made before accounts, say)
 archivis export --set "Book picks" --copy ~/Desktop/book   # the set's photos, from every collection
 ```
 

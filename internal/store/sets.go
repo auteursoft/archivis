@@ -13,7 +13,9 @@ import (
 // Each belongs to the account that made it, and is private to it until its
 // owner shares it; a shared set is seen by everyone. Admins see every set
 // and may change any. Without accounts there is one owner, everyone (0),
-// and every set is everyone's.
+// and every set is everyone's. A set made then is no account's once there
+// are accounts: everyone still sees it, as a shared one, admins change it,
+// and GiveSet hands it to an account.
 
 // Set is a set of photos, with how many it holds and its best photo.
 type Set struct {
@@ -36,16 +38,29 @@ type SetViewer struct {
 	Accounts bool // the catalogue has accounts
 }
 
-// CanSee reports whether v may see the set: their own, a shared one, any
-// for an admin, all without accounts.
+// Owns reports whether the set is v's own: the one their account made, or
+// was given; all without accounts. A set from before accounts is no
+// account's.
+func (v SetViewer) Owns(s *Set) bool {
+	return s != nil && (!v.Accounts || (s.Owner != 0 && s.Owner == v.User))
+}
+
+// Unowned reports whether the set is no account's though there are
+// accounts: it was made before the first one.
+func (v SetViewer) Unowned(s *Set) bool {
+	return s != nil && v.Accounts && s.Owner == 0
+}
+
+// CanSee reports whether v may see the set: their own, a shared one, one
+// from before accounts, any for an admin, all without accounts.
 func (v SetViewer) CanSee(s *Set) bool {
-	return s != nil && (!v.Accounts || s.Owner == v.User || s.Shared || v.Admin)
+	return v.Owns(s) || (s != nil && (s.Shared || s.Owner == 0 || v.Admin))
 }
 
 // CanEdit reports whether v may change the set: their own, any for an
 // admin, all without accounts.
 func (v SetViewer) CanEdit(s *Set) bool {
-	return s != nil && (!v.Accounts || s.Owner == v.User || v.Admin)
+	return v.Owns(s) || (s != nil && v.Admin)
 }
 
 // MaxSetName is the longest set name, in bytes.
@@ -136,23 +151,25 @@ func (s *Store) SetByName(owner int64, name string) (*Set, error) {
 	return &xs[0], nil
 }
 
-// VisibleSets lists the sets v may see: their own first, then the others,
-// each most recently changed first.
+// VisibleSets lists the sets v may see (CanSee): their own first, then the
+// others, each most recently changed first.
 func (s *Store) VisibleSets(v SetViewer) ([]Set, error) {
-	return s.querySets(`WHERE ? = 0 OR s.owner_id = ? OR s.shared = 1 OR ? = 1
+	return s.querySets(`WHERE ? = 0 OR s.owner_id = ? OR s.shared = 1 OR s.owner_id = 0 OR ? = 1
 		ORDER BY s.owner_id != ?, s.updated_at DESC, s.id DESC`, v.Accounts, v.User, v.Admin, v.User)
 }
 
-// OwnSets lists v's own sets (all of them, without accounts), most
-// recently changed first: those photos are added to from other pages.
+// OwnSets lists the sets photos are added to from other pages, most
+// recently changed first: v's own (all of them, without accounts) and,
+// for an admin, those from before accounts, which are no account's.
 func (s *Store) OwnSets(v SetViewer) ([]Set, error) {
-	return s.querySets(`WHERE ? = 0 OR s.owner_id = ? ORDER BY s.updated_at DESC, s.id DESC`, v.Accounts, v.User)
+	return s.querySets(`WHERE ? = 0 OR (s.owner_id = ? AND s.owner_id != 0) OR (s.owner_id = 0 AND ? = 1)
+		ORDER BY s.updated_at DESC, s.id DESC`, v.Accounts, v.User, v.Admin)
 }
 
 // SetsWithPhoto lists the sets v may see that hold the photo.
 func (s *Store) SetsWithPhoto(photo int64, v SetViewer) ([]Set, error) {
 	return s.querySets(`WHERE s.id IN (SELECT set_id FROM set_photos WHERE photo_id = ?)
-		AND (? = 0 OR s.owner_id = ? OR s.shared = 1 OR ? = 1)
+		AND (? = 0 OR s.owner_id = ? OR s.shared = 1 OR s.owner_id = 0 OR ? = 1)
 		ORDER BY s.owner_id != ?, s.name COLLATE NOCASE`, photo, v.Accounts, v.User, v.Admin, v.User)
 }
 
@@ -180,6 +197,26 @@ func (s *Store) RenameSet(id int64, name string) error {
 func (s *Store) ShareSet(id int64, shared bool) error {
 	_, err := s.DB.Exec(`UPDATE sets SET shared = ?, updated_at = ? WHERE id = ?`, shared, time.Now().Unix(), id)
 	return err
+}
+
+// ErrSetNameTaken: the account a set would go to has one of its name.
+var ErrSetNameTaken = errors.New("that account already has a set of that name")
+
+// GiveSet hands a set to the account owner: one made before accounts, or
+// another account's. Whether it is shared stays as it was.
+func (s *Store) GiveSet(id, owner int64) error {
+	r, err := s.DB.Exec(`UPDATE sets SET owner_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+		owner, time.Now().Unix(), id, owner)
+	if isUnique(err) {
+		return ErrSetNameTaken
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return errors.New("no such set, or no such account")
+	}
+	return nil
 }
 
 // DeleteSet deletes a set (its photos stay catalogued).

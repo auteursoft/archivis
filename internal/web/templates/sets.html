@@ -10,6 +10,7 @@
 {{if .Accounts}}<h2>Yours</h2>{{end}}
 {{template "setgrid" .Mine}}
 {{if .Shared}}<h2>Shared with everyone</h2>{{template "setgrid" .Shared}}{{end}}
+{{if .Unowned}}<h2>From before accounts <small>(no account's: everyone sees them, and admins change them)</small></h2>{{template "setgrid" .Unowned}}{{end}}
 {{if .Others}}<h2>Others' private sets <small>(you see them as an admin)</small></h2>{{template "setgrid" .Others}}{{end}}
 </div>
 {{end}}
