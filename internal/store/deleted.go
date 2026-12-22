@@ -586,15 +586,51 @@ func (s *Store) SetDeletedGone(id, at int64) error {
 // gone before the time given, and returns how many. One with a restore
 // under way (asked back, or moved back and not catalogued again yet) is
 // kept, and so is one restored with names still to come, while its photo
-// is catalogued.
-func (s *Store) ForgetDeletedGoneBefore(before int64) (int, error) {
-	r, err := s.DB.Exec(`DELETE FROM deleted_photos WHERE gone_at > 0 AND gone_at < ? AND names_pending = ''
-		AND (restored_at > 0 OR (restore_requested_at = 0 AND moved_back_at = 0))`, before)
+// is catalogued. Those of hold are kept too: whether their files are still
+// gone could not be told just now.
+func (s *Store) ForgetDeletedGoneBefore(before int64, hold ...int64) (int, error) {
+	const which = `gone_at > 0 AND gone_at < ? AND names_pending = ''
+		AND (restored_at > 0 OR (restore_requested_at = 0 AND moved_back_at = 0))`
+	if len(hold) == 0 {
+		r, err := s.DB.Exec(`DELETE FROM deleted_photos WHERE `+which, before)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := r.RowsAffected()
+		return int(n), nil
+	}
+	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
 	}
-	n, _ := r.RowsAffected()
-	return int(n), nil
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM deleted_photos WHERE `+which, before)
+	if err != nil {
+		return 0, err
+	}
+	held := make(map[int64]bool, len(hold))
+	for _, id := range hold {
+		held[id] = true
+	}
+	var ids []int64
+	if err := eachRow(rows, func() error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if !held[id] {
+			ids = append(ids, id)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM deleted_photos WHERE id = ?`, id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), tx.Commit()
 }
 
 // rowIter is what eachRow needs of *sql.Rows.

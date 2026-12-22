@@ -554,8 +554,10 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 // those gone longer than store.KeepDeleted: until then a copy put back by
 // hand still gets it back. Only while the location is ready (a drive not
 // mounted is not an emptied folder), and only for files in it now (a past
-// location's can't be told); a restore under way is never forgotten. It
-// returns how many were forgotten.
+// location's can't be told); a restore under way is never forgotten, nor a
+// photo whose file can't be looked for now (a lookup that fails otherwise
+// than "not there"), though it was found gone before. It returns how many
+// were forgotten.
 func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 	loc := st.FlagLocation(store.FlagDelete)
 	if loc.Dir == "" || FlagDirProblem(st, loc) != nil {
@@ -565,24 +567,34 @@ func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// found gone before, and now it can't be told whether they still are:
+	// kept, however long ago that was
+	var hold []int64
 	for _, d := range ds {
 		if !store.InDir(d.DeletedPath, loc.Dir) {
 			continue
 		}
-		_, err := os.Lstat(d.DeletedPath)
+		_, err := lstatDeleted(d.DeletedPath)
 		switch {
 		case err == nil && d.GoneAt != 0:
 			err = st.SetDeletedGone(d.ID, 0) // back again
 		case os.IsNotExist(err) && d.GoneAt == 0:
 			err = st.SetDeletedGone(d.ID, now.Unix())
+		case err != nil && !os.IsNotExist(err):
+			// no access, an I/O error, a folder replaced by a file: the
+			// lookup tells nothing
+			if d.GoneAt != 0 {
+				hold = append(hold, d.ID)
+			}
+			err = nil
 		default:
-			err = nil // as it was, or can't be told
+			err = nil // as it was
 		}
 		if err != nil {
 			return 0, err
 		}
 	}
-	return st.ForgetDeletedGoneBefore(now.Add(-store.KeepDeleted).Unix())
+	return st.ForgetDeletedGoneBefore(now.Add(-store.KeepDeleted).Unix(), hold...)
 }
 
 // sourceFolderThere reports whether the folder a photo's file was in can

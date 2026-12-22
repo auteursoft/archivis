@@ -958,3 +958,110 @@ func TestApplyFlagsSaysWhatReadsAChangedFileAgain(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// A deleted photo's record is forgotten only when its file is known gone:
+// a lookup in the delete location that fails otherwise than "not there"
+// (no access, an I/O error) tells nothing, however long ago the file was
+// first found gone. The record is kept until the lookup answers.
+func TestForgetGoneDeletedNotWhenTheLookupFails(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("a.jpg")
+	if err := f.st.CancelRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt != now.Unix() {
+		t.Fatalf("not found gone: %+v", d)
+	}
+	old := lstatDeleted
+	t.Cleanup(func() { lstatDeleted = old })
+	lstatDeleted = func(p string) (os.FileInfo, error) {
+		if p == gone {
+			return nil, &os.PathError{Op: "lstat", Path: p, Err: syscall.EIO}
+		}
+		return old(p)
+	}
+	later := now.Add(store.KeepDeleted + time.Hour)
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 0 {
+		t.Fatalf("forgotten though the lookup failed: %d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt != now.Unix() {
+		t.Fatalf("its record after a lookup that failed: %+v", d)
+	}
+	// and flags apply, which forgets, keeps it too
+	if a := f.apply(FlagApplyOptions{}); a.Forgotten != 0 {
+		t.Fatalf("%+v", a)
+	}
+	lstatDeleted = old
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 1 {
+		t.Fatalf("once the lookup answers: %d %v", n, err)
+	}
+}
+
+// A photo is moved back only from the delete location itself, through real
+// folders: with a folder there replaced by a link, the file it leads to is
+// not the deleted copy, whatever its content, and is left where it is.
+func TestRestoreNotThroughALinkInTheDeleteLocation(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	_, gone := f.deleteAndAsk("2024/a.jpg")
+	outside := realTempDir(t)
+	fi, _ := os.Stat(gone)
+	theirs := filepath.Join(outside, "a.jpg")
+	os.WriteFile(theirs, []byte("aaaa"), 0o644)
+	os.Chtimes(theirs, fi.ModTime(), fi.ModTime())
+	folder := filepath.Dir(gone)
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	for _, o := range []FlagApplyOptions{{DryRun: true}, {}} {
+		a := f.apply(o)
+		if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "is a link or a file, not a folder") {
+			t.Fatalf("%+v: %+v", o, a.Restores)
+		}
+		if !exists(theirs) || exists(f.src("2024/a.jpg")) {
+			t.Fatalf("%+v: a file outside the delete location was moved", o)
+		}
+	}
+	// the deleted copy itself replaced by a link is not it either
+	os.Remove(folder)
+	os.MkdirAll(folder, 0o755)
+	if err := os.Symlink(theirs, gone); err != nil {
+		t.Fatal(err)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || !exists(theirs) || exists(f.src("2024/a.jpg")) {
+		t.Fatalf("through a link in place of the file: %+v", a.Restores)
+	}
+}
+
+// Nor from a delete location used before, which can't be checked (its
+// marker is not the one the catalogue has): the restore waits until that
+// folder is the delete location again.
+func TestRestoreWaitsForADeleteLocationUsedBefore(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	_, gone := f.deleteAndAsk("2024/a.jpg")
+	trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+	os.MkdirAll(trash2, 0o755)
+	if _, err := SetFlagDir(f.st, store.FlagDelete, trash2, true); err != nil {
+		t.Fatal(err)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Restores.Restored) != 0 || len(a.Restores.Waiting) != 1 || !strings.Contains(a.Restores.Waiting[0].Why, "delete location used before") || !exists(gone) {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if _, err := SetFlagDir(f.st, store.FlagDelete, f.trash, true); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 || !exists(f.src("2024/a.jpg")) {
+		t.Fatalf("with the location set again: %+v", a.Restores)
+	}
+}

@@ -1183,6 +1183,10 @@ archivis flags apply               # move it
     back into it. Nor does it go back to a
     place where another photo has been catalogued since, even with that
     one's file away: put that file back, or `archivis prune` its folder.
+    It is moved back only from the delete location as it is set now,
+    through real folders (never through a link put in their place): for
+    a photo still in a delete location used before, set that folder as
+    the delete location again first.
     A restore that can't be done yet stays asked for, and the log says
     why.
   - A file that does not have the content its photo was catalogued with

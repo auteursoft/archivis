@@ -134,7 +134,28 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("another photo is catalogued at %s now, and its file is not there: put that file back, or if it is gone run archivis prune on its folder; then this one is moved back", d.Path)})
 			continue
 		}
+		// only from the delete location itself, through real folders: a
+		// folder there replaced by a link leads to a file that is not the
+		// deleted copy, whatever it holds, and one used before can't be
+		// checked (its marker is not the one the catalogue has)
+		loc := st.FlagLocation(store.FlagDelete)
+		if loc.Dir == "" || !store.InDir(d.DeletedPath, loc.Dir) {
+			res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("its deleted copy at %s is in a delete location used before, which can't be checked: set that folder as the delete location again (Settings, or archivis flags dir), and it is moved back", d.DeletedPath)})
+			continue
+		}
+		if err := FlagDirProblem(st, loc); err != nil {
+			res.Waiting = append(res.Waiting, SkippedMove{d.Path, fmt.Sprintf("the delete location is not ready: %v", err)})
+			continue
+		}
+		if err := folderUnder(loc.Dir, filepath.Dir(d.DeletedPath), false); err != nil {
+			res.Failed = append(res.Failed, SkippedMove{d.Path, err.Error()})
+			continue
+		}
 		di, err := os.Lstat(d.DeletedPath)
+		if err == nil && !di.Mode().IsRegular() {
+			res.Failed = append(res.Failed, SkippedMove{d.Path, fmt.Sprintf("%s is a link or a folder, not the file that was deleted: nothing is moved back through it (remove it)", d.DeletedPath)})
+			continue
+		}
 		if err != nil {
 			why := fmt.Sprintf("it is no longer at %s (the delete location emptied?)", d.DeletedPath)
 			if _, derr := os.Stat(filepath.Dir(d.DeletedPath)); derr != nil {
