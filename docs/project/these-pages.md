@@ -37,8 +37,16 @@ guides are pointed at the pages their sections are on.
 The build stops, and lists what is missing, if a section of an included
 guide is on no page. So a new `##` section in `DEPLOY.md` needs a page here,
 added to `archivis_nav` in `docs/conf.py`; a new `###` section comes in with
-the section it is under. The [command reference](../reference/commands.md) is
-generated from the program's own help each time the pages are built.
+the section it is under. The build also stops at a link in a guide to a
+heading or a file that is not there. The
+[command reference](../reference/commands.md) is generated from the
+program's own help each time the pages are built.
+
+`docs/conf.py` names the guides (`archivis_guides`), and each must be
+included by a page. Every other Markdown file at the top of the repository
+is named there too, as left out and why (`archivis_left_out`): `SECURITY.md`
+is, until it is Archivis's own policy. A new file there stops the build
+until it is in one of the two lists.
 
 The rules are in `docs/_ext/includes.py`, with tests beside it.
 

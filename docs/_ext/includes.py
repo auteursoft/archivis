@@ -18,13 +18,17 @@ after it stops at the first heading below.
 Headings are shifted so the first included heading is the page title (level
 1), or sits one level below the page's own heading before the directive.
 Links are rewritten: to a section on another page, to that page; to any
-other file in the repository, to GitHub. A link to an <a id="..."> anchor
-is written as HTML, to the page the anchor's line is on. A page made from
-one guide gets that guide's edit link.
+other file in the repository, to GitHub (an image to the file itself
+there). A link to an <a id="..."> anchor is written as HTML, to the page
+the anchor's line is on. A page made from one guide gets that guide's edit
+link.
 
 The build stops if a heading of an included guide is on no page (a section
 added to DEPLOY.md can't go missing from the site), or on two, or skips a
-level ("####" directly under "##").
+level ("####" directly under "##"); if a guide links to a heading or a file
+that is not there; and if the guides are not the ones conf.py names
+(archivis_guides), or a Markdown file at the top of the repository is
+neither one of them nor left out by name (archivis_left_out).
 
 The command reference (reference/commands.md) is generated from the
 program's own help, so it matches the code the pages were built from (the
@@ -42,12 +46,19 @@ import posixpath
 import re
 import subprocess
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 
 from myst_parser.slugs import github_slugify, unique_slug
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+# A heading can also be one line of text with === (level 1) or --- (level 2)
+# under it. Only a paragraph of the guide itself is taken for one: under a
+# list, a quote, a table or HTML, --- is a rule or part of that.
+UNDERLINE = re.compile(r"^(=+|-+)[ \t]*$")
+RULE = re.compile(r"^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$")
+PARAGRAPH = re.compile(r"^(?![#>|<=]|[-*+][ \t]|\d+[.)][ \t]|\[[^\]]*\]:)\S")
 INCLUDE = re.compile(r"^<!--\s*include:\s*([^\s#]+)(?:#(\S+))?(\s+intro)?\s*-->\s*$")
 END = re.compile(r"^<!--\s*end include\s*-->\s*$")
 LINK = re.compile(r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(([^()\s]+)((?:\s+\"[^\"]*\")?)\)")
@@ -111,6 +122,8 @@ class Heading:
     level: int
     text: str
     slug: str  # GitHub's anchor in the guide
+    raw: str  # its words as written, without the marks that make it a heading
+    underlined: bool = False  # written as a line of text with === or --- on the next
 
 
 class Source:
@@ -123,9 +136,33 @@ class Source:
         self.anchors: dict[str, int] = {}  # the id of each <a id="..."> and the like, and its line
         seen: set[str] = set()
         fences = Fences()
+        para: list[int] = []  # the lines of the paragraph this line may be the underline of
+        plain = True  # whether they are a paragraph of the guide itself
+
+        def heading(i: int, level: int, raw: str, underlined: bool = False):
+            s = unique_slug(slug(raw), seen)
+            seen.add(s)
+            self.headings.append(Heading(i, level, heading_text(raw), s, raw, underlined))
+
         for i, line in enumerate(self.lines):
             if fences.inside(line):
+                para = []
                 continue
+            u = UNDERLINE.match(line)
+            if u and para and plain:
+                if len(para) > 1:
+                    raise IncludeError(
+                        f"{name}, line {para[0] + 1}: a heading underlined with {u.group(1)[0] * 3} runs over more "
+                        f"than one line. Write it on one line, or leave an empty line above the "
+                        f"{u.group(1)[0] * 3} if that is a rule and no heading.")
+                heading(para[0], 1 if u.group(1)[0] == "=" else 2, self.lines[para[0]].strip(), True)
+                para = []
+                continue
+            if not line.strip() or HEADING.match(line) or RULE.match(line):
+                para = []
+            else:
+                plain = bool(PARAGRAPH.match(line)) and (plain or not para)
+                para.append(i)
             code = [m.span() for m in CODE.finditer(line)]
             for m in HTML_ID.finditer(line):
                 if (m.group(2) == "id" or m.group(1).lower() == "a") \
@@ -133,9 +170,7 @@ class Source:
                     self.anchors.setdefault(m.group(3) or m.group(4), i)
             h = HEADING.match(line)
             if h:
-                s = unique_slug(slug(h.group(2)), seen)
-                seen.add(s)
-                self.headings.append(Heading(i, len(h.group(1)), heading_text(h.group(2)), s))
+                heading(i, len(h.group(1)), h.group(2))
         self.by_slug = {h.slug: h for h in self.headings}
 
     def span(self, anchor: str | None, intro: bool) -> tuple[int, int, list[Heading]]:
@@ -235,10 +270,13 @@ class Site:
         for a, i in src.anchors.items():
             if start <= i < end:
                 self.html_ids.setdefault((name, a), page.uri)
+        underlines = {h.line + 1 for h in inside if h.underlined}
         for i in range(start, end):
+            if i in underlines:
+                continue  # the heading is written with "#", the one way its level can be shifted
             text, h = src.lines[i], by_line.get(i)
             if h:
-                text = "#" * min(6, max(1, h.level + shift)) + " " + HEADING.match(text).group(2)
+                text = "#" * min(6, max(1, h.level + shift)) + " " + h.raw
             page.lines.append(Line(text, name, h, is_heading=h is not None))
 
     def index(self):
@@ -283,10 +321,42 @@ class Site:
             raise IncludeError("these sections are on no page of the site; include them from a page in docs/ "
                                "and add it to archivis_nav in docs/conf.py:\n  " + "\n  ".join(missing))
 
-    def github(self, path: str, frag: str = "") -> str:
-        return f"{self.repo}/blob/{self.branch}/{path}" + (f"#{frag}" if frag else "")
+    def check_guides(self, guides: list[str], left_out: dict[str, str]):
+        """The guides the pages are made from are the ones named (archivis_guides in docs/conf.py),
+        and every other Markdown file at the top of the repository is left out by name
+        (archivis_left_out, with why): a new guide can't stay off the site unnoticed."""
+        top = sorted(f for f in os.listdir(self.root)
+                     if f.lower().endswith(".md") and os.path.isfile(os.path.join(self.root, f)))
+        wrong = [f"{g} is in both archivis_guides and archivis_left_out" for g in guides if g in left_out]
+        wrong += [f"{g} is in archivis_guides but no page includes it" for g in guides if g not in self.sources]
+        wrong += [f"{g} is included by a page but is not in archivis_guides" for g in sorted(self.sources)
+                  if g not in guides]
+        wrong += [f"{f} is at the top of the repository but is neither in archivis_guides (and included by a "
+                  f"page) nor in archivis_left_out (with why)" for f in top
+                  if f not in guides and f not in left_out]
+        wrong += [f"archivis_left_out names {f}, which is not at the top of the repository" for f in left_out
+                  if f not in top]
+        if wrong:
+            raise IncludeError("the guides of the site and the lists in docs/conf.py differ:\n  "
+                               + "\n  ".join(wrong))
 
-    def resolve(self, target: str, source: str, page: Page) -> tuple[str, str | None]:
+    def github(self, path: str, frag: str = "", raw: bool = False) -> str:
+        """A file of the repository on GitHub: its page there, or (raw) the file itself."""
+        return f"{self.repo}/{'raw' if raw else 'blob'}/{self.branch}/{path}" + (f"#{frag}" if frag else "")
+
+    def has(self, name: str) -> bool:
+        """Whether the repository has this file or folder, by exactly this name (as GitHub reads it,
+        also where the file system here does not tell upper from lower case)."""
+        at = self.root
+        for part in urllib.parse.unquote(name).split("/"):
+            if part == ".":
+                continue
+            if not os.path.isdir(at) or part not in os.listdir(at):
+                return False
+            at = os.path.join(at, part)
+        return True
+
+    def resolve(self, target: str, source: str, page: Page, image: bool = False) -> tuple[str, str | None]:
         """Where a link in a guide goes from this page, and the title of what it lands on."""
         if SCHEME.match(target):
             return target, None
@@ -307,7 +377,9 @@ class Site:
                     return f"#{anchor}", title
                 rel = posixpath.relpath(uri, posixpath.dirname(page.uri) or ".")
                 return rel + (f"#{anchor}" if frag else ""), title
-        return self.github(name, frag), None
+        if not self.has(name):
+            raise IncludeError(f"{source}: a link to {target}, but the repository has no {name}")
+        return self.github(name, frag, raw=image), None
 
     def html_anchor(self, target: str, source: str, page: Page) -> str | None:
         """The address from this page of the <a id="..."> a guide's link names, if it names one
@@ -358,11 +430,12 @@ class Site:
             if any(a <= m.start() < b for a, b in code):
                 return m.group(0)
             bang, label, target, title = m.groups()
+            label = LINK.sub(sub, label)  # an image that is a link's text
             href = None if bang else self.html_anchor(target, source, page)
             if href:
                 title = f" title={title.strip()}" if title else ""
                 return f'<a href="{html.escape(href)}"{title}>{label}</a>'
-            new, dest_title = self.resolve(target, source, page)
+            new, dest_title = self.resolve(target, source, page, image=bool(bang))
             if dest_title and label == posixpath.basename(target.partition("#")[0]):
                 label = dest_title  # "[DEPLOY.md](DEPLOY.md)" reads as the page it now is
             return f"{bang}[{label}]({new}{title})"
@@ -462,6 +535,28 @@ def toctrees(nav: list[tuple[str, list[str]]]) -> str:
     return "\n".join(out) + "\n"
 
 
+def assemble(srcdir: str, root: str, repo_url: str, branch: str, guides: list[str],
+             left_out: dict[str, str]) -> tuple[Site, dict[str, str]]:
+    """Every page of srcdir (docs/) that has includes, assembled and checked: the site, and
+    each page's Markdown."""
+    site = Site(root, repo_url, branch)
+    for dirpath, dirs, files in os.walk(srcdir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(("_", ".")))
+        for f in sorted(files):
+            if not f.endswith(".md"):
+                continue
+            path = os.path.join(dirpath, f)
+            uri = os.path.relpath(path, srcdir).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            if re.search(r"^<!--\s*include:", text, re.M):
+                site.assemble(uri, text)
+    site.index()
+    site.check_coverage()
+    site.check_guides(guides, left_out)
+    return site, {uri: site.render(uri) for uri in site.pages}
+
+
 # ---- Sphinx ---------------------------------------------------------------
 
 def _builder_inited(app):
@@ -469,22 +564,9 @@ def _builder_inited(app):
 
     cfg = app.config
     root = os.path.abspath(os.path.join(app.srcdir, cfg.archivis_root))
-    site = Site(root, cfg.archivis_repo, cfg.archivis_branch)
     try:
-        for dirpath, dirs, files in os.walk(app.srcdir):
-            dirs[:] = sorted(d for d in dirs if not d.startswith(("_", ".")))
-            for f in sorted(files):
-                if not f.endswith(".md"):
-                    continue
-                path = os.path.join(dirpath, f)
-                uri = os.path.relpath(path, app.srcdir).replace(os.sep, "/")
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
-                if re.search(r"^<!--\s*include:", text, re.M):
-                    site.assemble(uri, text)
-        site.index()
-        site.check_coverage()
-        pages = {uri: site.render(uri) for uri in site.pages}
+        site, pages = assemble(app.srcdir, root, cfg.archivis_repo, cfg.archivis_branch,
+                               cfg.archivis_guides, cfg.archivis_left_out)
         pages[COMMANDS + ".md"] = build_commands(root)
     except IncludeError as e:
         raise ExtensionError(str(e)) from e
@@ -519,6 +601,8 @@ def setup(app):
     app.add_config_value("archivis_repo", "", "env")
     app.add_config_value("archivis_branch", "main", "env")
     app.add_config_value("archivis_nav", [], "env")
+    app.add_config_value("archivis_guides", [], "env")
+    app.add_config_value("archivis_left_out", {}, "env")
     app.connect("builder-inited", _builder_inited)
     app.connect("source-read", _source_read)
     app.connect("env-get-outdated", _env_get_outdated)

@@ -7,7 +7,7 @@ import tempfile
 import textwrap
 import unittest
 
-from includes import (IncludeError, Site, Source, commands, commands_page, toctrees)
+from includes import (IncludeError, Site, Source, assemble, commands, commands_page, toctrees)
 
 REPO = "https://github.com/example/repo"
 
@@ -66,7 +66,9 @@ class Repo:
         with open(os.path.join(tmp.name, "OUTSIDE.md"), "w", encoding="utf-8") as f:
             f.write("# Outside\n")
         for name, text in files.items():
-            with open(os.path.join(self.root, name), "w", encoding="utf-8") as f:
+            path = os.path.join(self.root, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
         self.site = Site(self.root, REPO, "main")
 
@@ -125,6 +127,46 @@ class SourceTest(unittest.TestCase):
             """))
         self.assertEqual(sorted(s.anchors), ["div", "old-name", "span", "top"])
 
+    def test_underlined_headings_count(self):
+        s = Source("G.md", md("""
+            Guide title
+            ===========
+
+            Intro.
+
+            Part *one*
+            ---
+
+            - a list
+            ---
+
+            > a quote
+            ===
+
+            | a | b |
+            |---|---|
+
+              indented
+              ---
+
+            Text, then a rule after an empty line.
+
+            ---
+
+            ```text
+            Not a heading
+            -------------
+            ```
+            # Marked
+            Straight under it
+            -----------------
+            """))
+        self.assertEqual([(h.level, h.slug, h.text) for h in s.headings],
+                         [(1, "guide-title", "Guide title"), (2, "part-one", "Part one"), (1, "marked", "Marked"),
+                          (2, "straight-under-it", "Straight under it")])
+        with self.assertRaisesRegex(IncludeError, r"G.md, line 3: [\s\S]*more than one line"):
+            Source("G.md", "# G\n\nA heading over\ntwo lines\n---\n")
+
     def test_span(self):
         s = Source("GUIDE.md", GUIDE)
         start, end, inside = s.span("setup", False)
@@ -142,7 +184,7 @@ class SourceTest(unittest.TestCase):
 
 class AssembleTest(unittest.TestCase):
     def setUp(self):
-        self.repo = Repo(self, {"GUIDE.md": GUIDE, "OTHER.md": OTHER})
+        self.repo = Repo(self, {"GUIDE.md": GUIDE, "OTHER.md": OTHER, "tools/x.sh": ""})
 
     def test_headings_shift_to_the_page(self):
         site = self.repo.build(FULL)
@@ -284,6 +326,68 @@ class AssembleTest(unittest.TestCase):
         with self.assertRaisesRegex(IncludeError, r'docs/g.md: "### Deep own" comes directly under "# Mine"'):
             repo.build({"g.md": "# Mine\n\n### Deep own\n\n" + page("G.md")})
 
+    def test_an_underlined_heading_is_a_section(self):
+        guide = "Guide\n=====\n\nIntro, see [one](#part-one).\n\nPart one\n--------\n\nText.\n\n### Below\n"
+        repo = Repo(self, {"G.md": guide})
+        with self.assertRaisesRegex(IncludeError, r"on no page[\s\S]*G.md#part-one \(## Part one\)"):
+            repo.build({"g.md": page("G.md#guide intro")})
+        repo = Repo(self, {"G.md": guide})
+        site = repo.build({"g.md": page("G.md#guide intro"), "one.md": "# Mine\n\n" + page("G.md#part-one")})
+        self.assertEqual(site.render("g.md"), "# Guide\n\nIntro, see [one](one.md#part-one).\n\n")
+        # written the one way a level can be shifted: with "#"
+        self.assertEqual(site.render("one.md"), "# Mine\n\n## Part one\n\nText.\n\n### Below\n\n")
+
+    def test_a_link_to_a_file_that_is_not_there_stops_the_build(self):
+        files = {"tools/x.sh": "", "docs/img/shot one.png": "", "sub/S.md": "# S\n\nSee [up](../G.md) and [x](x.txt).\n",
+                 "sub/x.txt": ""}
+        for link, name in [("[gone](tools/gone.sh)", "tools/gone.sh"), ("[gone](tools/x.sh/y)", "tools/x.sh/y"),
+                           ("![shot](docs/img/none.png)", "docs/img/none.png"), ("[S](sub/Other.md#s)", "sub/Other.md")]:
+            repo = Repo(self, dict(files, **{"G.md": f"# G\n\nSee {link}.\n"}))
+            site = repo.build({"g.md": page("G.md")})
+            with self.subTest(link), self.assertRaisesRegex(
+                    IncludeError, f"G.md: a link to {re.escape(link[link.index('(') + 1:-1])}, but the repository "
+                                  f"has no {name}"):
+                site.render("g.md")
+        # what is there, by its own name: files, folders, a name with %20, a file beside a guide in a folder
+        repo = Repo(self, dict(files, **{"G.md": "# G\n\n[a](tools/x.sh#L1) [b](tools/) [c](docs) "
+                                                 "[d](docs/img/shot%20one.png) [e](.) [f](../elsewhere.md)\n"}))
+        site = repo.build({"g.md": page("G.md"), "s.md": page("sub/S.md")})
+        self.assertIn(f"[a]({REPO}/blob/main/tools/x.sh#L1) [b]({REPO}/blob/main/tools) [c]({REPO}/blob/main/docs) "
+                      f"[d]({REPO}/blob/main/docs/img/shot%20one.png) [e]({REPO}/blob/main/.) [f](../elsewhere.md)",
+                      site.render("g.md"))
+        self.assertIn(f"See [up](g.md) and [x]({REPO}/blob/main/sub/x.txt).", site.render("s.md"))
+        repo = Repo(self, dict(files, **{"G.md": "# G\n\n[x](Tools/x.sh)\n"}))  # GitHub tells the two apart
+        with self.assertRaisesRegex(IncludeError, "the repository has no Tools/x.sh"):
+            repo.build({"g.md": page("G.md")}).render("g.md")
+
+    def test_an_image_is_the_file_itself(self):
+        # github.com/.../blob/... is a page about the file; /raw/ is the file
+        repo = Repo(self, {"docs/img/shot.png": "", "G.md": "# G\n\n![a shot](docs/img/shot.png \"Shot\") and "
+                                                             "[![small](docs/img/shot.png)](docs/img/shot.png) and "
+                                                             "![far](https://example.com/far.png)\n"})
+        out = repo.build({"g.md": page("G.md")}).render("g.md")
+        self.assertIn(f'![a shot]({REPO}/raw/main/docs/img/shot.png "Shot") and '
+                      f"[![small]({REPO}/raw/main/docs/img/shot.png)]({REPO}/blob/main/docs/img/shot.png) and "
+                      "![far](https://example.com/far.png)", out)
+
+    def test_the_guides_are_the_ones_named(self):
+        files = {"GUIDE.md": GUIDE, "OTHER.md": OTHER, "tools/x.sh": "", "SECURITY.md": "# Not ours yet\n",
+                 "notes.MD": "", "tools/DEEPER.md": "", "docs/index.md": ""}
+        left_out = {"SECURITY.md": "another project's", "notes.MD": "notes"}
+        site = Repo(self, files).build(FULL)
+        site.check_guides(["GUIDE.md", "OTHER.md"], left_out)  # only the top of the repository is looked at
+        for guides, out, message in [
+            (["GUIDE.md"], left_out, "OTHER.md is included by a page but is not in archivis_guides"),
+            (["GUIDE.md", "OTHER.md", "MORE.md"], left_out, "MORE.md is in archivis_guides but no page includes it"),
+            (["GUIDE.md", "OTHER.md"], {"notes.MD": "notes"}, r"SECURITY.md is at the top of the repository[\s\S]*"
+                                                             "archivis_guides[\s\S]*archivis_left_out"),
+            (["GUIDE.md", "OTHER.md"], dict(left_out, **{"GONE.md": "x"}), "archivis_left_out names GONE.md, which "
+                                                                          "is not at the top of the repository"),
+            (["GUIDE.md", "OTHER.md"], dict(left_out, **{"OTHER.md": "x"}), "OTHER.md is in both"),
+        ]:
+            with self.subTest(message), self.assertRaisesRegex(IncludeError, message):
+                site.check_guides(guides, out)
+
     def test_edit_links(self):
         site = self.repo.build(dict(FULL, **{"other.md": "# Mine\n\n" + page("OTHER.md")}))
         self.assertEqual(site.edit_url("a/guide.md"), f"{REPO}/edit/main/GUIDE.md")
@@ -376,6 +480,18 @@ class ConfTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.conf = runpy.run_path(os.path.join(DOCS, "conf.py"))
+
+    def test_the_pages_assemble(self):
+        # the real pages from the real guides, as a build starts: every section on one page, every
+        # link to something that is there, and every Markdown file at the top a guide or left out
+        conf = self.conf
+        root = os.path.abspath(os.path.join(DOCS, conf["archivis_root"]))
+        site, pages = assemble(DOCS, root, conf["archivis_repo"], conf["archivis_branch"],
+                               conf["archivis_guides"], conf["archivis_left_out"])
+        self.assertEqual(sorted(site.sources), sorted(conf["archivis_guides"]))
+        self.assertIn("SECURITY.md", conf["archivis_left_out"])  # another project's policy still
+        nav = [d.split("<")[-1].rstrip(">").strip() + ".md" for _, docs in conf["archivis_nav"] for d in docs]
+        self.assertEqual(sorted(set(pages) - {"index.md"} - set(nav)), [])  # each assembled page is in the menu
 
     def test_dashes_stay_as_written(self):
         # a command's summary is prose: "--face IMAGE" must not become an en dash
