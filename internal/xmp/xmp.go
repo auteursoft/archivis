@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -173,7 +174,10 @@ func parseTree(b []byte) (*node, error) {
 func values(n *node) []string {
 	for _, c := range n.children {
 		if c.is(nsRDF, "Bag") || c.is(nsRDF, "Seq") || c.is(nsRDF, "Alt") {
-			var out []string
+			// an Alt's x-default items first, the last of them foremost
+			// (gathered apart: putting each in front of the rest takes the
+			// square of their number)
+			var first, out []string
 			for _, li := range c.children {
 				if !li.is(nsRDF, "li") {
 					continue
@@ -183,12 +187,16 @@ func values(n *node) []string {
 					continue
 				}
 				if lang, _ := li.attr(nsXML, "lang"); c.is(nsRDF, "Alt") && lang == "x-default" {
-					out = append([]string{v}, out...)
+					first = append(first, v)
 				} else {
 					out = append(out, v)
 				}
 			}
-			return out
+			if len(first) == 0 {
+				return out
+			}
+			slices.Reverse(first)
+			return append(first, out...)
 		}
 	}
 	if v := strings.TrimSpace(n.text.String()); v != "" {

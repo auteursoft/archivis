@@ -475,3 +475,28 @@ func TestParsePacketOwnDescriptionsOnly(t *testing.T) {
 		t.Errorf("rdf:RDF alone: %+v %v", b, err)
 	}
 }
+
+// An Alt of very many x-default items is read in time that grows with their
+// number, not its square (three megabytes of them took most of a minute, a
+// sidecar's sixteen would take the night): and in the order it was.
+func TestValuesManyDefaults(t *testing.T) {
+	const n = 200000
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt>` +
+		strings.Repeat(`<rdf:li xml:lang="x-default">a</rdf:li>`, n) + `<rdf:li xml:lang="x-default">the last</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>`
+	var m Meta
+	var err error
+	within(t, 10*time.Second, fmt.Sprint("reading an Alt of ", n, " x-default items"), func() { m, err = ParsePacket([]byte(p)) })
+	if err != nil || m.Title != "the last" {
+		t.Fatalf("%q %v", m.Title, err)
+	}
+
+	root, err := parseTree([]byte(`<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Alt>
+	 <rdf:li xml:lang="fr">fr</rdf:li><rdf:li xml:lang="x-default">first default</rdf:li><rdf:li xml:lang="en">en</rdf:li><rdf:li xml:lang="x-default">second default</rdf:li><rdf:li> </rdf:li>
+	</rdf:Alt></dc:title>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(root.children[0]); !reflect.DeepEqual(got, []string{"second default", "first default", "fr", "en"}) {
+		t.Fatalf("%q", got)
+	}
+}
