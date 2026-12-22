@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_ext"))
 
 project = "Archivis"
-copyright = "2026 Sean P. Goggins, Open Source Instrumentation Lab. Released under the MIT licence"  # as LICENSE.md
+copyright = "2026 Sean P. Goggins, Edward McCain, and The University of Missouri. Released under the MIT licence"  # as LICENSE.md
 language = "en"
 
 extensions = ["myst_parser", "sphinx_copybutton", "includes"]
