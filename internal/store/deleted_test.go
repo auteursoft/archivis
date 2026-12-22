@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -820,6 +821,48 @@ func TestDeletedPhotoNamesGoToTheirPerson(t *testing.T) {
 		}
 		unnamed(t, st, id, restore(t, st, p))
 	})
+	// removed, and another person made at once: that one gets the id the
+	// removed one had (the highest is given out again), within the same
+	// second. It is another person, and takes no name of the one removed
+	t.Run("removed, and another made in the same second with its id", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		ada, _ := st.PersonByName("Ada")
+		var since int64
+		st.DB.QueryRow(`SELECT created_at FROM people WHERE id = ?`, ada.ID).Scan(&since)
+		if err := st.DeletePerson(ada.ID); err != nil {
+			t.Fatal(err)
+		}
+		bea, err := st.EnsurePerson("Bea")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// (the same second, whenever the test runs)
+		if _, err := st.DB.Exec(`UPDATE people SET created_at = ? WHERE id = ?`, since, bea); err != nil {
+			t.Fatal(err)
+		}
+		if bea != ada.ID {
+			t.Skipf("the new person got id %d, not the removed one's %d", bea, ada.ID)
+		}
+		unnamed(t, st, id, restore(t, st, p), "Bea")
+	})
+	// a record kept before people had a token of their own goes by the id
+	// and when the person was made, as it did
+	t.Run("kept before people had tokens", func(t *testing.T) {
+		st, p, id := deletedFixture(t)
+		var given string
+		st.DB.QueryRow(`SELECT given FROM deleted_photos WHERE id = ?`, id).Scan(&given)
+		var g Given
+		if err := json.Unmarshal([]byte(given), &g); err != nil || len(g.Faces) != 1 || g.Faces[0].PersonToken == "" {
+			t.Fatalf("kept without the person's token: %s %v", given, err)
+		}
+		g.Faces[0].PersonToken = ""
+		b, _ := json.Marshal(g)
+		st.DB.Exec(`UPDATE deleted_photos SET given = ? WHERE id = ?`, string(b), id)
+		r := restore(t, st, p)
+		if got := namedIn(t, st, r.Photo.ID); got[0] != "Ada" {
+			t.Fatalf("named: %q", got)
+		}
+	})
 	t.Run("removed since, and their number given to another", func(t *testing.T) {
 		st, p, id := deletedFixture(t)
 		ada, _ := st.PersonByName("Ada")
@@ -862,4 +905,48 @@ func TestDeletedPhotoNamesGoToTheirPerson(t *testing.T) {
 		st.RenamePerson(ada.ID, "Ada Lovelace")
 		unnamed(t, st, id, restore(t, st, p), "Ada Lovelace")
 	})
+}
+
+// People made before each had a token of their own get one when the
+// catalogue is opened, each their own; one made since has it at once.
+func TestOpenGivesPeopleTheirTokens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"Ada", "Bea", "Cy"} {
+		if _, err := st.EnsurePerson(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens := func() map[string]bool {
+		t.Helper()
+		rows, err := st.DB.Query(`SELECT token FROM people`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]bool{}
+		for rows.Next() {
+			var tok string
+			rows.Scan(&tok)
+			out[tok] = true
+		}
+		return out
+	}
+	if got := tokens(); len(got) != 3 || got[""] {
+		t.Fatalf("people just made: %v", got)
+	}
+	if _, err := st.DB.Exec(`UPDATE people SET token = ''`); err != nil { // as before
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got := tokens(); len(got) != 3 || got[""] {
+		t.Fatalf("after opening the earlier catalogue: %v", got)
+	}
 }

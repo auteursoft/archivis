@@ -177,8 +177,16 @@ CREATE TABLE IF NOT EXISTS photo_clip (
 CREATE TABLE IF NOT EXISTS people (
 	id         INTEGER PRIMARY KEY,
 	name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	-- the person's own, given once (by the trigger below) and never to
+	-- another: an id is given out again once its person is removed, even
+	-- within the second, so the id and created_at do not say who it is
+	token      TEXT NOT NULL DEFAULT ''
 );
+CREATE TRIGGER IF NOT EXISTS people_token AFTER INSERT ON people WHEN NEW.token = ''
+BEGIN
+	UPDATE people SET token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS faces (
 	id            INTEGER PRIMARY KEY,
@@ -436,6 +444,15 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
+	}
+	// people made before each had a token of their own. Looked for first:
+	// an open with nothing to do writes nothing
+	var one int
+	if db.QueryRow(`SELECT 1 FROM people WHERE token = '' LIMIT 1`).Scan(&one) == nil {
+		if _, err := db.Exec(`UPDATE people SET token = lower(hex(randomblob(16))) WHERE token = ''`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
 	}
 	return &Store{DB: db}, nil
 }

@@ -21,15 +21,18 @@ type Given struct {
 }
 
 // GivenFace is a face named by hand: its box, and the person, who may be
-// called otherwise by the time the photo is restored. PersonID and
-// PersonSince (the person's id, and when they were made: an id can be
-// given again once its person is removed) are 0 in what was kept before
-// they were: the name alone says who then.
+// called otherwise by the time the photo is restored. PersonToken is the
+// person's own token, which no other person ever has: it says who it is,
+// with PersonID to find them. An id can be given again once its person is
+// removed, even within the second, so the id and PersonSince (when the
+// person was made) say who only in what was kept before tokens were; and
+// in what was kept before those, the name alone does.
 type GivenFace struct {
 	X1, Y1, X2, Y2 float64
 	Person         string
-	PersonID       int64 `json:",omitempty"`
-	PersonSince    int64 `json:",omitempty"`
+	PersonID       int64  `json:",omitempty"`
+	PersonSince    int64  `json:",omitempty"`
+	PersonToken    string `json:",omitempty"`
 }
 
 // GivenFeedback is a judgement of the aesthetic score.
@@ -104,14 +107,14 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 		path = back // where a restore puts it, and the index finds it again
 	}
 	var g Given
-	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name, p.id, p.created_at FROM faces f JOIN people p ON p.id = f.person_id
+	rows, err := tx.Query(`SELECT f.x1, f.y1, f.x2, f.y2, p.name, p.id, p.created_at, p.token FROM faces f JOIN people p ON p.id = f.person_id
 		WHERE f.photo_id = ? AND f.person_source = 'manual' ORDER BY f.ordinal`, id)
 	if err != nil {
 		return err
 	}
 	if err := eachRow(rows, func() error {
 		var f GivenFace
-		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person, &f.PersonID, &f.PersonSince); err != nil {
+		if err := rows.Scan(&f.X1, &f.Y1, &f.X2, &f.Y2, &f.Person, &f.PersonID, &f.PersonSince, &f.PersonToken); err != nil {
 			return err
 		}
 		g.Faces = append(g.Faces, f)
@@ -361,15 +364,19 @@ func setNamesPending(tx *sql.Tx, did, photo int64, unnamed []GivenFace) error {
 }
 
 // person is the id of the person the face was named, as they are now: the
-// one with the id kept (and made when that one was), whatever they are
-// called; for a name kept without an id, the one called that. 0 if there
-// is none: removed, merged into another, or (without an id) renamed.
+// one with the token kept, whatever they are called; for a face kept
+// before people had tokens, the one with the id kept, made when that one
+// was; for a name kept without an id, the one called that. 0 if there is
+// none: removed, merged into another, or (without an id) renamed.
 func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 	var id int64
 	var err error
-	if gf.PersonID != 0 {
+	switch {
+	case gf.PersonToken != "":
+		err = tx.QueryRow(`SELECT id FROM people WHERE id = ? AND token = ?`, gf.PersonID, gf.PersonToken).Scan(&id)
+	case gf.PersonID != 0:
 		err = tx.QueryRow(`SELECT id FROM people WHERE id = ? AND created_at = ?`, gf.PersonID, gf.PersonSince).Scan(&id)
-	} else {
+	default:
 		err = tx.QueryRow(`SELECT id FROM people WHERE name = ?`, gf.Person).Scan(&id)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
