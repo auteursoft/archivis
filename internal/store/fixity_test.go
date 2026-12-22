@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The queue puts photos never checked (with their current content) first,
@@ -438,5 +439,49 @@ func TestFixityUnreadableInEarlierCatalogue(t *testing.T) {
 	}
 	if s, _ := st.FixityStatusOf(""); s.Failed != 1 || s.Unread != 0 || s.Checked != 1 {
 		t.Fatalf("status: %+v", s)
+	}
+}
+
+// Opening a catalogue that has nothing to carry over writes nothing: it
+// does not wait for another process that is writing (an index run saving
+// its photos), nor fail when that takes long.
+func TestOpenDoesNotWaitForAWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordFixity(r.Photo.ID, full('1'), full('r')); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.DB.Begin() // takes the write lock at once (_txlock=immediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE photos SET size = 2`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		other, err := Open(path)
+		if err == nil {
+			_, _, err = other.FixityOf(r.Photo.ID)
+			other.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening the catalogue waits for the process writing to it")
 	}
 }
