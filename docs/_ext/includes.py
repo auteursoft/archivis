@@ -238,10 +238,20 @@ class Site:
         if name not in self.sources:
             path = os.path.join(self.root, *name.split("/"))
             root = os.path.realpath(self.root)
+            real = os.path.realpath(path)
             # in the repository, links followed, and by its one name there
             if (name.startswith("/") or posixpath.normpath(name) != name or not os.path.isfile(path)
-                    or os.path.commonpath([root, os.path.realpath(path)]) != root):
+                    or os.path.commonpath([root, real]) != root):
                 raise IncludeError(f"include: no file {name} in the repository")
+            # a guide: Markdown, and nothing whose name starts with a dot, by the name given or
+            # by where a link leads. The checkout's own files are in the repository too, and
+            # .git/config holds the credential a CI checkout was made with
+            for as_named in (name, os.path.relpath(real, root).replace(os.sep, "/")):
+                if not as_named.lower().endswith(".md"):
+                    raise IncludeError(f"include: {name} is not a guide: only Markdown files (.md) are included")
+                if any(part.startswith(".") for part in as_named.split("/")):
+                    raise IncludeError(f"include: {name} is not a guide: nothing in a file or folder whose name "
+                                       "starts with a dot is included")
             with open(path, encoding="utf-8") as f:
                 self.sources[name] = Source(name, f.read())
         return self.sources[name]

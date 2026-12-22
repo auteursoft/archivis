@@ -32,7 +32,9 @@ See [macOS in DEPLOY.md](../../DEPLOY.md#macos).
 heading of the same or a higher level. Without an anchor the whole file comes
 in, and `intro` after the anchor stops at the first heading below it. The
 lines between the markers are what GitHub shows for the page. Links in the
-guides are pointed at the pages their sections are on.
+guides are pointed at the pages their sections are on. Only Markdown files
+(`.md`) of the repository are included, and none whose name, or a folder's
+above it, starts with a dot: the checkout's own files (`.git`) are no guides.
 
 The build stops, and lists what is missing, if a section of an included
 guide is on no page. So a new `##` section in `DEPLOY.md` needs a page here,

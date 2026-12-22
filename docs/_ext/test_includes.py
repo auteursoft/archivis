@@ -270,6 +270,38 @@ class AssembleTest(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(IncludeError, "no file "):
                 self.repo.site.assemble("p.md", page(name))
 
+    def test_only_guides_are_included_never_the_checkout_itself(self):
+        # .git/config of a CI checkout holds its credential, and is a file in the repository:
+        # only Markdown is included, and nothing under a name that starts with a dot
+        secret = "[http]\n\textraheader = AUTHORIZATION: basic c2VjcmV0\n"
+        for name, text in {".git/config": secret, ".git/NOTES.md": "# N\n\n" + secret,
+                           ".github/workflows/ci.yml": "on: push\n", ".hidden.md": "# H\n",
+                           "tools/.env.md": "# E\n", "tools/notes.txt": "notes\n", "Makefile": "all:\n"}.items():
+            path = os.path.join(self.repo.root, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            with self.subTest(name):
+                with self.assertRaisesRegex(IncludeError, "no file |only Markdown|a dot") as raised:
+                    self.repo.site.assemble("p.md", page(name))
+                self.assertNotIn("c2VjcmV0", str(raised.exception))
+                self.assertNotIn(name, self.repo.site.sources)
+        # nor through a link with an innocent name
+        try:
+            os.symlink(os.path.join(self.repo.root, ".git", "config"), os.path.join(self.repo.root, "SETUP.md"))
+            os.symlink(os.path.join(self.repo.root, ".git"), os.path.join(self.repo.root, "meta"))
+        except OSError:
+            self.skipTest("no symbolic links here")
+        for name in ["SETUP.md", "meta/NOTES.md"]:
+            with self.subTest(name), self.assertRaisesRegex(IncludeError, "no file |only Markdown|a dot"):
+                self.repo.site.assemble("p.md", page(name))
+            self.assertNotIn(name, self.repo.site.sources)
+        # a guide in a folder is still one (tools/musiq/FIT.md is, in this repository)
+        os.makedirs(os.path.join(self.repo.root, "tools", "sub"))
+        with open(os.path.join(self.repo.root, "tools", "sub", "FIT.md"), "w", encoding="utf-8") as f:
+            f.write("# Fit\n\nText.\n")
+        self.assertIn("Text.", "\n".join(l.text for l in self.repo.site.assemble("q.md", page("tools/sub/FIT.md")).lines))
+
     def test_a_directive_in_code_is_text(self):
         text = "# Page\n\n```markdown\n" + page("GUIDE.md#setup") + "```\n"
         p = self.repo.site.assemble("p.md", text)
