@@ -1230,7 +1230,8 @@ archivis flags apply               # move it
     place in the photo), ratings and stars come back, and so do its keep
     and slow-storage flags, with their dates. Flags for deletion do not:
     restoring the photo takes that decision back, and the next run would
-    delete it again. A named face not
+    delete it again. A judgement left out of training comes back left
+    out, as it was. A named face not
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds

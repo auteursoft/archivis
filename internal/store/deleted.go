@@ -44,6 +44,9 @@ type GivenFeedback struct {
 	Shown     float64
 	Models    string `json:",omitempty"`
 	CreatedAt int64
+	// left out of training by an admin (0: it counts), and by whom
+	ExcludedAt int64  `json:",omitempty"`
+	ExcludedBy string `json:",omitempty"`
 }
 
 // GivenStar is an account's star.
@@ -153,15 +156,15 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 	}); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at
-		FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
+	rows, err = tx.Query(`SELECT rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at,
+		excluded_at, excluded_by FROM aesthetic_feedback WHERE photo_id = ? ORDER BY id`, id)
 	if err != nil {
 		return err
 	}
 	if err := eachRow(rows, func() error {
 		var f GivenFeedback
 		var rating sql.NullFloat64
-		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.Rater, &rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.ExcludedAt, &f.ExcludedBy); err != nil {
 			return err
 		}
 		if rating.Valid {
@@ -452,7 +455,8 @@ func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 }
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
-// ratings, stars and flags it had (none for deletion), and marks it restored; unnamed are its named
+// ratings (those left out of training, left out still), stars and flags it
+// had (none for deletion), and marks it restored; unnamed are its named
 // faces not found again, whose names are still to come to it, lost the
 // names of people removed since. A judgement another, identical catalogued
 // photo holds (the twin it passed to when the photo was deleted; a
@@ -464,12 +468,13 @@ func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace, lo
 		if f.Rating != nil {
 			rating = sql.NullFloat64{Float64: *f.Rating, Valid: true}
 		}
-		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at)
-			SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+		// left out of training as it was: it does not come back counted
+		if _, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at, excluded_at, excluded_by)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
 				SELECT 1 FROM aesthetic_feedback f JOIN photos p ON p.id = f.photo_id
 				WHERE p.id != ? AND p.fingerprint = (SELECT fingerprint FROM photos WHERE id = ?) AND length(p.fingerprint) = 32
 					AND f.rater = ? AND f.rating IS ? AND COALESCE(f.verdict, '') = ? AND f.created_at = ?)`,
-			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt,
+			id, f.Rater, rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt, f.ExcludedAt, f.ExcludedBy,
 			id, id, f.Rater, rating, f.Verdict, f.CreatedAt); err != nil {
 			return err
 		}
