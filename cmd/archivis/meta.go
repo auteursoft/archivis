@@ -93,7 +93,11 @@ func printFileMeta(w io.Writer, m *store.FileMeta) {
 	line("headline", m.Headline)
 	line("caption", m.Caption)
 	line("keywords", strings.Join(m.Keywords, ", "))
-	if m.Rating != nil {
+	// -1 is XMP's mark for a rejected file: said as the photo page says it
+	switch {
+	case m.Rating != nil && *m.Rating < 0:
+		line("rating", "rejected")
+	case m.Rating != nil:
 		line("rating", fmt.Sprint(*m.Rating))
 	}
 	line("label", m.Label)

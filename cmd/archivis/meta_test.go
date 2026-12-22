@@ -145,3 +145,19 @@ func TestMetaCommand(t *testing.T) {
 		t.Errorf("unknown: %v", err)
 	}
 }
+
+// A file marked rejected (a rating of -1 in XMP) is shown as rejected, as
+// the photo page shows it, not as the number that stands for it.
+func TestMetaShowSaysRejected(t *testing.T) {
+	var b bytes.Buffer
+	no, three := -1, 3
+	printFileMeta(&b, &store.FileMeta{Title: "March", Rating: &no})
+	if out := b.String(); !strings.Contains(out, "rating    rejected\n") || strings.Contains(out, "-1") {
+		t.Fatalf("a rejected file:\n%s", out)
+	}
+	b.Reset()
+	printFileMeta(&b, &store.FileMeta{Title: "March", Rating: &three})
+	if out := b.String(); !strings.Contains(out, "rating    3\n") {
+		t.Fatalf("a rated file:\n%s", out)
+	}
+}
