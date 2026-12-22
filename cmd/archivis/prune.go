@@ -44,7 +44,7 @@ func folderProblem(dir string) string {
 // pruneAfterIndex (index --prune) removes the catalogue entries of files
 // deleted from the folders just indexed. It runs after a complete index and
 // its clean-ups, so moved and renamed files already have their new paths
-// and copies' names and ratings are on their originals, and only when the
+// and copies' names, ratings and stars are on their originals, and only when the
 // run saw everything: every folder the job names was ready when it started
 // (atStart holds those that weren't, with why) and still is, and the run
 // read and recorded every file (gaps is 0). Otherwise it logs an error with
@@ -112,35 +112,35 @@ func flagsThenCleanUp(ctx context.Context, st *store.Store, apply bool, pj *prun
 }
 
 // cleanUpAfterIndex removes the copies photo apps keep (moving their face
-// names and ratings to the photos they copy), then, for index --prune
+// names, ratings and stars to the photos they copy), then, for index --prune
 // (pj not nil), the photos deleted from the folders indexed. In that
 // order: a copy whose file is gone, among others still there, would lose
-// its names and ratings if pruned first. Before auto-labelling, so moved
-// names count as examples and deleted photos' faces don't. hold gives
-// further reasons not to prune this time.
+// its names, ratings and stars if pruned first. Before auto-labelling, so
+// moved names count as examples and deleted photos' faces don't. hold
+// gives further reasons not to prune this time.
 func cleanUpAfterIndex(ctx context.Context, st *store.Store, pj *pruneJob, w io.Writer, hold ...string) {
 	// Apple's copies catalogued from inside Photos libraries by older
 	// versions: removed once their originals are in (names moved first)
-	failed := append([]string{}, hold...) // a copy whose names and ratings weren't moved must not be pruned
+	failed := append([]string{}, hold...) // a copy whose names, ratings and stars weren't moved must not be pruned
 	res, err := st.CleanPhotosLibraries(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "warning: cleaning up Photos library copies: %v (retried on the next run)\n", err)
-		failed = append(failed, "the clean-up of Photos library copies failed (see the warning above); their names and ratings must be moved before pruning")
+		failed = append(failed, "the clean-up of Photos library copies failed (see the warning above); their names, ratings and stars must be moved before pruning")
 	}
 	if res.Removed > 0 || res.Kept > 0 {
-		fmt.Fprintf(w, "Photos libraries: removed %d of Apple's copies (moved %d face names, %d ratings to the originals); kept %d with no original catalogued\n",
-			res.Removed, res.LabelsMoved, res.FeedbackMoved, res.Kept)
+		fmt.Fprintf(w, "Photos libraries: removed %d of Apple's copies (moved %d face names, %d ratings and %d stars to the originals); kept %d with no original catalogued\n",
+			res.Removed, res.LabelsMoved, res.FeedbackMoved, res.StarsMoved, res.Kept)
 	}
 	// then any app copies left: Photos copies with a twin elsewhere,
 	// iPhoto, Aperture and Capture One caches
 	cres, err := st.CleanAppCaches(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "warning: cleaning up photo apps' copies: %v (retried on the next run)\n", err)
-		failed = append(failed, "the clean-up of photo apps' copies failed (see the warning above); their names and ratings must be moved before pruning")
+		failed = append(failed, "the clean-up of photo apps' copies failed (see the warning above); their names, ratings and stars must be moved before pruning")
 	}
 	if cres.Removed > 0 || cres.Kept > 0 {
-		fmt.Fprintf(w, "app copies: removed %d thumbnails and previews of photo apps (moved %d face names, %d ratings to the photos they copy); kept %d (no other copy, or hand-named faces or ratings on them)\n",
-			cres.Removed, cres.LabelsMoved, cres.FeedbackMoved, cres.Kept)
+		fmt.Fprintf(w, "app copies: removed %d thumbnails and previews of photo apps (moved %d face names, %d ratings and %d stars to the photos they copy); kept %d (no other copy, or hand-named faces, ratings or stars on them)\n",
+			cres.Removed, cres.LabelsMoved, cres.FeedbackMoved, cres.StarsMoved, cres.Kept)
 	}
 	if pj != nil && ctx.Err() == nil {
 		pruneAfterIndex(st, pj.folders, pj.notReady, pj.gaps, w, failed...)

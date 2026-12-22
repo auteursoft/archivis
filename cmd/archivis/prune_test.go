@@ -190,6 +190,46 @@ func TestCleanUpBeforePrune(t *testing.T) {
 	}
 }
 
+// The index log says how many stars the clean-ups moved, beside the names
+// and ratings: one from a Photos copy to its original, one from another
+// app's thumbnail to the photo it copies.
+func TestCleanUpReportsStars(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	lib := "/Pictures/Photos Library.photoslibrary"
+	const u = "AAAA1111-0000-4000-8000-000000000001"
+	mk := func(path string, hash uint64) *store.Result {
+		return &store.Result{Photo: store.Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: hash, Version: store.SchemaVersion}}
+	}
+	rs := []*store.Result{mk(lib+"/originals/A/"+u+".heic", 0), mk(lib+"/resources/derivatives/A/"+u+"_1_105_c.jpeg", 0),
+		mk("/Shoots/A.cocatalog/Originals/IMG_1.NEF", 0x1111), mk("/Shoots/A.cocatalog/Cache/Thumbnails/IMG_1.jpg", 0x1111)}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	for _, copy := range []*store.Result{rs[1], rs[3]} {
+		if err := st.SetStar(7, copy.Photo.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log bytes.Buffer
+	cleanUpAfterIndex(context.Background(), st, nil, &log)
+	for _, w := range []string{
+		"Photos libraries: removed 1 of Apple's copies (moved 0 face names, 0 ratings and 1 stars to the originals)",
+		"app copies: removed 1 thumbnails and previews of photo apps (moved 0 face names, 0 ratings and 1 stars to the photos they copy)",
+		"or hand-named faces, ratings or stars on them)",
+	} {
+		if !strings.Contains(log.String(), w) {
+			t.Errorf("log lacks %q:\n%s", w, &log)
+		}
+	}
+	if n, _ := st.StarCount(7); n != 2 {
+		t.Errorf("the account has %d stars after the clean-ups, want its 2", n)
+	}
+}
+
 // symlinkFolder replaces dir with a link to a folder holding the same
 // file, and returns that folder.
 func symlinkFolder(t *testing.T, dir string) string {
