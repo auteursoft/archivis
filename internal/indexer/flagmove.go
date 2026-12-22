@@ -554,7 +554,8 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 // those gone longer than store.KeepDeleted: until then a copy put back by
 // hand still gets it back. Only while the location is ready (a drive not
 // mounted is not an emptied folder), and only for files in it now (a past
-// location's can't be told); a restore under way is never forgotten, nor a
+// location's can't be told, and none of its photos is forgotten while that
+// is so); a restore under way is never forgotten, nor a
 // photo whose file can't be looked for now (a lookup that fails otherwise
 // than "not there"), though it was found gone before. It returns how many
 // were forgotten.
@@ -572,6 +573,11 @@ func ForgetGoneDeleted(st *store.Store, now time.Time) (int, error) {
 	var hold []int64
 	for _, d := range ds {
 		if !store.InDir(d.DeletedPath, loc.Dir) {
+			// in a location used before, which can't be looked at: one
+			// found gone while it was the location may be back there
+			if d.GoneAt != 0 {
+				hold = append(hold, d.ID)
+			}
 			continue
 		}
 		_, err := lstatDeleted(d.DeletedPath)

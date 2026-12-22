@@ -1107,3 +1107,114 @@ func TestRestoreAskedAndPutBackByHandWithTheCopyStillThere(t *testing.T) {
 		t.Fatal("a copy was removed")
 	}
 }
+
+// A deleted photo found gone, whose delete location is then set elsewhere,
+// is not forgotten while that is so: its old location can't be looked at,
+// and the file may be back there. Set again, the location is looked at,
+// and what is still gone is forgotten.
+func TestForgetGoneDeletedNotInALocationUsedBefore(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("a.jpg")
+	f.st.CancelRestore(id)
+	os.Remove(gone)
+	now := time.Now()
+	if n, err := ForgetGoneDeleted(f.st, now); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil || d.GoneAt == 0 {
+		t.Fatalf("not found gone: %+v", d)
+	}
+	trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+	os.MkdirAll(trash2, 0o755)
+	if _, err := SetFlagDir(f.st, store.FlagDelete, trash2, true); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(store.KeepDeleted + time.Hour)
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 0 {
+		t.Fatalf("forgotten while its location is one used before: %d %v", n, err)
+	}
+	if a := f.apply(FlagApplyOptions{}); a.Forgotten != 0 {
+		t.Fatalf("%+v", a)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d == nil {
+		t.Fatal("its record is gone")
+	}
+	if _, err := SetFlagDir(f.st, store.FlagDelete, f.trash, true); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ForgetGoneDeleted(f.st, later); err != nil || n != 1 {
+		t.Fatalf("with its location set again: %d %v", n, err)
+	}
+}
+
+// A photo put back by hand, its deleted copy gone: its sidecars in the
+// delete location come back beside it, but only through real folders. With
+// its folder there replaced by a link, nothing the link leads to is moved,
+// and the restore stays asked for.
+func TestRestorePutBackTakesNoSidecarsThroughALink(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	id, gone := f.deleteAndAsk("2024/a.jpg")
+	// put back by hand, as it was, and the deleted copy removed
+	b, _ := os.ReadFile(gone)
+	fi, _ := os.Stat(gone)
+	p := f.src("2024/a.jpg")
+	os.WriteFile(p, b, 0o644)
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	// its folder in the delete location replaced by a link to another
+	// folder, which holds someone's a.xmp
+	outside := realTempDir(t)
+	theirs := filepath.Join(outside, "a.xmp")
+	os.WriteFile(theirs, []byte("<x/>"), 0o644)
+	folder := filepath.Dir(gone)
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	a := f.apply(FlagApplyOptions{})
+	if !exists(theirs) || exists(f.src("2024/a.xmp")) {
+		t.Fatalf("a file the link leads to was moved: %+v", a.Restores)
+	}
+	if len(a.Restores.Restored) != 0 || len(a.Restores.Failed) != 1 || !strings.Contains(a.Restores.Failed[0].Why, "is a link or a file, not a folder") {
+		t.Fatalf("%+v", a.Restores)
+	}
+	if d, _ := f.st.DeletedPhoto(id); d.State() != "restore asked" {
+		t.Fatalf("state: %s", d.State())
+	}
+	// the link removed, it counts as moved back
+	os.Remove(folder)
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 {
+		t.Fatalf("with the link gone: %+v", a.Restores)
+	}
+}
+
+// A restored photo has the flags people gave it, but not the flags for
+// deletion: restoring it is that decision taken back, and with them it
+// would be deleted again by the next flags apply.
+func TestRestoredPhotoIsNotDeletedAgain(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaaa", "2024/c.jpg": "cc", "b.jpg": "bb"})
+	if err := f.st.SetFlag(5, f.ids["2024/a.jpg"], store.FlagKeep); err != nil { // someone who does not decide
+		t.Fatal(err)
+	}
+	f.deleteAndAsk("2024/a.jpg")
+	if a := f.apply(FlagApplyOptions{}); len(a.Restores.Restored) != 1 {
+		t.Fatalf("%+v", a.Restores)
+	}
+	p := f.src("2024/a.jpg")
+	fi, _ := os.Stat(p)
+	fp, _ := Fingerprint(p, fi.Size())
+	r := &store.Result{Photo: store.Photo{Path: p, Size: fi.Size(), MTime: fi.ModTime().Unix(), Fingerprint: fp, Version: store.SchemaVersion}}
+	if err := f.st.Save([]*store.Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.st.Flags(5, []int64{r.Photo.ID}); got[r.Photo.ID] != store.FlagKeep {
+		t.Fatalf("the flag someone gave it is not back: %v", got)
+	}
+	if got, _ := f.st.Flags(0, []int64{r.Photo.ID}); got[r.Photo.ID] != store.FlagNone {
+		t.Fatalf("the flag for deletion is back: %v", got)
+	}
+	if a := f.apply(FlagApplyOptions{}); len(a.Deleted) != 0 || !exists(p) {
+		t.Fatalf("the restored photo was deleted again: %+v", a)
+	}
+}

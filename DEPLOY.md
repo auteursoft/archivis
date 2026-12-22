@@ -1150,7 +1150,10 @@ archivis flags apply               # move it
   the nightly index with `--apply-flags`, which does it before indexing, so
   the photo is back that night.
   - Once it is catalogued again, its named faces (found again by their
-    place in the photo), ratings and stars come back. A named face not
+    place in the photo), ratings and stars come back, and so do its keep
+    and slow-storage flags, with their dates. Flags for deletion do not:
+    restoring the photo takes that decision back, and the next run would
+    delete it again. A named face not
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds
@@ -1167,7 +1170,9 @@ archivis flags apply               # move it
     them whether or not a restore is asked for. `flags apply` itself
     calls one you put back there moved back only once its copy is gone
     from the delete location; while a copy is still there it moves
-    nothing and says so, and that copy is yours to remove. Put back over
+    nothing and says so, and that copy is yours to remove. Its sidecars
+    are taken from the delete location through real folders only, as the
+    file would be. Put back over
     the file of another photo catalogued at its place since, it comes
     back onto that record.
   - A photo deleted from slow storage goes back to the collection it came
@@ -1177,6 +1182,8 @@ archivis flags apply               # move it
     for 90 days after it has gone from there (once you empty the folder);
     then `flags apply`, or the nightly index with `--apply-flags`, forgets
     it. A restore asked for is never forgotten; take it back to let it go.
+    Nor is what was given for a file in a delete location used before:
+    that folder is not looked at, so its files are not taken for gone.
     Names still to come are not forgotten while their photo is catalogued.
   - The file goes back only inside a collection that is there (not an
     unplugged drive's empty mount point), and never onto another file. An

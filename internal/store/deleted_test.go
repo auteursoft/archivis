@@ -950,3 +950,48 @@ func TestOpenGivesPeopleTheirTokens(t *testing.T) {
 		t.Fatalf("after opening the earlier catalogue: %v", got)
 	}
 }
+
+// The flags people gave a deleted photo are kept, each with its day, and
+// come back with it, except those for deletion: restoring the photo takes
+// that decision back.
+func TestDeletedPhotoFlagsComeBack(t *testing.T) {
+	st, p, id := deletedFixture(t) // user 0 flagged it for deletion, which was done
+	d, _ := st.DeletedPhoto(id)
+	if len(d.Given.Flags) != 1 || d.Given.Flags[0].User != 0 || d.Given.Flags[0].Flag != FlagDelete {
+		t.Fatalf("kept: %+v", d.Given.Flags)
+	}
+	// a second photo, flagged by several people
+	r := &Result{Photo: Photo{Path: "/pics/b.jpg", Size: 11, MTime: 101, Fingerprint: "abcdefabcdefabcdefabcdefabcdef01", Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	for user, flag := range map[int64]int{0: FlagDelete, 5: FlagKeep, 6: FlagSlow, 7: FlagDelete} {
+		if err := st.SetFlag(user, r.Photo.ID, flag); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.DB.Exec(`UPDATE flags SET at = 1000 + user_id WHERE photo_id = ?`, r.Photo.ID)
+	if _, err := st.MovedToDelete(r.Photo.ID, r.Photo.Path, "/trash/pics/b.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	back := &Result{Photo: Photo{Path: "/pics/b.jpg", Size: 11, MTime: 101, Fingerprint: r.Photo.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{back}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.DB.Query(`SELECT user_id, flag, at FROM flags WHERE photo_id = ? ORDER BY user_id`, back.Photo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got [][3]int64
+	for rows.Next() {
+		var u, fl, at int64
+		rows.Scan(&u, &fl, &at)
+		got = append(got, [3]int64{u, fl, at})
+	}
+	if len(got) != 2 || got[0] != [3]int64{5, FlagKeep, 1005} || got[1] != [3]int64{6, FlagSlow, 1006} {
+		t.Fatalf("flags back: %v, want those of 5 (keep) and 6 (slow storage), as they were", got)
+	}
+	// a flag given since it came back is not replaced by one kept
+	_ = p
+}

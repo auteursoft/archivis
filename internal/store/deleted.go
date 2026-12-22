@@ -18,6 +18,7 @@ type Given struct {
 	Faces    []GivenFace     `json:"faces,omitempty"`
 	Feedback []GivenFeedback `json:"feedback,omitempty"`
 	Stars    []GivenStar     `json:"stars,omitempty"`
+	Flags    []GivenFlag     `json:"flags,omitempty"`
 }
 
 // GivenFace is a face named by hand: its box, and the person, who may be
@@ -47,6 +48,16 @@ type GivenFeedback struct {
 
 // GivenStar is an account's star.
 type GivenStar struct{ User, At int64 }
+
+// GivenFlag is an account's flag on the photo when it was deleted, those
+// for deletion among them: kept as they were, though a flag for deletion
+// does not come back with the photo (restoring it takes that decision
+// back, and the next flags apply would delete it again).
+type GivenFlag struct {
+	User int64
+	Flag int
+	At   int64
+}
 
 // Empty reports whether nothing was given.
 func (g Given) Empty() bool { return len(g.Faces)+len(g.Feedback)+len(g.Stars) == 0 }
@@ -172,6 +183,20 @@ func keepDeleted(tx *sql.Tx, id int64, back, to, decided string, at int64) error
 			return err
 		}
 		g.Stars = append(g.Stars, st)
+		return nil
+	}); err != nil {
+		return err
+	}
+	rows, err = tx.Query(`SELECT user_id, flag, at FROM flags WHERE photo_id = ? ORDER BY user_id`, id)
+	if err != nil {
+		return err
+	}
+	if err := eachRow(rows, func() error {
+		var f GivenFlag
+		if err := rows.Scan(&f.User, &f.Flag, &f.At); err != nil {
+			return err
+		}
+		g.Flags = append(g.Flags, f)
 		return nil
 	}); err != nil {
 		return err
@@ -386,7 +411,7 @@ func (gf GivenFace) person(tx *sql.Tx) (int64, error) {
 }
 
 // restoreOnto gives the photo id (the deleted photo, catalogued again) the
-// ratings and stars it had, and marks it restored; unnamed are its named
+// ratings, stars and flags it had (none for deletion), and marks it restored; unnamed are its named
 // faces not found again, whose names are still to come to it, lost the
 // names of people removed since. A judgement another, identical catalogued
 // photo holds (the twin it passed to when the photo was deleted; a
@@ -410,6 +435,16 @@ func (d *DeletedPhoto) restoreOnto(tx *sql.Tx, id int64, unnamed []GivenFace, lo
 	}
 	for _, st := range d.Given.Stars {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) VALUES (?, ?, ?)`, st.User, id, st.At); err != nil {
+			return err
+		}
+	}
+	// its flags, but none for deletion (see GivenFlag); one given since it
+	// came back stands
+	for _, f := range d.Given.Flags {
+		if f.Flag == FlagDelete {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO flags (user_id, photo_id, flag, at) VALUES (?, ?, ?, ?)`, f.User, id, f.Flag, f.At); err != nil {
 			return err
 		}
 	}

@@ -105,6 +105,15 @@ func ApplyRestores(st *store.Store, dryRun bool, logf func(string, ...any)) (Res
 				continue
 			}
 			if like {
+				// its place in the delete location, where its copy is
+				// looked for and its sidecars are taken from, is reached
+				// through real folders only: a link there leads elsewhere
+				if loc := st.FlagLocation(store.FlagDelete); loc.Dir != "" && store.InDir(d.DeletedPath, loc.Dir) {
+					if err := folderUnder(loc.Dir, filepath.Dir(d.DeletedPath), false); err != nil {
+						res.Failed = append(res.Failed, SkippedMove{d.Path, "it is back at its place, but " + err.Error()})
+						continue
+					}
+				}
 				if why, wait := deletedCopyGone(st, d.DeletedPath); why != "" {
 					if wait {
 						res.Waiting = append(res.Waiting, SkippedMove{d.Path, "it is back at its place, but " + why})
