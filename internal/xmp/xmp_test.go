@@ -433,3 +433,45 @@ func TestReadIIMReadError(t *testing.T) {
 		t.Fatalf("not a JPEG: %+v %v", m, err)
 	}
 }
+
+// What a photo says of itself is in the descriptions of rdf:RDF. A
+// description within a property is of something else (a place shown, an
+// ingredient of a composite) and gives the photo no title, creator or place,
+// also where the photo's own says none.
+func TestParsePacketOwnDescriptionsOnly(t *testing.T) {
+	p := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+  xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmp:Rating="3">
+ <dc:subject><rdf:Bag><rdf:li>own</rdf:li></rdf:Bag></dc:subject>
+ <Iptc4xmpExt:LocationShown><rdf:Bag>
+  <rdf:li><rdf:Description photoshop:City="Shown City" photoshop:State="Shown State" Iptc4xmpCore:Location="Shown Spot" Iptc4xmpExt:Sublocation="Shown Sublocation"/></rdf:li>
+ </rdf:Bag></Iptc4xmpExt:LocationShown>
+ <xmpMM:Pantry><rdf:Bag><rdf:li>
+  <rdf:Description xmp:Label="Blue" photoshop:Headline="Ingredient headline" photoshop:Country="Ingredientland">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Ingredient title</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Ingredient caption</rdf:li></rdf:Alt></dc:description>
+   <dc:creator><rdf:Seq><rdf:li>Someone Else</rdf:li></rdf:Seq></dc:creator>
+   <dc:subject><rdf:Bag><rdf:li>theirs</rdf:li></rdf:Bag></dc:subject>
+  </rdf:Description>
+ </rdf:li></rdf:Bag></xmpMM:Pantry>
+</rdf:Description>
+<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Country="France"/>
+</rdf:RDF></x:xmpmeta>`
+	m, err := ParsePacket([]byte(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "" || m.Caption != "" || m.Headline != "" || m.Label != "" || len(m.Creator) != 0 || m.Location != "" || m.City != "" || m.State != "" {
+		t.Errorf("taken from within a property: %+v", m)
+	}
+	// its own, in whichever of its descriptions
+	if m.Rating == nil || *m.Rating != 3 || !reflect.DeepEqual(m.Keywords, []string{"own"}) || m.Country != "France" || m.Place() != "France" {
+		t.Errorf("its own: %+v", m)
+	}
+	// a packet that is rdf:RDF alone is read as one in x:xmpmeta
+	bare := p[strings.Index(p, "<rdf:RDF"):strings.Index(p, "</x:xmpmeta>")]
+	if b, err := ParsePacket([]byte(bare)); err != nil || !reflect.DeepEqual(b, m) {
+		t.Errorf("rdf:RDF alone: %+v %v", b, err)
+	}
+}

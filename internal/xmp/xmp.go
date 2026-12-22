@@ -168,13 +168,6 @@ func parseTree(b []byte) (*node, error) {
 	return root, nil
 }
 
-func walk(n *node, fn func(*node)) {
-	fn(n)
-	for _, c := range n.children {
-		walk(c, fn)
-	}
-}
-
 // values is a property's values: the items of an rdf:Bag, rdf:Seq or
 // rdf:Alt (an Alt's x-default first), else its text.
 func values(n *node) []string {
@@ -204,14 +197,31 @@ func values(n *node) []string {
 	return nil
 }
 
-// props gathers the simple properties of every rdf:Description: as its
-// attributes, and as its child elements.
+// descriptions are the photo's own rdf:Descriptions: those of rdf:RDF. One
+// within a property is of something else (a place shown, an ingredient of
+// a composite), not of the photo.
+func descriptions(root *node) []*node {
+	var out []*node
+	var find func(n *node)
+	find = func(n *node) {
+		for _, c := range n.children {
+			switch {
+			case !n.is(nsRDF, "RDF"):
+				find(c)
+			case c.is(nsRDF, "Description"):
+				out = append(out, c)
+			}
+		}
+	}
+	find(root)
+	return out
+}
+
+// props gathers the simple properties of the photo's own rdf:Descriptions:
+// as their attributes, and as their child elements.
 func props(root *node) map[xml.Name][]string {
 	out := map[xml.Name][]string{}
-	walk(root, func(n *node) {
-		if !n.is(nsRDF, "Description") {
-			return
-		}
+	for _, n := range descriptions(root) {
 		for _, a := range n.attrs {
 			if a.Name.Space != nsRDF && a.Name.Space != "xmlns" && a.Name.Space != "" && strings.TrimSpace(a.Value) != "" {
 				if _, seen := out[a.Name]; !seen {
@@ -227,7 +237,7 @@ func props(root *node) map[xml.Name][]string {
 				out[c.name] = v
 			}
 		}
-	})
+	}
 	return out
 }
 
