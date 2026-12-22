@@ -283,6 +283,65 @@ func TestSetStorageTakesOverAPastLocationOfTheOtherKind(t *testing.T) {
 	}
 }
 
+// The other kind's location in use, mounted elsewhere (its marker with it,
+// and no longer where the catalogue has it), is not a copy of it: set for
+// this kind, it is refused, its marker left as it is, so the drive holding
+// slow storage never becomes the delete location by one wrong choice. Set
+// for its own kind it is re-pointed, as ever.
+func TestSetStorageRefusesTheOtherKindsStorageMovedHere(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 {
+		t.Fatalf("%+v", a)
+	}
+	cold := f.st.FlagLocation(store.FlagSlow)
+	remounted := f.cold + " 1"
+	if err := os.Rename(f.cold, remounted); err != nil {
+		t.Fatal(err)
+	}
+	trash := f.st.FlagLocation(store.FlagDelete)
+	if _, err := SetStorage(f.st, store.FlagDelete, remounted, true); err == nil || !strings.Contains(err.Error(), "marker of the slow-storage location") {
+		t.Fatalf("slow storage, mounted elsewhere, set as the delete location: %v", err)
+	}
+	if token, err := markerToken(remounted); err != nil || token != cold.Token {
+		t.Fatalf("its marker was replaced: %q %v", token, err)
+	}
+	if now := f.st.FlagLocation(store.FlagDelete); now != trash {
+		t.Fatalf("the delete location changed: %+v", now)
+	}
+	c, err := SetStorage(f.st, store.FlagSlow, remounted, true)
+	if err != nil || !c.Relocated || c.Photos != 1 {
+		t.Fatalf("set for its own kind: %+v %v", c, err)
+	}
+	if got := f.path(f.ids["a.jpg"]); got != filepath.Join(remounted, "Archive1", "a.jpg") {
+		t.Fatalf("catalogued at %s", got)
+	}
+}
+
+// Slow storage used before that a stopped move may have left a photo's
+// file in (the catalogue not yet told) can't become the delete location:
+// that file is not a deleted one.
+func TestSetStorageKeepsSlowStorageAStoppedMoveWasTo(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	f.flag("a.jpg", store.FlagSlow)
+	left := f.stoppedMove("a.jpg", store.FlagSlow)
+	cold2 := filepath.Join(filepath.Dir(f.cold), "cold2")
+	os.MkdirAll(cold2, 0o755)
+	if _, err := SetStorage(f.st, store.FlagSlow, cold2, true); err != nil {
+		t.Fatal(err)
+	}
+	trash := f.st.FlagLocation(store.FlagDelete)
+	if _, err := SetStorage(f.st, store.FlagDelete, f.cold, true); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("slow storage a stopped move was to, as the delete location: %v", err)
+	}
+	if now := f.st.FlagLocation(store.FlagDelete); now != trash || !exists(left) {
+		t.Fatalf("the delete location changed: %+v", now)
+	}
+	if ss, _ := f.st.StorageLocations(store.FlagSlow); len(ss) != 2 {
+		t.Fatalf("slow storage: %+v", ss)
+	}
+}
+
 // A location set again by its marker (the same storage) is still checked
 // to be writable, as a new one is.
 func TestSetStorageAgainChecksItIsWritable(t *testing.T) {

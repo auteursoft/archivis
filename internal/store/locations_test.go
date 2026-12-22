@@ -263,10 +263,20 @@ func TestTakeOverStorage(t *testing.T) {
 	if !st.InSlowStorage("/cold/A/1.jpg") || st.FlagDir(FlagDelete) != "/trash2" {
 		t.Fatal("refused, yet changed")
 	}
-	// emptied of catalogued photos, it can
+	// nor while a stopped move to slow storage may have left a file in it
 	if _, err := st.DB.Exec(`DELETE FROM photos WHERE path = '/cold/A/1.jpg'`); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.StartMove(photoAt(t, st, "/pics/3.jpg"), FlagSlow, "/pics/3.jpg", "/cold/pics/3.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TakeOverStorage(cold.ID, FlagDelete, "/cold", false); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("slow storage a stopped move was to taken over: %v", err)
+	}
+	if err := st.EndMove(photoAt(t, st, "/pics/3.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	// emptied of catalogued photos, it can
 	if err := st.TakeOverStorage(cold.ID, FlagDelete, "/cold", false); err != nil {
 		t.Fatal(err)
 	}
@@ -307,4 +317,14 @@ func TestRelocatePrefixEitherSpelling(t *testing.T) {
 	if got := allPaths(t, st); !reflect.DeepEqual(got, []string{"/Volumes/New/a.jpg", "/Volumes/New/b.jpg"}) {
 		t.Fatalf("paths: %v", got)
 	}
+}
+
+// photoAt is the id of the photo catalogued at path.
+func photoAt(t *testing.T, st *Store, path string) int64 {
+	t.Helper()
+	k, err := st.Lookup(path)
+	if err != nil || k == nil {
+		t.Fatalf("no photo at %s: %v", path, err)
+	}
+	return k.ID
 }

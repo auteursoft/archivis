@@ -242,7 +242,9 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 	// kind (the same storage, here or moved); taken, one that was the
 	// other kind's and is no longer in use, taken over for this kind. The
 	// marker of the other kind's location in use is that location's if dir
-	// is its folder, and elsewhere only a copy of it, which is replaced
+	// is its folder; elsewhere it is a copy of it, which is replaced, only
+	// while that location still has its marker where it is (else dir is
+	// that storage, moved here, and is refused for this kind)
 	var match, taken *store.StorageLocation
 	if token, err := markerToken(abs); err == nil && token != "" {
 		for i, l := range locs {
@@ -254,6 +256,12 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 				taken = &locs[i]
 			case overlap(abs, l.Dir) || overlap(named, l.Dir):
 				return c, fmt.Errorf("%s holds the marker of the %s location (%s): choose another folder", is, kindName(l.Kind), l.Dir)
+			default:
+				// elsewhere, a copy of it only while that location still
+				// has its own: else this is that storage, moved here
+				if at, err := markerToken(l.Dir); err != nil || at != token {
+					return c, fmt.Errorf("%s holds the marker of the %s location, which is no longer at %s: it is that storage, moved or mounted here. Set it as the %s location (what is catalogued in it follows), or choose another folder", is, kindName(l.Kind), l.Dir, kindName(l.Kind))
+				}
 			}
 		}
 	}

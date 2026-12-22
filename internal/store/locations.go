@@ -223,8 +223,9 @@ func (s *Store) RelocateStorage(id int64, dir string, systemDisk bool) (int64, e
 // the current location for kind, at dir (where its marker was found): it
 // is the same storage, one location and not two (a location of kind
 // already at dir is replaced by it). A location in use is refused, and so
-// is slow storage photos are still catalogued in (they are not deleted
-// files). Callers hold the index lock.
+// is slow storage photos are still catalogued in, or a stopped move to
+// slow storage may have left a file in (they are not deleted files).
+// Callers hold the index lock.
 func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool) error {
 	if !hasLocation(kind) {
 		return fmt.Errorf("flag %d has no location", kind)
@@ -256,6 +257,17 @@ func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool)
 				if n > 0 {
 					return fmt.Errorf("%d photos are still catalogued in %s, in slow storage: it can't become the delete location while they are there", n, d)
 				}
+			}
+			var stopped int
+			for _, r := range underRanges(TrimDir(d)) {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM flag_moving WHERE kind = ? AND to_path >= ? AND to_path < ?`, FlagSlow, r[0], r[1]).Scan(&n); err != nil {
+					return err
+				}
+				stopped += n
+			}
+			if stopped > 0 {
+				return fmt.Errorf("a move to slow storage that was stopped may have left a photo's file in %s: it can't become the delete location until that is settled (archivis flags apply)", d)
 			}
 			if d == dir {
 				break

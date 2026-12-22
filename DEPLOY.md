@@ -1141,10 +1141,11 @@ does one of three things:
 - If it holds the file of a location of the other kind that is no longer
   in use (the delete location before, set for slow storage now), it is that
   storage too, taken over for this kind with its file: one location, not
-  two. Slow storage used before with photos still catalogued in it can't
-  become the delete location, and the other kind's location in use is
-  refused. A copy of that one's file in another folder is not it, and is
-  replaced.
+  two. Slow storage used before with photos still catalogued in it (or a
+  stopped move's file) can't become the delete location, and the other
+  kind's location in use is refused, where it is or mounted elsewhere. A
+  copy of its file in another folder, while it still has its own, is not
+  it, and is replaced.
 - Any other folder (a new, empty drive when the old one is full) becomes
   where files go from now on. The location before stays listed under
   **Used before**: its photos stay where they are, still marked *in slow
