@@ -561,3 +561,90 @@ func TestVerifyRecordsNothingForAPhotoIndexedMeanwhile(t *testing.T) {
 		t.Fatal("not checked at its new path by the next run")
 	}
 }
+
+// A limit below the size of a batch of the queue leaves no photo out: the
+// queue is listed anew by each run, those checked longest ago (or never)
+// first, so runs of three go through seven photos before any is checked a
+// second time.
+func TestVerifyLimitedRunsReachEveryPhoto(t *testing.T) {
+	files := map[string]string{}
+	for _, n := range []string{"1", "2", "3", "4", "5", "6", "7"} {
+		files[n+".jpg"] = "photo " + n
+	}
+	f := newFlagMoveFixture(t, files)
+	seen := map[int64]int{}
+	for run := 1; run <= 3; run++ {
+		res, err := Verify(context.Background(), f.st, VerifyOptions{Limit: 3})
+		want := 3
+		if run == 3 {
+			want = 1 // the last one never checked; then the limit goes on to those checked first
+		}
+		if err != nil || res.Checked != 3 || res.OK != 3 {
+			t.Fatalf("run %d: %+v %v", run, res, err)
+		}
+		fresh := 0
+		for _, id := range f.ids {
+			at, ok, _ := f.st.FixityOf(id)
+			if at != 0 && ok && seen[id] == 0 {
+				seen[id] = run
+				fresh++
+			}
+		}
+		if fresh != want {
+			t.Fatalf("run %d checked %d photos for the first time, want %d (so far %v)", run, fresh, want, seen)
+		}
+		// a while passes between runs
+		f.st.DB.Exec(`UPDATE fixity SET checked_at = checked_at - 100`)
+	}
+	if len(seen) != len(f.ids) {
+		t.Fatalf("after three runs of three, checked %d of %d", len(seen), len(f.ids))
+	}
+}
+
+// A file overwritten with the content of another photo, its date kept, is
+// corrupted; the other photo, whose own content that is, is not: not while
+// it has yet to be checked itself, not when it is, and not after the damaged
+// file is indexed again as it is.
+func TestVerifyCorruptedIntoAnotherPhotosContent(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"x/a.jpg": "aaaa", "y/b.jpg": "bbbb"})
+	a, b := f.src("x/a.jpg"), f.src("y/b.jpg")
+	// catalogued as the index does, b with a date of its own
+	fi, _ := os.Stat(b)
+	other := fi.ModTime().Add(-48 * time.Hour)
+	os.Chtimes(b, other, other)
+	ida, idb := indexAgain(t, f.st, a), indexAgain(t, f.st, b)
+	rewrite(t, a, "bbbb")
+	// a's folder alone is checked first: b has no check of its own yet
+	res, err := Verify(context.Background(), f.st, VerifyOptions{Dir: filepath.Dir(a)})
+	if err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != a {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(idb); at != 0 || ok {
+		t.Fatalf("the photo whose content it is, not yet checked, reads checked at %d, ok %v", at, ok)
+	}
+	if fs, _ := f.st.FixityFailures(10); len(fs) != 1 || fs[0].ID != ida {
+		t.Fatalf("failures: %+v", fs)
+	}
+	res, err = verifyLater(t, f.st)
+	if err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != a || res.OK != 1 {
+		t.Fatalf("everything checked: %+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(idb); at == 0 || !ok {
+		t.Fatalf("the photo whose content it is: %d %v", at, ok)
+	}
+	indexAgain(t, f.st, a) // forced: catalogued with b's content
+	res, err = verifyLater(t, f.st)
+	if err != nil || len(res.Corrupt) != 1 || res.Corrupt[0].Path != a || res.OK != 1 {
+		t.Fatalf("after the damaged file was indexed again: %+v %v", res, err)
+	}
+	if at, ok, _ := f.st.FixityOf(ida); at == 0 || ok {
+		t.Fatalf("the damaged one: %d %v", at, ok)
+	}
+	// accepted, the damaged one is sound, and the other still is
+	if err := Accept(f.st, a); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := verifyLater(t, f.st); err != nil || len(res.Corrupt) != 0 || res.OK != 2 {
+		t.Fatalf("after accepting it: %+v %v", res, err)
+	}
+}

@@ -879,12 +879,15 @@ archivis verify status       # how much is checked, what failed, photos with onl
   then holds the fingerprint of the damaged file, and that is no check
   passed. It is cleared when a check finds the content first catalogued
   again, that is, once you have restored it. Corrupted photos are checked
-  first in every run, so the next one clears it.
+  first in every run, so the next one clears it. It is the damaged file
+  that is marked (by its date), not what it now holds: another photo
+  whose own content that is stays sound.
 - If you changed the photo yourself with a tool that kept its date, it is
   not damaged, but Archivis can't tell. Index its folder again with
   `--force`, then say so: `archivis verify accept /path/to/photo.jpg`. The
   file is read once more, and from then on is checked against what it
-  holds now.
+  holds now. If an index catalogued the photo again while it was read,
+  nothing is accepted and the command says so: run it again.
 - A photo that is there, with its size and date as catalogued, and can't
   be read (a failing drive, usually) is a failure as well: the command
   fails, and `verify status` and the photo's page say that it could not be

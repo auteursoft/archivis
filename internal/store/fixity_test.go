@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -567,5 +568,197 @@ func TestFixityRecordedOnlyForThePhotoAsListed(t *testing.T) {
 	}
 	if at, ok, _ := st.FixityOf(x); at == 0 || ok {
 		t.Fatalf("the corrupted content, indexed meanwhile, passes: at %d ok %v", at, ok)
+	}
+}
+
+// Content found in a photo's file in place of its own marks that file, not
+// the content: another photo properly catalogued with the same content (a
+// file with another date) is no failure, and is not treated as one by
+// verify. The corrupted file itself stays failed however it is catalogued
+// again: forced, its date touched, or under a new name with its date.
+func TestFixityRotIsOfTheFileNotOfAnyCopy(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rs := []*Result{
+		{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('1'), Version: SchemaVersion}},
+		// its own, proper content is what will be found in 1.jpg
+		{Photo: Photo{Path: "/b/own.jpg", Size: 1, MTime: 200, Fingerprint: full('9'), Version: SchemaVersion}},
+	}
+	if err := st.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	bad, own := rs[0].Photo.ID, rs[1].Photo.ID
+	listed := func(id int64) ToVerify {
+		t.Helper()
+		q, err := st.VerifyQueue("", 1<<40, ToVerify{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range q {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatalf("photo %d is not in the queue: %+v", id, q)
+		return ToVerify{}
+	}
+	if still, err := st.RecordChecked(listed(bad), full('1'), full('9')); err != nil || !still {
+		t.Fatalf("%v %v", still, err)
+	}
+	sound := func(when string) {
+		t.Helper()
+		if at, ok, err := st.FixityOf(own); err != nil || at != 0 || ok {
+			t.Fatalf("%s: the other photo reads checked at %d, ok %v (%v): want never checked", when, at, ok, err)
+		}
+		if v := listed(own); v.Rot {
+			t.Fatalf("%s: the other photo is listed as corrupted content indexed again", when)
+		}
+		fs, err := st.FixityFailures(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range fs {
+			if f.ID == own {
+				t.Fatalf("%s: the other photo is among the failures: %+v", when, fs)
+			}
+		}
+		if was, err := st.RotOfListed(listed(own)); err != nil || len(was) != 0 {
+			t.Fatalf("%s: what the other photo's content replaced: %v %v", when, was, err)
+		}
+	}
+	failed := func(when string, id int64) {
+		t.Helper()
+		if at, ok, err := st.FixityOf(id); err != nil || at == 0 || ok {
+			t.Fatalf("%s: the corrupted photo reads %d %v %v, want a failure", when, at, ok, err)
+		}
+		// once it is catalogued with what was found in it
+		if v := listed(id); v.Fingerprint == full('9') {
+			if was, err := st.RotOfListed(v); err != nil || len(was) != 1 || was[0] != full('1') {
+				t.Fatalf("%s: what its content replaced: %v %v", when, was, err)
+			}
+		}
+		if s, err := st.FixityStatusOf(""); err != nil || s.Failed != 1 {
+			t.Fatalf("%s: status %+v %v", when, s, err)
+		}
+	}
+	sound("found")
+	failed("found", bad)
+	// forced: catalogued with what it holds, its date as it was
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}})
+	sound("indexed again")
+	failed("indexed again", bad)
+	if v := listed(bad); !v.Rot {
+		t.Fatal("indexed again, it is not listed as corrupted content")
+	}
+	// its date touched
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 150, Fingerprint: full('9'), Version: SchemaVersion}}})
+	sound("touched")
+	failed("touched", bad)
+	if v := listed(bad); !v.Rot {
+		t.Fatal("touched, it is not listed as corrupted content: a check would pass it")
+	}
+	// under a new name (its folder renamed, the old name pruned), its date kept
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}})
+	moved := &Result{Photo: Photo{Path: "/c/1.jpg", Size: 1, MTime: 100, Fingerprint: full('9'), Version: SchemaVersion}}
+	st.Save([]*Result{moved})
+	st.DB.Exec(`DELETE FROM photos WHERE id = ?`, bad)
+	sound("renamed")
+	failed("renamed", moved.Photo.ID)
+	// the other photo, checked, passes
+	if still, err := st.RecordChecked(listed(own), full('9'), ""); err != nil || !still {
+		t.Fatalf("%v %v", still, err)
+	}
+	if at, ok, _ := st.FixityOf(own); at == 0 || !ok {
+		t.Fatalf("the other photo, checked: %d %v", at, ok)
+	}
+	failed("the other checked", moved.Photo.ID)
+}
+
+// Accepting a photo's content is for the photo as it is catalogued: if the
+// index catalogued it again meanwhile (other content), nothing is accepted,
+// nothing is forgotten, and the caller is told.
+func TestAcceptFixityRefusesAPhotoIndexedMeanwhile(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('1'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	id := r.Photo.ID
+	st.RecordFixity(id, full('1'), full('e'))
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('e'), Version: SchemaVersion}}})
+	// read and found to be 'e'; the index then catalogues it with 'f'
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 2, MTime: 2, Fingerprint: full('f'), Version: SchemaVersion}}})
+	if err := st.AcceptFixity(id, full('e')); !errors.Is(err, ErrNotAsAccepted) {
+		t.Fatalf("accepting content the photo is no longer catalogued with: %v", err)
+	}
+	if was, _ := st.RotOf(full('e')); len(was) != 1 {
+		t.Fatalf("what was found in place of the photo's content was forgotten: %v", was)
+	}
+	// catalogued with it again, it is still a failure, and can be accepted
+	st.Save([]*Result{{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 1, Fingerprint: full('e'), Version: SchemaVersion}}})
+	if at, ok, _ := st.FixityOf(id); at == 0 || ok {
+		t.Fatalf("still a failure: %d %v", at, ok)
+	}
+	if err := st.AcceptFixity(id, full('e')); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok, _ := st.FixityOf(id); at == 0 || !ok {
+		t.Fatalf("accepted: %d %v", at, ok)
+	}
+}
+
+// A catalogue whose fixity_rot was made before it kept the file's date is
+// carried over when opened: what it held applies as before (to any photo
+// catalogued with that content), and new findings keep the date.
+func TestOpenUpgradesFixityRot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Photo: Photo{Path: "/a/1.jpg", Size: 1, MTime: 7, Fingerprint: full('r'), Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE fixity_rot`,
+		`CREATE TABLE fixity_rot (got TEXT NOT NULL, fingerprint TEXT NOT NULL, found_at INTEGER NOT NULL, PRIMARY KEY (got, fingerprint)) WITHOUT ROWID`,
+		`INSERT INTO fixity_rot (got, fingerprint, found_at) VALUES ('` + full('r') + `', '` + full('1') + `', 5)`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if at, ok, err := st.FixityOf(r.Photo.ID); err != nil || at != 5 || ok {
+		t.Fatalf("carried over: at %d ok %v %v", at, ok, err)
+	}
+	var mtime int64 = -1
+	if err := st.DB.QueryRow(`SELECT mtime FROM fixity_rot WHERE got = ?`, full('r')).Scan(&mtime); err != nil || mtime != 0 {
+		t.Fatalf("the carried row's date: %d %v", mtime, err)
+	}
+	// two files found with the same content in place of the same: both kept
+	for _, m := range []int64{11, 12} {
+		p := &Result{Photo: Photo{Path: fmt.Sprintf("/b/%d.jpg", m), Size: 1, MTime: m, Fingerprint: full('2'), Version: SchemaVersion}}
+		st.Save([]*Result{p})
+		if err := st.RecordFixity(p.Photo.ID, full('2'), full('x')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM fixity_rot WHERE got = ?`, full('x')).Scan(&n)
+	if n != 2 {
+		var def string
+		st.DB.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'fixity_rot'`).Scan(&def)
+		t.Fatalf("%d rows for two files, want 2; the table: %s", n, def)
 	}
 }

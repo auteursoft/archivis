@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -14,15 +16,25 @@ import (
 // A failure stays when the index reads the corrupted file again (forced, its
 // date touched, its folder renamed) and catalogues the photo with the
 // fingerprint of what the file holds now: content found in place of what was
-// catalogued is remembered apart from the photo's check (fixity_rot), and a
-// photo catalogued with it is failed until a check finds the content first
-// catalogued again (restored from a backup), or its owner accepts it.
+// catalogued is remembered apart from the photo's check (fixity_rot), with
+// the date of the file it was found in, and that file's photo is failed
+// until a check finds the content first catalogued again (restored from a
+// backup), or its owner accepts it. It is the file that is marked, not the
+// content: another photo properly catalogued with the same content (a file
+// with another date) is not a failure.
 
 // How a photo p stands, in SQL, where its own check is joined as x (LEFT
 // JOIN fixity x ON x.photo_id = p.id).
 const (
-	// p is catalogued with content found in place of what was catalogued
-	fixityRot = `EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = p.fingerprint)`
+	// r, of fixity_rot, is about p's file: its content, found in a file
+	// with its date (the corrupted file itself, catalogued again as it is,
+	// in place or under a new name), or in place of what p's own check x
+	// was of (the file's date touched since), or kept before dates were
+	// (0: any photo with that content)
+	rotOfP = `r.got = p.fingerprint AND (r.mtime = p.mtime OR r.mtime = 0 OR r.fingerprint = x.fingerprint)`
+	// p is catalogued with content found, in its file, in place of what
+	// was catalogued
+	fixityRot = `EXISTS (SELECT 1 FROM fixity_rot r WHERE ` + rotOfP + `)`
 	// x is a check of the content p should have: what p is catalogued
 	// with, or, where that was found in place of other content, that
 	fixityMine = `(x.fingerprint = p.fingerprint OR EXISTS (SELECT 1 FROM fixity_rot r WHERE r.got = p.fingerprint AND r.fingerprint = x.fingerprint))`
@@ -36,7 +48,7 @@ const (
 	// content): no check of its content either
 	fixityUnread = `COALESCE(` + fixityMine + ` AND x.ok = 0 AND x.error != '', 0)`
 	// when (NULL: never)
-	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE r.got = p.fingerprint) END)`
+	fixityAt = `(CASE WHEN ` + fixityMine + ` THEN x.checked_at ELSE (SELECT MIN(r.found_at) FROM fixity_rot r WHERE ` + rotOfP + `) END)`
 )
 
 // ToVerify is a photo to check, with its place in the queue (Key: when it
@@ -112,7 +124,8 @@ func (s *Store) RecordFixity(id int64, fingerprint, got string) error {
 		return err
 	}
 	if len(got) == 32 && got != fingerprint {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) VALUES (?, ?, ?)`, got, fingerprint, now); err != nil {
+		// with the date of the photo's file, as catalogued
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT ?, ?, ?, mtime FROM photos WHERE id = ?`, got, fingerprint, now, id); err != nil {
 			return err
 		}
 	}
@@ -162,7 +175,7 @@ func (s *Store) RecordChecked(v ToVerify, fingerprint, got string) (still bool, 
 	}
 	n, _ := r.RowsAffected()
 	if len(got) == 32 && got != fingerprint {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) VALUES (?, ?, ?)`, got, fingerprint, now); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime) VALUES (?, ?, ?, ?)`, got, fingerprint, now, v.MTime); err != nil {
 			return false, err
 		}
 	}
@@ -197,35 +210,63 @@ func (s *Store) TriedFixityAs(v ToVerify) (still bool, err error) {
 	return n > 0, nil
 }
 
-// RotOf lists what the content got was found in place of: the fingerprints
-// photos were catalogued with when a check found got in their files.
+// RotOf lists what the content got was found in place of, in any file:
+// the fingerprints photos were catalogued with when a check found got in
+// their files.
 func (s *Store) RotOf(got string) ([]string, error) {
-	return s.strings(`SELECT fingerprint FROM fixity_rot WHERE got = ? ORDER BY found_at, fingerprint`, got)
+	return s.strings(`SELECT fingerprint FROM fixity_rot WHERE got = ? GROUP BY fingerprint ORDER BY MIN(found_at), fingerprint`, got)
 }
 
-// RotAgain records that a file catalogued with the content was, itself
-// found in place of what was catalogued, now holds got: got stands in
-// place of the same content.
-func (s *Store) RotAgain(was, got string) error {
+// RotOfListed lists what the content v is catalogued with was found in
+// place of, in v's own file (see rotOfP): empty for a photo properly
+// catalogued with content that was found, in another file, in place of
+// that one's.
+func (s *Store) RotOfListed(v ToVerify) ([]string, error) {
+	return s.strings(`SELECT r.fingerprint FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
+		WHERE p.id = ? AND p.fingerprint = ? GROUP BY r.fingerprint ORDER BY MIN(r.found_at), r.fingerprint`, v.ID, v.Fingerprint)
+}
+
+// RotAgain records that v's file, catalogued with content itself found in
+// place of what was catalogued, now holds got: got stands in place of the
+// same content, in that file.
+func (s *Store) RotAgain(v ToVerify, got string) error {
 	if len(got) != 32 {
 		return nil
 	}
-	_, err := s.DB.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at) SELECT ?, fingerprint, ? FROM fixity_rot WHERE got = ? AND fingerprint != ?`,
-		got, time.Now().Unix(), was, got)
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO fixity_rot (got, fingerprint, found_at, mtime)
+		SELECT ?, r.fingerprint, ?, p.mtime FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
+		WHERE p.id = ? AND p.fingerprint = ? AND r.fingerprint != ?`,
+		got, time.Now().Unix(), v.ID, v.Fingerprint, got)
 	return err
 }
 
+// ErrNotAsAccepted: the photo is no longer catalogued with the content
+// that was to be accepted (the index catalogued it again meanwhile).
+var ErrNotAsAccepted = errors.New("the photo is no longer catalogued with the content read: it was indexed again meanwhile, so nothing is accepted (try again)")
+
 // AcceptFixity records that the photo id's owner accepts the content it is
 // catalogued with, fingerprint, read again just now: it is checked, and
-// that content is no longer held to be corruption (of this photo or
-// another catalogued with it).
+// that content is no longer held to be corruption of its file. Only while
+// the photo is still catalogued with it: else ErrNotAsAccepted, and
+// nothing changes.
 func (s *Store) AcceptFixity(id int64, fingerprint string) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM fixity_rot WHERE got = ?`, fingerprint); err != nil {
+	var one int
+	switch err := tx.QueryRow(`SELECT 1 FROM photos WHERE id = ? AND fingerprint = ?`, id, fingerprint).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotAsAccepted
+	case err != nil:
+		return err
+	}
+	// what marks this photo's file (before its own check is replaced,
+	// which is part of what says so)
+	if _, err := tx.Exec(`DELETE FROM fixity_rot WHERE (got, fingerprint, mtime) IN (
+		SELECT r.got, r.fingerprint, r.mtime FROM photos p LEFT JOIN fixity x ON x.photo_id = p.id JOIN fixity_rot r ON `+rotOfP+`
+		WHERE p.id = ?)`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO fixity (photo_id, fingerprint, checked_at, ok, got) SELECT id, fingerprint, ?, 1, '' FROM photos WHERE id = ? AND fingerprint = ?`,

@@ -111,7 +111,7 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 			var was []string
 			if v.Rot {
 				var err error
-				if was, err = st.RotOf(v.Fingerprint); err != nil {
+				if was, err = st.RotOfListed(v); err != nil {
 					return res, err
 				}
 			}
@@ -177,7 +177,7 @@ func Verify(ctx context.Context, st *store.Store, o VerifyOptions) (VerifyResult
 				res.Corrupt = append(res.Corrupt, VerifyProblem{v.Path, "it was found corrupted, and indexed again as it is: restore it from a backup (or, if you changed it yourself, archivis verify accept)"})
 				logf("CORRUPT: %s\n", v.Path)
 				if got != v.Fingerprint {
-					err = st.RotAgain(v.Fingerprint, got)
+					err = st.RotAgain(v, got)
 				}
 			default:
 				res.Checked++
