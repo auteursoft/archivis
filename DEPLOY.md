@@ -1269,6 +1269,7 @@ archivis flags apply               # move it
   the catalogue. Nothing is erased: look through that folder, then empty it
   yourself. Names, ratings and stars a person gave the photo pass to an
   identical copy, if one is still catalogued, and are kept for a restore.
+  So are its places in sets.
 - **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
   deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
   lists them). The server moves the file back where it was on its next run,
@@ -1279,7 +1280,8 @@ archivis flags apply               # move it
     place in the photo), ratings and stars come back, and so do its keep
     and slow-storage flags, with their dates. Flags for deletion do not:
     restoring the photo takes that decision back, and the next run would
-    delete it again. A named face not
+    delete it again. It is back in the sets it was in; a set deleted
+    meanwhile is not made again. A named face not
     found then (an index with `--no-faces`, say) keeps its name waiting:
     the photo reads *restored, names to come*, and the face is named when
     an index that reads the photo again (`archivis index --force`) finds
