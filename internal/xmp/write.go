@@ -161,10 +161,22 @@ func field(s *xel, space, local string) string {
 	return ""
 }
 
+// marked reports whether e is, or carries, Archivis's mark on a region it
+// wrote: the Written field, as an element (as Archivis writes it) or as an
+// attribute (as another tool may write it back). The reader takes both
+// (readRegionItem).
+func marked(e *xel) bool {
+	if e.is(nsArchivis, "Written") && e.text() == "True" {
+		return true
+	}
+	v, _ := e.attr(nsArchivis, "Written")
+	return v == "True"
+}
+
 func readRegion(li *xel) region {
 	s := structOf(li)
 	r := region{el: li, name: field(s, nsMWGRS, "Name"), typ: field(s, nsMWGRS, "Type")}
-	r.ours = li.find(func(e *xel) bool { return e.is(nsArchivis, "Written") && e.text() == "True" }) != nil
+	r.ours = marked(li) || li.find(marked) != nil
 	if a := s.child(nsMWGRS, "Area"); a != nil {
 		as := structOf(a)
 		num := func(k string) float64 { v, _ := strconv.ParseFloat(field(as, nsArea, k), 64); return v }

@@ -386,3 +386,42 @@ func TestReadRawJPEGPair(t *testing.T) {
 		t.Fatalf("none: %+v", fs)
 	}
 }
+
+// The mark is Archivis's in either form: another tool that rewrites the
+// sidecar can turn the Written field into an attribute (the reader takes
+// both). A renamed person is then still written, and a remove still takes
+// the region out.
+func TestMergeKnowsItsMarkAsAnAttribute(t *testing.T) {
+	out, _, err := Merge(nil, turned(ada))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, form := range map[string]string{
+		"on Extensions":    `<mwg-rs:Extensions archivis:Written="True"/>`,
+		"on a Description": `<mwg-rs:Extensions><rdf:Description archivis:Written="True"/></mwg-rs:Extensions>`,
+	} {
+		from, to := strings.Index(string(out), "<mwg-rs:Extensions"), strings.Index(string(out), "</mwg-rs:Extensions>")
+		if from < 0 || to < from {
+			t.Fatalf("no Extensions in\n%s", out)
+		}
+		rewritten := string(out[:from]) + form + string(out[to+len("</mwg-rs:Extensions>"):])
+		if strings.Contains(rewritten, "<archivis:Written>") {
+			t.Fatalf("%s: not rewritten:\n%s", name, rewritten)
+		}
+		if m, err := ParsePacket([]byte(rewritten)); err != nil || len(m.People) != 0 {
+			t.Fatalf("%s: the reader takes it for the file's: %+v %v", name, m, err)
+		}
+		lovelace := Face{Name: "Ada Lovelace", Stored: ada.Stored, Shown: ada.Shown}
+		renamed, w, err := Merge([]byte(rewritten), turned(lovelace))
+		if err != nil || !reflect.DeepEqual(w.Faces, []string{"Ada Lovelace"}) || len(w.Kept) != 0 {
+			t.Fatalf("%s: renamed: %+v %v", name, w, err)
+		}
+		if rs := allRegions(t, renamed); len(rs) != 1 || rs[0].name != "Ada Lovelace" {
+			t.Fatalf("%s: renamed: %+v\n%s", name, rs, renamed)
+		}
+		gone, _, err := Merge([]byte(rewritten), Names{})
+		if err != nil || len(allRegions(t, gone)) != 0 || strings.Contains(string(gone), "Regions") {
+			t.Fatalf("%s: a remove left the region: %v\n%s", name, err, gone)
+		}
+	}
+}
