@@ -66,6 +66,7 @@ type AppCacheCleanup struct {
 	Removed       int // copies removed
 	LabelsMoved   int // manual face names moved to the twin
 	FeedbackMoved int // aesthetic judgements moved to the twin
+	StarsMoved    int // stars moved to the twin (not those the twin had already)
 	Kept          int // copies kept: no twin, and hand-named faces, ratings, stars or a place in a set on them, or the only copy of a Photos library photo
 }
 
@@ -78,7 +79,8 @@ const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
 // second by the same camera that looks alike) outside any cache; manual
 // face names, aesthetic judgements, stars and places in sets move to it, and
 // the copy goes. A copy without a twin goes too, unless it holds hand-named
-// faces, ratings, stars or a place in a set, or it is in a Photos library (it may be a photo's only copy, its
+// faces, ratings, stars or a place in a set, or it is in a Photos library
+// (it may be a photo's only copy, its
 // original kept in iCloud): those stay, and are reported. Once nothing is
 // left, later runs do nothing.
 func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
@@ -168,12 +170,14 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 						res.Kept++
 						continue
 					}
-					// the copy goes: its stars and places in sets are its twin's
-					// now (not before, or a set would hold a kept copy and its
-					// twin both)
-					if _, err := moveStars(tx, c.id, twin); err != nil {
+					// stars and places in sets last, as the copy goes: one kept
+					// for its names keeps them, or the photo would be starred
+					// twice, and a set would hold the copy and its twin both
+					n, err = moveStars(tx, c.id, twin)
+					if err != nil {
 						return err
 					}
+					res.StarsMoved += n
 					if err := moveSetPlaces(tx, c.id, twin); err != nil {
 						return err
 					}
