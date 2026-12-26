@@ -475,7 +475,8 @@ func (s *Store) Prune(roots []string, dryRun, allMissing bool) (PruneResult, err
 
 // PruneSparingCopies prunes as Prune does (not a dry run, offline folders
 // held), but keeps a missing copy a photo app made (InAppCache) that
-// carries hand-named faces, ratings or stars: the clean-ups keep such copies
+// carries hand-named faces, ratings, stars or a place in a set: the
+// clean-ups keep such copies
 // when they have no original or twin to hand them to, so pruning one would
 // lose them, and Photos can drop a preview while the photo is still there.
 // For the nightly index --prune; archivis prune removes them.
