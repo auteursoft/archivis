@@ -42,6 +42,7 @@ Commands:
   people       list | add NAME FACE_ID... | match | rename | merge | delete
   verify       read photos again and check their content against the catalogue
   meta         what the files say about themselves (XMP, IPTC): backfill | keywords | show
+  sidecars     write names given here into XMP sidecars (off by default): write | remove
   sets         photos put together by hand: list | create | add | remove | share | give
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
@@ -261,7 +262,7 @@ func commands() map[string]func(*globals, []string) error {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots, "verify": runVerify, "meta": runMeta, "sets": runSets,
+		"roots": runRoots, "verify": runVerify, "meta": runMeta, "sidecars": runSidecars, "sets": runSets,
 	}
 }
 
@@ -470,6 +471,10 @@ func runIndex(g *globals, args []string) error {
 		if n > 0 {
 			fmt.Fprintf(os.Stderr, "auto-labelled %d faces of named people\n", n)
 		}
+	}
+	if ctx.Err() == nil {
+		// under the index lock, before regrouping lets another run in
+		sidecarsAfterIndex(ctx, cat.Store, os.Stderr)
 	}
 	if ctx.Err() == nil {
 		classifySources(ctx, cat.Store, eng.Sources, false)
