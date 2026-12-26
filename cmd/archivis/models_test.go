@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -176,6 +177,27 @@ func TestPeopleMatchWaitsForIndex(t *testing.T) {
 	if _, err := stdout(t, func() error { return runPeople(g, []string{"match"}) }); err != nil {
 		t.Errorf("match after the index: %v", err)
 	}
+}
+
+// people match on a data directory that does not exist yet makes it, as
+// the other commands do, and matches nothing: the lock it takes first is a
+// file in that directory.
+func TestPeopleMatchMakesTheDataDirectory(t *testing.T) {
+	g := &globals{data: filepath.Join(t.TempDir(), "fresh", "archivis")}
+	t.Setenv("ARCHIVIS_DATA", g.data)
+	out, err := stdout(t, func() error { return runPeople(g, []string{"match"}) })
+	if err != nil || !strings.Contains(out, "auto-labelled 0 faces") {
+		t.Fatalf("match in a new data directory: %q %v", out, err)
+	}
+	if _, err := os.Stat(indexer.Layout{Dir: g.data}.DB()); err != nil {
+		t.Fatalf("no catalogue was made: %v", err)
+	}
+	// and the lock is given back
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatalf("the index lock after the match: %v", err)
+	}
+	unlock()
 }
 
 // aesthetic suspects names the command that leaves a rater out only when

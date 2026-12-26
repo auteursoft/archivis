@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -36,7 +37,12 @@ func runPeople(g *globals, args []string) error {
 	}
 	if pos[0] == "match" {
 		// it rewrites the automatic labels, and an index run saves faces
-		// anew (keeping names given by hand) and matches at its end
+		// anew (keeping names given by hand) and matches at its end. The
+		// lock is a file in the data directory, which a first run makes
+		// (catalog.Open would, but only after the lock)
+		if err := os.MkdirAll(g.data, 0o755); err != nil {
+			return err
+		}
 		unlock, err := indexer.LockIndex(g.data)
 		if errors.Is(err, indexer.ErrIndexRunning) {
 			return fmt.Errorf("%w: run `people match` when it has finished (the index matches at its end)", err)
