@@ -28,7 +28,7 @@ const settle = 2 * time.Second
 // ReadFileMeta reads a photo file's metadata.
 func ReadFileMeta(path string) (*store.FileMeta, error) {
 	at := now() // before it is read: a save after this is the one to notice
-	m, side, info, err := xmp.ReadInfo(path)
+	m, sides, err := xmp.ReadFiles(path)
 	if err != nil {
 		return nil, err
 	}
@@ -37,17 +37,22 @@ func ReadFileMeta(path string) (*store.FileMeta, error) {
 	for _, r := range m.People {
 		fm.People = append(fm.People, store.FileRegion{Name: r.Name, X: r.X, Y: r.Y, W: r.W, H: r.H})
 	}
-	if side != "" && info != nil {
-		// of the file read, not of one saved over it since: that one
-		// looks changed next time, and is read again
-		fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = side, info.Size(), info.ModTime().UnixNano()
-		// read within settle of its date, it gets no date: so it looks
-		// changed next time and is read once more, then with its date. One
-		// dated further ahead of the clock keeps its date, or it would be
-		// read on every run
-		if d := at.Sub(info.ModTime()); d > -settle && d < settle {
-			fm.SidecarMTime = 0
+	// all it read (each as the very file read: one saved over it since
+	// looks changed next time), to tell when any changes; the photo's own
+	// (else the shared one) as its sidecar. One read within settle of its
+	// date gets no date: so it looks changed next time and is read once
+	// more, then with its date. One dated further ahead of the clock keeps
+	// its date, or it would be read on every run
+	date := func(s xmp.SidecarFile) int64 {
+		if d := at.Sub(s.Info.ModTime()); d > -settle && d < settle {
+			return 0
 		}
+		return s.Info.ModTime().UnixNano()
+	}
+	fm.Sidecars = xmp.SignatureDated(sides, date)
+	if n := len(sides); n > 0 {
+		s := sides[n-1]
+		fm.Sidecar, fm.SidecarSize, fm.SidecarMTime = s.Path, s.Info.Size(), date(s)
 	}
 	return fm, nil
 }
@@ -64,20 +69,21 @@ func (ix *Indexer) readMeta(path string) *store.FileMeta {
 }
 
 // metaStale reports whether an unchanged photo's metadata is to be read
-// again: its sidecar appeared, changed, went, or is another file. A photo
-// with no sidecar whose metadata was never read is BackfillMeta's: looking
-// into every unchanged file would read terabytes on the first run.
+// again: one of its sidecars (the shared NAME.xmp, its own NAME.EXT.xmp)
+// appeared, changed or went. A photo with no sidecar whose metadata was
+// never read is BackfillMeta's: looking into every unchanged file would
+// read terabytes on the first run. One read before its sidecars were all
+// recorded (Sidecars "") is read again once.
 func metaStale(path string, k *store.Known) bool {
-	side, fi, err := xmp.Sidecar(path)
+	fs, err := xmp.SidecarFiles(path)
 	if err != nil {
 		return true // read again: that fails, and keeps what was read before
 	}
-	if side == "" {
-		return k.MetaRead && k.Sidecar != ""
+	sig := xmp.Signature(fs)
+	if sig == "" {
+		return k.MetaRead && (k.Sidecars != "" || k.Sidecar != "")
 	}
-	// to the nanosecond: a sidecar can be saved twice, the same size,
-	// within a second
-	return !k.MetaRead || side != k.Sidecar || fi.Size() != k.SidecarSize || fi.ModTime().UnixNano() != k.SidecarMTime
+	return !k.MetaRead || sig != k.Sidecars
 }
 
 // MetaBackfill is what a BackfillMeta run did.

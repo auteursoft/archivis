@@ -19,6 +19,9 @@ Settings:
   burst_gap      most seconds between frames of one burst (1-60, default 3)
   scene_gap      most minutes between one camera's shots of one scene, whose
                  alike shots stack (0-120, default 10; 0: only bursts stack)
+  sidecars       write the names given to faces here into the photos' XMP
+                 sidecars, each index (on/off, default off; see archivis
+                 sidecars)
   similar_clip   how alike shots of one scene must look to stack and be
                  listed as duplicates: the percent similarity of their CLIP
                  embeddings (80-99, default 93; 0: perceptual hashes only)
