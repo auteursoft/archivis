@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -424,7 +425,10 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			note(&res.Failed, "%s is over 16 MB: left alone", side)
 			return nil
 		}
-		if before, err = os.ReadFile(from); err != nil {
+		if before, err = readSidecarFile(from); errors.Is(err, errSidecarTooLarge) {
+			note(&res.Failed, "%s is over 16 MB: left alone", side)
+			return nil
+		} else if err != nil {
 			note(&res.Failed, "its sidecar %s can't be read: %v", side, err)
 			return nil
 		}
@@ -551,7 +555,11 @@ func takeOutOfShared(st *store.Store, c store.SidecarPhoto, shared string, f *fo
 		note(&res.Failed, "%s, which another photo shares now, is over 16 MB: left alone", shared)
 		return false, nil
 	}
-	before, err := os.ReadFile(shared)
+	before, err := readSidecarFile(shared)
+	if errors.Is(err, errSidecarTooLarge) {
+		note(&res.Failed, "%s, which another photo shares now, is over 16 MB: left alone", shared)
+		return false, nil
+	}
 	if err != nil {
 		note(&res.Failed, "%s, which another photo shares now, can't be read: %v", shared, err)
 		return false, nil
@@ -625,8 +633,37 @@ func asLeft(c store.SidecarPhoto) bool {
 	if err != nil || c.Size <= 0 || fi.Size() != c.Size || fi.ModTime().UnixNano() != c.MTime || c.Content == "" {
 		return false
 	}
-	b, err := os.ReadFile(c.Sidecar)
+	b, err := readSidecarFile(c.Sidecar)
 	return err == nil && sidecarSum(b) == c.Content
+}
+
+// errSidecarTooLarge: a sidecar larger than Archivis reads.
+var errSidecarTooLarge = errors.New("it is over 16 MB")
+
+// sidecarSized, if set, is called once a sidecar's size has been looked at
+// and before it is read (tests grow the file just then).
+var sidecarSized func(path string)
+
+// readSidecarFile reads a sidecar whole, but never more of it than
+// Archivis reads of one: a file that grew since its size was looked at is
+// refused (errSidecarTooLarge), not loaded.
+func readSidecarFile(path string) ([]byte, error) {
+	if sidecarSized != nil {
+		sidecarSized(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, xmp.MaxSidecar+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > xmp.MaxSidecar {
+		return nil, errSidecarTooLarge
+	}
+	return b, nil
 }
 
 // sidecarSum is the hash of a sidecar's bytes noted with its size and date.
@@ -651,7 +688,7 @@ func asRead(path string, was os.FileInfo, read []byte) error {
 	if err != nil || !now.Mode().IsRegular() || now.Size() != was.Size() || !now.ModTime().Equal(was.ModTime()) {
 		return errChangedMeanwhile
 	}
-	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, read) {
+	if b, err := readSidecarFile(path); err != nil || !bytes.Equal(b, read) {
 		return errChangedMeanwhile
 	}
 	return nil
@@ -855,7 +892,7 @@ func putAside(aside, path string) bool {
 	}
 	// nor such a rename: a copy made anew, with the date it had
 	fi, ferr := os.Stat(aside)
-	b, rerr := os.ReadFile(aside)
+	b, rerr := readSidecarFile(aside)
 	if ferr != nil || rerr != nil || writeInPlace(path, b, fi.Mode().Perm()) != nil {
 		return false
 	}
@@ -950,7 +987,7 @@ func leftAside(path, recorded string, f *folder) (back map[string]string, cut ma
 				stays("what is at its name is no file Archivis can read")
 				continue
 			}
-			if b, err = os.ReadFile(side); err != nil || xmp.Check(b) == nil {
+			if b, err = readSidecarFile(side); err != nil || xmp.Check(b) == nil {
 				stays("a sidecar is at its name, and this is one from before")
 				continue
 			}
@@ -960,7 +997,7 @@ func leftAside(path, recorded string, f *folder) (back map[string]string, cut ma
 			stays("it can't be read")
 			continue
 		}
-		if a, err := os.ReadFile(aside); err != nil || xmp.Check(a) != nil {
+		if a, err := readSidecarFile(aside); err != nil || xmp.Check(a) != nil {
 			stays("it can't be read as XMP")
 			continue
 		}

@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -1587,4 +1588,40 @@ func TestWriteSidecarsOutOfASharedSidecar(t *testing.T) {
 			t.Fatalf("%s\n%s", jpg, png)
 		}
 	})
+}
+
+// A sidecar's size is looked at before it is read. One that grows past what
+// Archivis reads between the two is not loaded whole: it is left alone, as
+// one that large to begin with.
+func TestWriteSidecarsNeverReadsPastTheLimit(t *testing.T) {
+	r := newSidecarRig(t, map[string]string{"a.jpg": "../imageio/testdata/astronaut.jpg"}, 300, 400)
+	r.label("a.jpg", "Ada", 0)
+	side := r.path("a.jpg.xmp")
+	if err := os.WriteFile(side, []byte(xmp.NewSidecar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	grew := 0
+	sidecarSized = func(p string) {
+		if p == side {
+			grew++
+			if err := os.Truncate(side, xmp.MaxSidecar+1); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { sidecarSized = nil })
+	res := r.write(SidecarOptions{})
+	if grew == 0 || len(res.Written) != 0 || len(res.Failed) != 1 || !strings.Contains(res.Failed[0].Why, "over 16 MB") {
+		t.Fatalf("grown %d times: %+v, want it left alone as over 16 MB", grew, res)
+	}
+	sidecarSized = nil
+	if b, err := readSidecarFile(side); !errors.Is(err, errSidecarTooLarge) || len(b) != 0 {
+		t.Fatalf("read %d bytes of a sidecar over the limit: %v", len(b), err)
+	}
+	if err := os.WriteFile(side, []byte(xmp.NewSidecar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readSidecarFile(side); err != nil || string(b) != xmp.NewSidecar {
+		t.Fatalf("a sidecar within the limit: %d bytes, %v", len(b), err)
+	}
 }
