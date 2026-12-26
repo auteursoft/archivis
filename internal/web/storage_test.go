@@ -461,3 +461,68 @@ func TestFromThisMachine(t *testing.T) {
 		}
 	}
 }
+
+// The page offers Forget for a location used before only when nothing is
+// left to find in it, and says what is: a deleted photo's file there is
+// needed for a restore.
+func TestStorageForgetKeepsDeletedPhotosFiles(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	_, base := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088"}
+	trash, trash2 := filepath.Join(base, "trash"), filepath.Join(base, "trash2")
+	for _, dir := range []string{trash, trash2} {
+		os.MkdirAll(dir, 0o755)
+		if rec := local.do("POST", "/admin/storage/location/set", url.Values{"kind": {"delete"}, "dir": {dir}, "system": {"1"}}); rec.Code != http.StatusSeeOther {
+			t.Fatalf("set %s: %d %s", dir, rec.Code, rec.Body)
+		}
+	}
+	ls, _ := cat.Store.StorageLocations(store.FlagDelete)
+	if len(ls) != 2 || ls[1].Dir != trash {
+		t.Fatalf("locations: %+v", ls)
+	}
+	if _, err := cat.Store.DB.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at)
+		VALUES ('f1', 1, 1, '/pics/gone.jpg', ?, '{}', 1)`, filepath.Join(trash, "gone.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	forget := `action="/admin/storage/location/forget"`
+	page := local.do("GET", "/admin/storage", nil).Body.String()
+	mustContain(t, "a location with a deleted photo's file", page, trash, "1 deleted photo")
+	if strings.Contains(page, forget) {
+		t.Error("the page offers to forget a location a deleted photo's file is in")
+	}
+	rec := local.do("POST", "/admin/storage/location/forget", url.Values{"id": {fmt.Sprint(ls[1].ID)}})
+	if after, _ := cat.Store.StorageLocations(store.FlagDelete); rec.Code != http.StatusBadRequest || len(after) != 2 {
+		t.Fatalf("forgot it: %d, %d locations left", rec.Code, len(after))
+	}
+	if _, err := cat.Store.DB.Exec(`UPDATE deleted_photos SET restored_at = 2`); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, "once the photo is restored", local.do("GET", "/admin/storage", nil).Body.String(), forget)
+}
+
+// Naming a collection says so only if it was named. One relocated or
+// removed once the page had found it (its row is no longer there to
+// change, as here, where the change is passed over) is reported, not
+// called named.
+func TestStorageNameThatChangedNothing(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, _ := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088"}
+	if _, err := cat.Store.DB.Exec(`CREATE TRIGGER passed_over BEFORE UPDATE ON roots BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	rec := local.do("POST", "/admin/storage/collection/name", url.Values{"dir": {root}, "name": {"Big drive"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a name that changed nothing: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	mustContain(t, "what the page says", rec.Body.String(), "no longer a collection")
+	if _, err := cat.Store.DB.Exec(`DROP TRIGGER passed_over`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := local.do("POST", "/admin/storage/collection/name", url.Values{"dir": {root}, "name": {"Big drive"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("naming it: %d", rec.Code)
+	}
+	if names, _ := cat.Store.AlbumNames(); names[root] != "Big drive" {
+		t.Fatalf("names: %v", names)
+	}
+}

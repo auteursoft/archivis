@@ -300,7 +300,10 @@ func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool)
 }
 
 // ForgetStorageLocation removes a past location from the list. The
-// current one, or one still holding catalogued photos, is refused.
+// current one, one still holding catalogued photos, or one something else
+// is still to be found in (HeldUnder) is refused: the location is what a
+// restore, or the run that finishes a move, goes by when its drive is
+// mounted elsewhere and it is set again there.
 func (s *Store) ForgetStorageLocation(id int64) error {
 	l, err := s.StorageLocation(id)
 	if err != nil {
@@ -316,6 +319,11 @@ func (s *Store) ForgetStorageLocation(id int64) error {
 		return err
 	} else if n > 0 {
 		return fmt.Errorf("%d catalogued photos are still in %s", n, l.Dir)
+	}
+	if n, err := s.HeldUnder(l.Dir); err != nil {
+		return err
+	} else if n > 0 {
+		return fmt.Errorf("%d deleted photos or unfinished moves still have files in %s: a restore, or the next flags apply, looks for them there", n, l.Dir)
 	}
 	_, err = s.DB.Exec(`DELETE FROM storage_locations WHERE id = ? AND current = 0`, id)
 	return err
@@ -392,6 +400,29 @@ func (s *Store) CountUnder(dir string) (int, error) {
 			return 0, err
 		}
 		total += n
+	}
+	return total, nil
+}
+
+// HeldUnder counts what, besides catalogued photos, is still to be found
+// under dir: the files of deleted photos not restored (in the delete
+// location until moved back or gone; or due back in slow storage, where
+// one deleted from there goes), and moves cut short that were to or from
+// it, which the next run finishes or undoes.
+func (s *Store) HeldUnder(dir string) (int, error) {
+	total := 0
+	for _, r := range underRanges(dir) {
+		for _, q := range []string{
+			`SELECT COUNT(*) FROM deleted_photos WHERE restored_at = 0 AND gone_at = 0 AND moved_back_at = 0 AND deleted_path >= ?1 AND deleted_path < ?2`,
+			`SELECT COUNT(*) FROM deleted_photos WHERE restored_at = 0 AND gone_at = 0 AND moved_from >= ?1 AND moved_from < ?2`,
+			`SELECT COUNT(*) FROM flag_moving WHERE (to_path >= ?1 AND to_path < ?2) OR (from_path >= ?1 AND from_path < ?2)`,
+		} {
+			var n int
+			if err := s.DB.QueryRow(q, r[0], r[1]).Scan(&n); err != nil {
+				return 0, err
+			}
+			total += n
+		}
 	}
 	return total, nil
 }

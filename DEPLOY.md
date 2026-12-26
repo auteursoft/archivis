@@ -1446,7 +1446,9 @@ does one of three things:
 - Any other folder (a new, empty drive when the old one is full) becomes
   where files go from now on. The location before stays listed under
   **Used before**: its photos stay where they are, still marked *in slow
-  storage*. **Forget** drops one once no catalogued photo is left in it
+  storage*. **Forget** drops one once no catalogued photo is left in it,
+  and no deleted photo's file or unfinished move: a restore looks for
+  those there
   (`archivis flags forget FOLDER`; `archivis flags locations` lists them).
   A new drive mounted at the very path of the old one is refused while
   photos are catalogued in the old one: they would count as being in the

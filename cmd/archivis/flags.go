@@ -76,7 +76,11 @@ func runFlags(g *globals, args []string) error {
 	if (pos[0] == "apply" && len(pos) == 1 && !*dry) || setting {
 		// not alongside an index run, which reads and records the same
 		// files; and a location is not changed under a run that is
-		// moving files to it
+		// moving files to it. The lock is a file in the data folder, which
+		// a first command makes
+		if err := os.MkdirAll(g.data, 0o755); err != nil {
+			return err
+		}
 		unlock, err := indexer.LockIndex(g.data)
 		if err != nil {
 			return err

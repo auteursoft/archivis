@@ -512,3 +512,91 @@ func TestNoFolderIsNotTheWorkingDirectory(t *testing.T) {
 		}
 	}
 }
+
+// A run without folders looks the collections up before it takes the index
+// lock, too. One the Storage page (or roots remove) stops indexing in
+// between is not indexed, and the run does not record it again: such a run
+// follows the list of collections, and records nothing.
+func TestIndexWithoutFoldersDoesNotAddBackACollectionRemoved(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	old := loadEngines
+	loadEngines = func(*globals, need, int) (*indexer.Engines, error) {
+		withStore(t, g, func(st *store.Store) {
+			if ok, err := st.RemoveRoot(root); err != nil || !ok {
+				t.Errorf("removing the collection: %v %v", ok, err)
+			}
+		})
+		return &indexer.Engines{}, nil
+	}
+	t.Cleanup(func() { loadEngines = old })
+	err := runIndex(g, nil)
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); len(roots) != 0 {
+			t.Errorf("the run recorded the collection again: %v", roots)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "no longer") {
+		t.Fatalf("the run went on with a folder that is no longer a collection: %v", err)
+	}
+}
+
+// What is left of a run's collections once the list is read again under
+// the lock: those still listed, in their order; one added since waits for
+// the next run.
+func TestStillCollections(t *testing.T) {
+	for _, c := range []struct{ had, now, want []string }{
+		{[]string{"/a", "/b"}, []string{"/a", "/b"}, []string{"/a", "/b"}},
+		{[]string{"/a", "/b"}, []string{"/b", "/c"}, []string{"/b"}},
+		{[]string{"/a"}, nil, nil},
+	} {
+		if got := stillCollections(c.had, c.now); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%v of %v: %v, want %v", c.had, c.now, got, c.want)
+		}
+	}
+}
+
+// roots add is the first command on a new data folder: it makes the
+// folder, as an index run does, before it takes the lock kept in it.
+func TestRootsAddOnANewDataFolder(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "new", "archivis")
+	root := filepath.Join(t.TempDir(), "Archive1")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARCHIVIS_DATA", data)
+	g := &globals{data: data}
+	if err := runRoots(g, []string{"add", root}); err != nil {
+		t.Fatalf("roots add on a new data folder: %v", err)
+	}
+	if g.data != data {
+		t.Fatalf("the command ran on %s, not on %s", g.data, data)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); len(roots) != 1 {
+			t.Fatalf("collections: %v", roots)
+		}
+	})
+}
+
+// Setting a storage location on a new data folder makes the folder too,
+// before it takes the lock kept in it.
+func TestFlagsSetOnANewDataFolder(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "new", "archivis")
+	cold := filepath.Join(t.TempDir(), "cold")
+	if err := os.MkdirAll(cold, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARCHIVIS_DATA", data)
+	g := &globals{data: data}
+	if err := runFlags(g, []string{"set-cold", "--on-system-disk", cold}); err != nil {
+		t.Fatalf("flags set-cold on a new data folder: %v", err)
+	}
+	if g.data != data {
+		t.Fatalf("the command ran on %s, not on %s", g.data, data)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if st.FlagDir(store.FlagSlow) == "" {
+			t.Fatal("no slow storage set")
+		}
+	})
+}

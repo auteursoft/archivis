@@ -571,3 +571,99 @@ func TestHoldsPhoto(t *testing.T) {
 		}
 	}
 }
+
+// A location used before is not forgotten while a deleted photo's file is
+// recorded in it, a deleted photo would be restored into it, or a move cut
+// short was to or from it: a restore, or the next run, goes by the
+// location, and by where its drive is mounted when it is set again.
+func TestForgetStorageKeepsWhatRestoresNeed(t *testing.T) {
+	st := pathStore(t, "/pics/1.jpg", "/pics/2.jpg")
+	for _, l := range []struct {
+		kind       int
+		dir, token string
+	}{{FlagDelete, "/trash", "t1"}, {FlagDelete, "/trash2", "t2"}, {FlagSlow, "/cold", "c1"}, {FlagSlow, "/cold2", "c2"}} {
+		if err := st.SetFlagLocation(l.kind, FlagLocation{Dir: l.dir, Token: l.token}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := func(kind int) StorageLocation {
+		t.Helper()
+		ls, err := st.StorageLocations(kind)
+		if err != nil || len(ls) != 2 || ls[1].Current {
+			t.Fatalf("locations: %+v %v", ls, err)
+		}
+		return ls[1]
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(dir string, want int) {
+		t.Helper()
+		if n, err := st.HeldUnder(dir); err != nil || n != want {
+			t.Fatalf("held in %s: %d %v, want %d", dir, n, err, want)
+		}
+	}
+	trash, cold := past(FlagDelete), past(FlagSlow)
+	if trash.Dir != "/trash" || cold.Dir != "/cold" {
+		t.Fatalf("past locations: %s %s", trash.Dir, cold.Dir)
+	}
+	held("/trash", 0)
+
+	// a deleted photo's file is in the delete location used before
+	exec(`INSERT INTO deleted_photos (id, fingerprint, size, mtime, path, deleted_path, given, deleted_at)
+		VALUES (1, 'f1', 1, 1, '/pics/gone.jpg', '/trash/gone.jpg', '{}', 1)`)
+	held("/trash", 1)
+	held("/trash2", 0)
+	held("/tras", 0)
+	if err := st.ForgetStorageLocation(trash.ID); err == nil {
+		t.Fatal("forgot a location a deleted photo's file is in")
+	}
+	// moved back, awaiting the index: its file is no longer there
+	exec(`UPDATE deleted_photos SET moved_back_at = 5 WHERE id = 1`)
+	held("/trash", 0)
+	// its file gone, or the photo restored: nothing to find there
+	exec(`UPDATE deleted_photos SET moved_back_at = 0, gone_at = 5 WHERE id = 1`)
+	held("/trash", 0)
+	exec(`UPDATE deleted_photos SET gone_at = 0, restored_at = 5 WHERE id = 1`)
+	held("/trash", 0)
+
+	// one deleted from slow storage goes back there when restored
+	exec(`INSERT INTO deleted_photos (id, fingerprint, size, mtime, path, deleted_path, given, deleted_at, moved_from)
+		VALUES (2, 'f2', 1, 1, '/pics/old.jpg', '/trash2/old.jpg', '{}', 1, '/cold/old.jpg')`)
+	held("/cold", 1)
+	if err := st.ForgetStorageLocation(cold.ID); err == nil {
+		t.Fatal("forgot slow storage a deleted photo goes back to")
+	}
+	exec(`UPDATE deleted_photos SET moved_back_at = 5 WHERE id = 2`) // back in /cold, until the index sees it
+	held("/cold", 1)
+	exec(`UPDATE deleted_photos SET restored_at = 6 WHERE id = 2`)
+	held("/cold", 0)
+
+	// a move cut short: to the location, or from it
+	var id int64
+	if err := st.DB.QueryRow(`SELECT id FROM photos WHERE path = '/pics/1.jpg'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO flag_moving (photo_id, kind, from_path, to_path, at) VALUES (?, ?, '/pics/1.jpg', '/trash/1.jpg', 1)`, id, FlagDelete)
+	held("/trash", 1)
+	if err := st.ForgetStorageLocation(trash.ID); err == nil {
+		t.Fatal("forgot a location a move cut short was going to")
+	}
+	exec(`UPDATE flag_moving SET from_path = '/cold/1.jpg', to_path = '/trash2/1.jpg'`)
+	held("/trash", 0)
+	held("/cold", 1)
+	if err := st.ForgetStorageLocation(cold.ID); err == nil {
+		t.Fatal("forgot a location a move cut short was from")
+	}
+	exec(`DELETE FROM flag_moving`)
+
+	// with nothing left to find in them, both are forgotten
+	for _, l := range []StorageLocation{trash, cold} {
+		if err := st.ForgetStorageLocation(l.ID); err != nil {
+			t.Fatalf("forgetting %s: %v", l.Dir, err)
+		}
+	}
+}

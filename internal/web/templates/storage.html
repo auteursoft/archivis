@@ -104,8 +104,8 @@
 {{if .Past}}
 <table class="users storage">
   <thead><tr><th scope="col">Used before</th><th scope="col">Photos there</th><th scope="col">Until</th>{{if $.Data.CanChange}}<th scope="col"><span class="visually-hidden">Forget</span></th>{{end}}</tr></thead>
-  <tbody>{{range .Past}}<tr><td><code class="path">{{.Dir}}</code></td><td>{{.Photos}}</td><td>{{date .Retired}}</td>
-    {{if $.Data.CanChange}}<td>{{if not .Photos}}<form method="post" action="/admin/storage/location/forget"><input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Forget</button></form>{{end}}</td>{{end}}</tr>{{end}}</tbody>
+  <tbody>{{range .Past}}<tr><td><code class="path">{{.Dir}}</code></td><td>{{.Photos}}{{if .Held}} · {{.Held}} deleted {{if eq .Held 1}}photo's file or unfinished move{{else}}photos' files or unfinished moves{{end}} there{{end}}</td><td>{{date .Retired}}</td>
+    {{if $.Data.CanChange}}<td>{{if not (or .Photos .Held)}}<form method="post" action="/admin/storage/location/forget"><input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Forget</button></form>{{end}}</td>{{end}}</tr>{{end}}</tbody>
 </table>
 {{end}}
 {{end}}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/auteursoft/archivis/internal/indexer"
@@ -41,7 +42,12 @@ They are also on the web interface's Storage page.
 		// (and records its collections as it ends: one removed would be
 		// recorded again); nor, for add, while a location is being set,
 		// which holds this lock: each is checked against the other, and
-		// both would pass with one inside the other
+		// both would pass with one inside the other. The lock is a file
+		// in the data folder, which a first command makes (roots add is
+		// the first on a new one)
+		if err := os.MkdirAll(g.data, 0o755); err != nil {
+			return err
+		}
 		unlock, err := indexer.LockIndex(g.data)
 		if errors.Is(err, indexer.ErrIndexRunning) {
 			return fmt.Errorf("%w: run it when the index has finished", err)
@@ -185,4 +191,15 @@ func recordedCollection(data, dir string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s is not a collection (see archivis roots list; add it with archivis roots add)", abs)
+}
+
+// stillCollections are those of had that are among now, in had's order.
+func stillCollections(had, now []string) []string {
+	var out []string
+	for _, r := range had {
+		if slices.Contains(now, r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

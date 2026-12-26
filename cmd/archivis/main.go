@@ -495,7 +495,8 @@ func runIndex(g *globals, args []string) error {
 		return err
 	}
 	defer cat.Close()
-	if *only != "" {
+	switch {
+	case *only != "":
 		// looked up before the lock was taken: the Storage page (or
 		// archivis roots remove) may have stopped indexing it since. It
 		// is not recorded again, and not indexed
@@ -506,8 +507,33 @@ func runIndex(g *globals, args []string) error {
 		if !slices.Contains(rs, asked[0]) {
 			return fmt.Errorf("%s is no longer a collection (indexing it was stopped as this run started): nothing was indexed", asked[0])
 		}
-	} else if err := cat.Store.RecordRoots(asked); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
+	case !named:
+		// a run without folders follows the list of collections, which it
+		// read before the lock was taken too: one whose indexing was
+		// stopped since is not indexed, and nothing is recorded, as the
+		// list is what was recorded. (One added since waits for the next
+		// run, or for Index now.)
+		rs, err := cat.Store.Roots()
+		if err != nil {
+			return err
+		}
+		for _, r := range asked {
+			if !slices.Contains(rs, r) {
+				fmt.Fprintf(os.Stderr, "warning: %s is no longer a collection (indexing it was stopped as this run started): not indexed\n", r)
+				delete(notReady, r)
+			}
+		}
+		asked, roots = stillCollections(asked, rs), stillCollections(roots, rs)
+		if len(roots) == 0 {
+			if len(asked) == 0 {
+				return fmt.Errorf("the collections are no longer collections (indexing them was stopped as this run started): nothing was indexed")
+			}
+			return fmt.Errorf("none of the folders to index exist: %s", strings.Join(asked, ", "))
+		}
+	default:
+		if err := cat.Store.RecordRoots(asked); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: recording the indexed folders for Albums: %v\n", err)
+		}
 	}
 	if *only == "" {
 		// a job that names its folders re-adds those removed on the

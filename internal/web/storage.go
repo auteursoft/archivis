@@ -47,6 +47,7 @@ type locationRow struct {
 	Dir            string
 	Current        bool
 	Photos         int
+	Held           int    // deleted photos' files and unfinished moves still there (store.HeldUnder)
 	Problem        string // the current one's, if nothing can be moved to it
 	SystemDisk     bool
 	Added, Retired int64
@@ -154,6 +155,8 @@ func (s *Server) renderStorage(w http.ResponseWriter, r *http.Request, d *storag
 			row := locationRow{ID: l.ID, Dir: l.Dir, Current: l.Current, SystemDisk: l.SystemDisk, Added: l.AddedAt, Retired: l.RetiredAt}
 			row.Photos, err = st.CountUnder(l.Dir)
 			errs.note("photo counts", err)
+			row.Held, err = st.HeldUnder(l.Dir)
+			errs.note("deleted photos' files", err)
 			if l.Current {
 				if err := indexer.FlagDirProblem(st, l.FlagLocation); err != nil {
 					row.Problem = err.Error()
@@ -280,7 +283,14 @@ func (s *Server) nameCollection(w http.ResponseWriter, r *http.Request) {
 		s.storageFail(w, r, nil, fmt.Errorf("%s is not a collection", r.PostFormValue("dir")))
 		return
 	}
-	if _, err := s.cat.Store.SetAlbumName(dir, r.PostFormValue("name")); err != nil {
+	// the collection was found above, and may have been relocated or
+	// removed since (those wait for the index lock; a name does not):
+	// then nothing was named, and the page says so
+	named, err := s.cat.Store.SetAlbumName(dir, r.PostFormValue("name"))
+	if err == nil && !named {
+		err = fmt.Errorf("%s is no longer a collection (it was moved or removed just now): nothing was named", dir)
+	}
+	if err != nil {
 		s.storageFail(w, r, nil, err)
 		return
 	}
