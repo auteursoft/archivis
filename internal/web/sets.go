@@ -210,8 +210,26 @@ func (s *Server) makeSet(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, back(r, setPath, "added"), http.StatusSeeOther)
 }
 
+// setMeant reports whether a form that says its set was made at made (in
+// Unix seconds, as the set's page gave it) means x, and answers the form
+// if not. A form names a set by its number and by when the set was made,
+// so one for a set since deleted never changes another set that has its
+// number. No number is given out twice from now on (see the sets table),
+// but a catalogue from an early build kept no record of the numbers it had
+// given to sets it deleted, and a page left open since then may name one
+// (see setsAutoincrement in the store). A form that doesn't say when its
+// set was made is from such a page, and changes nothing.
+func setMeant(w http.ResponseWriter, x *store.Set, made string) bool {
+	if made == strconv.FormatInt(x.CreatedAt, 10) {
+		return true
+	}
+	http.Error(w, "The set this page showed is gone, or the page is from before Archivis was updated. Reload the page and try again.", http.StatusConflict)
+	return false
+}
+
 // setChange changes a set the viewer may change: add or remove the posted
-// photos, rename, share, delete.
+// photos, rename, share, delete. The form says which set (made=…, see
+// setMeant).
 func (s *Server) setChange(w http.ResponseWriter, r *http.Request) {
 	if !setForm(w, r) {
 		return
@@ -222,6 +240,9 @@ func (s *Server) setChange(w http.ResponseWriter, r *http.Request) {
 	}
 	if !v.CanEdit(x) {
 		http.Error(w, "only its owner, or an admin, may change this set", http.StatusForbidden)
+		return
+	}
+	if !setMeant(w, x, r.PostFormValue("made")) {
 		return
 	}
 	st := s.cat.Store
@@ -266,7 +287,7 @@ func (s *Server) setChange(w http.ResponseWriter, r *http.Request) {
 }
 
 // addToChosenSet adds the posted photos to the set chosen in the form
-// (set=…), one the viewer may change. A name given for a new set makes
+// (set=NUMBER.MADE, see setMeant), one the viewer may change. A name given for a new set makes
 // that set instead: Enter in the name field posts here, as the form's
 // first button does, with whichever set its list shows.
 func (s *Server) addToChosenSet(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +299,8 @@ func (s *Server) addToChosenSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := s.setViewer(r)
-	id, _ := strconv.ParseInt(r.PostFormValue("set"), 10, 64)
+	number, made, _ := strings.Cut(r.PostFormValue("set"), ".")
+	id, _ := strconv.ParseInt(number, 10, 64)
 	x, _ := s.cat.Store.Set(id)
 	if !v.CanSee(x) {
 		s.notFound(w, r, "There is no such set, or it is not shared with you.")
@@ -286,6 +308,9 @@ func (s *Server) addToChosenSet(w http.ResponseWriter, r *http.Request) {
 	}
 	if !v.CanEdit(x) {
 		http.Error(w, "only its owner, or an admin, may change this set", http.StatusForbidden)
+		return
+	}
+	if !setMeant(w, x, made) {
 		return
 	}
 	n, err := s.cat.Store.AddToSet(x.ID, v.User, setIDs(r))

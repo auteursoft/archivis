@@ -1302,6 +1302,9 @@ and screenshots put in a set show unless the filter hides them).
   sets share SET on` shows it to everyone again).
 - A photo deleted from its folder that has an identical copy still
   catalogued passes its place in sets to that copy, like names and stars.
+- A set keeps its number, and no later set gets the number of a deleted
+  one. A page left open on a set that has since been deleted changes
+  nothing; if a page says it is out of date, reload it.
 
 From the command line, the server sees and changes every set:
 

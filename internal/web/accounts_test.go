@@ -602,7 +602,7 @@ func TestSafeNextControlCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec = b.do("POST", "/set/"+strconv.FormatInt(id, 10)+"/rename", url.Values{"name": {"y"}, "back": {"/\t/evil.example"}})
+	rec = b.do("POST", "/set/"+strconv.FormatInt(id, 10)+"/rename", meant(t, cat, id, url.Values{"name": {"y"}, "back": {"/\t/evil.example"}}))
 	if to := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.HasPrefix(to, "/?") {
 		t.Fatalf("a set form with a back that leaves the site: %d %q", rec.Code, to)
 	}

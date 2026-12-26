@@ -9,8 +9,30 @@ import (
 	"testing"
 
 	"github.com/auteursoft/archivis/internal/auth"
+	"github.com/auteursoft/archivis/internal/catalog"
 	"github.com/auteursoft/archivis/internal/store"
 )
+
+// meant adds to a set form what says which set it means: when the set id
+// was made (made=…), as the set's own pages give it.
+func meant(t *testing.T, cat *catalog.Catalog, id int64, f url.Values) url.Values {
+	t.Helper()
+	x, err := cat.Store.Set(id)
+	if err != nil || x == nil {
+		t.Fatalf("set %d: %+v, %v", id, x, err)
+	}
+	if f == nil {
+		f = url.Values{}
+	}
+	f.Set("made", fmt.Sprint(x.CreatedAt))
+	return f
+}
+
+// chosen is how a list page's form names the set id (set=NUMBER.MADE).
+func chosen(t *testing.T, cat *catalog.Catalog, id int64) string {
+	t.Helper()
+	return fmt.Sprintf("%d.%s", id, meant(t, cat, id, nil).Get("made"))
+}
 
 func formIDs(ids ...int64) url.Values {
 	v := url.Values{}
@@ -70,7 +92,7 @@ func TestSetsAcrossAccounts(t *testing.T) {
 	}
 
 	// shared: everyone sees it; only the owner (and admins) change it
-	if rec := vi.do("POST", set+"/share", url.Values{"shared": {"1"}}); rec.Code != http.StatusSeeOther {
+	if rec := vi.do("POST", set+"/share", meant(t, cat, own[0].ID, url.Values{"shared": {"1"}})); rec.Code != http.StatusSeeOther {
 		t.Fatalf("share: %d", rec.Code)
 	}
 	if rec := ed.do("GET", set, nil); rec.Code != 200 || strings.Contains(rec.Body.String(), "Change this set") {
@@ -83,11 +105,11 @@ func TestSetsAcrossAccounts(t *testing.T) {
 		t.Fatalf("another account added to it from a page: %d", rec.Code)
 	}
 	// the admin overrides: makes it private again, renames, adds
-	if rec := admin.do("POST", set+"/share", url.Values{"shared": {"0"}}); rec.Code != http.StatusSeeOther {
+	if rec := admin.do("POST", set+"/share", meant(t, cat, own[0].ID, url.Values{"shared": {"0"}})); rec.Code != http.StatusSeeOther {
 		t.Fatalf("admin unshare: %d", rec.Code)
 	}
-	admin.do("POST", set+"/rename", url.Values{"name": {"Renamed by root"}})
-	admin.do("POST", set+"/add", formIDs(ids[2]))
+	admin.do("POST", set+"/rename", meant(t, cat, own[0].ID, url.Values{"name": {"Renamed by root"}}))
+	admin.do("POST", set+"/add", meant(t, cat, own[0].ID, formIDs(ids[2])))
 	x, _ := cat.Store.Set(own[0].ID)
 	if x.Shared || x.Name != "Renamed by root" || x.Count != 3 {
 		t.Fatalf("after the admin: %+v", x)
@@ -96,14 +118,14 @@ func TestSetsAcrossAccounts(t *testing.T) {
 		t.Fatalf("private again, to another account: %d", rec.Code)
 	}
 	// take photos out, then delete; the photos stay
-	vi.do("POST", set+"/remove", formIDs(ids[0], ids[2]))
+	vi.do("POST", set+"/remove", meant(t, cat, own[0].ID, formIDs(ids[0], ids[2])))
 	if x, _ := cat.Store.Set(own[0].ID); x.Count != 1 {
 		t.Fatalf("after removing: %+v", x)
 	}
 	if rec := ed.do("POST", set+"/delete", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("another account deleted it: %d", rec.Code)
 	}
-	if rec := vi.do("POST", set+"/delete", nil); rec.Code != http.StatusSeeOther {
+	if rec := vi.do("POST", set+"/delete", meant(t, cat, own[0].ID, nil)); rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete: %d", rec.Code)
 	}
 	if x, _ := cat.Store.Set(own[0].ID); x != nil {
@@ -133,12 +155,12 @@ func TestSetsWithoutAccounts(t *testing.T) {
 	photo := fmt.Sprintf("/photo/%d", ids[1])
 	page := b.do("GET", photo, nil).Body.String()
 	mustContain(t, "photo page", page, `action="/set/`+fmt.Sprint(id)+`/add"`, `aria-pressed="false"`, "Book", `action="/sets/new"`)
-	if rec := b.do("POST", fmt.Sprintf("/set/%d/add", id), url.Values{"id": {fmt.Sprint(ids[1])}, "back": {photo}}); rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), photo) {
+	if rec := b.do("POST", fmt.Sprintf("/set/%d/add", id), meant(t, cat, id, url.Values{"id": {fmt.Sprint(ids[1])}, "back": {photo}})); rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), photo) {
 		t.Fatalf("add from the photo page: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	mustContain(t, "photo page after", b.do("GET", photo, nil).Body.String(), `action="/set/`+fmt.Sprint(id)+`/remove"`, `aria-pressed="true"`)
 	// a back that leaves the site goes home instead
-	if rec := b.do("POST", fmt.Sprintf("/set/%d/add", id), url.Values{"id": {fmt.Sprint(ids[0])}, "back": {"//evil.example/x"}}); !strings.HasPrefix(rec.Header().Get("Location"), "/?") {
+	if rec := b.do("POST", fmt.Sprintf("/set/%d/add", id), meant(t, cat, id, url.Values{"id": {fmt.Sprint(ids[0])}, "back": {"//evil.example/x"}})); !strings.HasPrefix(rec.Header().Get("Location"), "/?") {
 		t.Fatalf("back to another site: %s", rec.Header().Get("Location"))
 	}
 	setPage := b.do("GET", fmt.Sprintf("/set/%d", id), nil).Body.String()
@@ -148,9 +170,9 @@ func TestSetsWithoutAccounts(t *testing.T) {
 	}
 	mustContain(t, "edit", b.do("GET", fmt.Sprintf("/set/%d?edit=1", id), nil).Body.String(), `action="/set/`+fmt.Sprint(id)+`/remove"`, `type="checkbox" name="id" value="`+fmt.Sprint(ids[0])+`"`)
 	list := b.do("GET", "/", nil).Body.String()
-	mustContain(t, "photos page", list, `class="addtoset`, "Add the 3 photos on this page to", `<option value="`+fmt.Sprint(id)+`">Book</option>`)
+	mustContain(t, "photos page", list, `class="addtoset`, "Add the 3 photos on this page to", `<option value="`+chosen(t, cat, id)+`">Book</option>`)
 	f := formIDs(ids...)
-	f.Set("set", fmt.Sprint(id))
+	f.Set("set", chosen(t, cat, id))
 	f.Set("back", "/")
 	if rec := b.do("POST", "/sets/add", f); rec.Code != http.StatusSeeOther {
 		t.Fatalf("add the page: %d", rec.Code)
@@ -246,7 +268,8 @@ func TestSetPageSourceChoice(t *testing.T) {
 }
 
 // A page still open on a set that was deleted can't change a set made
-// since: its forms name the deleted set's id, which no set has again.
+// since: its forms name the deleted set's id, which no set has again, and
+// say when that set was made.
 func TestSetStaleFormAfterDelete(t *testing.T) {
 	s, cat, _ := newTestServer(t)
 	b := &browser{t: t, h: s.Handler()}
@@ -255,13 +278,93 @@ func TestSetStaleFormAfterDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := fmt.Sprintf("/set/%d", id)
-	if rec := b.do("POST", stale+"/delete", nil); rec.Code != http.StatusSeeOther {
+	form := meant(t, cat, id, url.Values{"shared": {"1"}})
+	if rec := b.do("POST", stale+"/delete", meant(t, cat, id, nil)); rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete: %d", rec.Code)
 	}
 	next, _ := cat.Store.CreateSet(0, "B")
-	b.do("POST", stale+"/share", url.Values{"shared": {"1"}})
+	if next == id {
+		t.Fatalf("the new set has the deleted one's id %d", id)
+	}
+	if rec := b.do("POST", stale+"/share", form); rec.Code != http.StatusNotFound {
+		t.Fatalf("a form for the deleted set: %d", rec.Code)
+	}
 	if x, _ := cat.Store.Set(next); x == nil || x.Shared {
 		t.Fatalf("a form for the deleted set shared the new one: %+v", x)
+	}
+}
+
+// A form says which set it means by the set's number and by when the set
+// was made. A catalogue from an early build kept no record of the numbers
+// it had given to sets since deleted, so one of them can come round again,
+// and a page left open since then still names it: such a page changes
+// nothing, and neither does a form that doesn't say when its set was made.
+func TestSetFormForAnotherSetOfTheSameNumber(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	ids := starPhotos(t, cat, 2)
+	b := &browser{t: t, h: s.Handler()}
+	old, err := cat.Store.CreateSet(0, "Old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Store.DB.Exec(`UPDATE sets SET created_at = created_at - 3600 WHERE id = ?`, old); err != nil {
+		t.Fatal(err)
+	}
+	x, _ := cat.Store.Set(old)
+	made := fmt.Sprint(x.CreatedAt)
+	set := fmt.Sprintf("/set/%d", old)
+	field := `name="made" value="` + made + `"`
+	mustContain(t, "set page", b.do("GET", set, nil).Body.String(), field)
+	mustContain(t, "edit page", b.do("GET", set+"?edit=1", nil).Body.String(), field)
+	mustContain(t, "photo page", b.do("GET", fmt.Sprintf("/photo/%d", ids[0]), nil).Body.String(), field)
+	mustContain(t, "photos page", b.do("GET", "/", nil).Body.String(), fmt.Sprintf(`<option value="%d.%s">Old</option>`, old, made))
+
+	// the set goes, and its number comes round again, as only a table
+	// from an early build lets it
+	if err := cat.Store.DeleteSet(old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Store.DB.Exec(`UPDATE sqlite_sequence SET seq = ? WHERE name = 'sets'`, old-1); err != nil {
+		t.Fatal(err)
+	}
+	next, err := cat.Store.CreateSet(0, "New")
+	if err != nil || next != old {
+		t.Fatalf("the new set should have the old one's number %d: %d, %v", old, next, err)
+	}
+	same := func(what string) {
+		t.Helper()
+		x, _ := cat.Store.Set(next)
+		if x == nil || x.Name != "New" || x.Count != 0 {
+			t.Fatalf("%s changed the new set: %+v", what, x)
+		}
+	}
+	refused := func(what, path string, f url.Values) {
+		t.Helper()
+		if rec := b.do("POST", path, f); rec.Code != http.StatusConflict {
+			t.Fatalf("%s: %d, want %d", what, rec.Code, http.StatusConflict)
+		}
+		same(what)
+	}
+	photo := fmt.Sprint(ids[0])
+	refused("the old page's rename", set+"/rename", url.Values{"made": {made}, "name": {"Mine now"}})
+	refused("the old page's add", set+"/add", url.Values{"made": {made}, "id": {photo}})
+	refused("the old page's delete", set+"/delete", url.Values{"made": {made}})
+	refused("the old list page's add", "/sets/add", url.Values{"set": {fmt.Sprintf("%d.%s", old, made)}, "id": {photo}})
+	// a page from before forms said when their set was made
+	refused("a rename that doesn't say when the set was made", set+"/rename", url.Values{"name": {"Mine now"}})
+	refused("a delete that doesn't say when the set was made", set+"/delete", nil)
+	refused("an add from a list page that doesn't say it", "/sets/add", url.Values{"set": {fmt.Sprint(old)}, "id": {photo}})
+
+	// the page as it is now changes the set it shows
+	y, _ := cat.Store.Set(next)
+	if rec := b.do("POST", set+"/rename", url.Values{"made": {fmt.Sprint(y.CreatedAt)}, "name": {"Renamed"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("rename from the page as it is: %d", rec.Code)
+	}
+	if rec := b.do("POST", "/sets/add", url.Values{"set": {fmt.Sprintf("%d.%d", next, y.CreatedAt)}, "id": {photo}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("add from the list page as it is: %d", rec.Code)
+	}
+	if x, _ := cat.Store.Set(next); x.Name != "Renamed" || x.Count != 1 {
+		t.Fatalf("the page as it is: %+v", x)
 	}
 }
 
@@ -280,7 +383,7 @@ func TestNewSetNameWinsOverTheChosenSet(t *testing.T) {
 	for _, from := range []string{"/", "/albums?dir=%2Fst"} {
 		name := "Rome from " + from
 		f := formIDs(ids[:3]...)
-		f.Set("set", fmt.Sprint(book))
+		f.Set("set", chosen(t, cat, book))
 		f.Set("name", " "+name+" ")
 		f.Set("back", from)
 		rec := b.do("POST", "/sets/add", f)
@@ -302,7 +405,7 @@ func TestNewSetNameWinsOverTheChosenSet(t *testing.T) {
 	}
 	// no name: the chosen set, as before, and the page says so
 	f := formIDs(ids[0])
-	f.Set("set", fmt.Sprint(book))
+	f.Set("set", chosen(t, cat, book))
 	f.Set("name", "  ")
 	f.Set("back", "/")
 	for _, want := range []string{"Added the photos on this page to the set.", "Those photos were in the set already."} {
@@ -347,7 +450,7 @@ func TestSetsFromBeforeAccountsOnTheWeb(t *testing.T) {
 	admin := &browser{t: t, h: s.Handler()}
 	admin.login("root", testPassword)
 	set := fmt.Sprintf("/set/%d", old)
-	option := fmt.Sprintf(`<option value="%d">Old picks</option>`, old)
+	option := `<option value="` + chosen(t, cat, old) + `">Old picks</option>`
 	photo := fmt.Sprintf("/photo/%d", ids[0])
 
 	// another account: sees it, listed with the shared ones; can't change it
@@ -382,7 +485,7 @@ func TestSetsFromBeforeAccountsOnTheWeb(t *testing.T) {
 	mustContain(t, "an admin's add form", admin.do("GET", "/", nil).Body.String(), option)
 	mustContain(t, "an admin's photo page", admin.do("GET", fmt.Sprintf("/photo/%d", ids[1]), nil).Body.String(), `action="`+set+`/add"`)
 	f := formIDs(ids[1])
-	f.Set("set", fmt.Sprint(old))
+	f.Set("set", chosen(t, cat, old))
 	if rec := admin.do("POST", "/sets/add", f); rec.Code != http.StatusSeeOther {
 		t.Fatalf("an admin added to it: %d", rec.Code)
 	}

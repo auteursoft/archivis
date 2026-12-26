@@ -436,12 +436,21 @@ const setIDGap = 1000
 
 // setsAutoincrement rebuilds, once, a sets table made before set ids were
 // never given out again (AUTOINCREMENT), keeping every set and its photos.
-// The old table kept no note of the ids it gave to sets deleted since, so
-// new ids start setIDGap above the highest id found: of a set left, or in
-// a deleted photo's record of the sets it was in (a restore puts it back
-// in the set of that id, which must be no set made since). An id above
-// both by more than setIDGap, of a set deleted with nothing left of it,
-// is not known and can be given out again.
+// From the rebuild on no id is given out twice: SQLite keeps the highest
+// it has given in sqlite_sequence, whatever is deleted since.
+// The old table kept no such note, so the ids it gave to sets deleted
+// since are known only from what still names one: a set left, or a
+// deleted photo's record of the sets it was in (a restore puts it back in
+// the set of that id, which must be no set made since). New ids start
+// setIDGap above the highest of those. Nothing else in the catalogue holds
+// a set's id once the set is gone: its places (set_photos) go with it.
+// Outside the catalogue an id from the old table can live on in a page
+// left open, or in a number someone kept, and one more than setIDGap
+// above all the catalogue names can come round again. So a form names its
+// set by the id and by when the set was made (setMeant in the web
+// package), and a page from before the rebuild changes no set. A number
+// typed by hand, on the command line or in an address, means the set that
+// has it now.
 // Foreign keys are off on its connection while it does (set_photos refers
 // to the table), and checked before it commits.
 func setsAutoincrement(db *sql.DB) error {
