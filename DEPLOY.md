@@ -1275,7 +1275,8 @@ how many photos it holds, and whether it is there now.
   or copied there. So moving a collection anyway, onto files that differ,
   loses
   nothing and hands nothing to another picture. Until a photo is
-  confirmed, no flagged file is moved for it, and no prune removes it: if
+  confirmed, no flagged file is moved for it, `archivis meta backfill`
+  does not read it, and no prune removes it: if
   its file was not copied to the new path, it may still be at the old
   one. `index --prune` and `archivis prune` say how many such photos they
   kept; copy the files over and the next index finds them. It refuses a
