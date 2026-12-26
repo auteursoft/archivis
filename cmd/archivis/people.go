@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -9,10 +10,30 @@ import (
 
 	"github.com/auteursoft/archivis/internal/catalog"
 	"github.com/auteursoft/archivis/internal/indexer"
+	"github.com/auteursoft/archivis/internal/store"
 	"github.com/auteursoft/archivis/internal/vindex"
 )
 
 var decodeF16 = vindex.DecodeF16
+
+// matchOptions is how `people match` matches: as the settings say, but for
+// what the command line gave (--threshold, --margin). A flag given counts
+// whatever its value, its own default too: --threshold 0 asks for 0, which
+// matching accepts, and a value matching refuses is refused there.
+func matchOptions(v store.Settings, fs *flag.FlagSet) catalog.MatchOptions {
+	o := catalog.MatchFromSettings(v)
+	fs.Visit(func(f *flag.Flag) {
+		given, ok := f.Value.(flag.Getter).Get().(float64)
+		switch {
+		case !ok:
+		case f.Name == "threshold":
+			o.Threshold = float32(given)
+		case f.Name == "margin":
+			o.Margin = float32(given)
+		}
+	})
+	return o
+}
 
 func runPeople(g *globals, args []string) error {
 	fs := newFlagSet("people", `Manage named people:
@@ -27,9 +48,9 @@ func runPeople(g *globals, args []string) error {
   people rename OLD NEW           (merges if NEW exists)
   people merge INTO FROM
   people delete NAME`)
-	threshold := fs.Float64("threshold", 0, "minimum similarity for match (default: the match_threshold setting, 0.45 unless changed)")
+	fs.Float64("threshold", 0, "minimum similarity for match (default: the match_threshold setting, 0.45 unless changed)")
 	person := fs.String("person", "", "suspects: only this person's faces")
-	margin := fs.Float64("margin", -1, "required lead over the next person for match (default: the match_margin setting, 0.08 unless changed)")
+	fs.Float64("margin", -1, "required lead over the next person for match (default: the match_margin setting, 0.08 unless changed)")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
@@ -105,14 +126,7 @@ func runPeople(g *globals, args []string) error {
 		if len(pos) != 1 {
 			return fmt.Errorf("usage: people match (it matches every named person; extra arguments are not supported)")
 		}
-		o := catalog.MatchFromSettings(st.GetSettings())
-		if *threshold != 0 {
-			o.Threshold = float32(*threshold)
-		}
-		if *margin >= 0 {
-			o.Margin = float32(*margin)
-		}
-		n, err := cat.AutoMatch(o)
+		n, err := cat.AutoMatch(matchOptions(st.GetSettings(), fs))
 		if err != nil {
 			return err
 		}
