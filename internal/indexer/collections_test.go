@@ -67,6 +67,54 @@ func TestAddCollection(t *testing.T) {
 	}
 }
 
+// A folder that is not there now (a drive not mounted, added from the
+// command line) is checked by where it will be: below a link into a
+// collection, a storage location or the data folder, it would be inside
+// that once it is there, and is refused. So is a folder that would hold a
+// collection that is not there now, recorded through a link.
+func TestAddCollectionChecksAMissingFolderByTheFoldersAboveIt(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.root)
+	data, plain := filepath.Join(base, "data"), filepath.Join(base, "plain")
+	for _, d := range []string{data, plain, filepath.Join(f.root, "sub")} {
+		os.MkdirAll(d, 0o755)
+	}
+	links := map[string]string{"to-collection": filepath.Join(f.root, "sub"), "to-cold": f.cold, "to-data": data, "to-plain": plain}
+	for name, to := range links {
+		if err := os.Symlink(to, filepath.Join(base, name)); err != nil {
+			t.Skipf("no links here: %v", err)
+		}
+	}
+	for name, c := range map[string]struct {
+		dir  string
+		want string
+	}{
+		"below a link into a collection":    {filepath.Join(base, "to-collection", "new"), "one inside the other"},
+		"deeper below it":                   {filepath.Join(base, "to-collection", "new", "2025"), "one inside the other"},
+		"below a link into slow storage":    {filepath.Join(base, "to-cold", "new"), "storage location"},
+		"below a link into the data folder": {filepath.Join(base, "to-data", "new"), "data folder"},
+	} {
+		got, err := AddCollection(f.st, c.dir, data, false)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s (%s): %q %v, want %q", name, c.dir, got, err, c.want)
+		}
+	}
+	if roots, _ := f.st.Roots(); !reflect.DeepEqual(roots, []string{f.root}) {
+		t.Fatalf("recorded as a collection: %v", roots)
+	}
+	// a folder not there below a link to a folder apart from them all is
+	// a collection, as one below a plain folder is
+	offline := filepath.Join(base, "to-plain", "Offline")
+	if got, err := AddCollection(f.st, offline, data, false); err != nil || got != offline {
+		t.Fatalf("below a link to a folder apart: %q %v", got, err)
+	}
+	// and what would hold it where the link leads is refused: the
+	// collection is not there to be followed, the link above it is
+	if got, err := AddCollection(f.st, plain, data, true); err == nil || !strings.Contains(err.Error(), "one inside the other") {
+		t.Errorf("a folder holding a collection not there now, recorded through a link: %q %v", got, err)
+	}
+}
+
 // A link to the top of a disk is the top of a disk: as a collection, the
 // indexer would walk the whole system through it. It is refused for what it
 // leads to, whichever disk the data folder is on.

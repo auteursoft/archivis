@@ -133,13 +133,21 @@ func FlagDirProblem(st *store.Store, l store.FlagLocation) error {
 	return nil
 }
 
-// resolved is p with symbolic links followed (p itself if it can't be:
-// a folder that is not there now).
+// resolved is p with symbolic links followed. Where p is not there now (a
+// drive not mounted, a folder yet to be made), those of the deepest folder
+// above it that is there are: a link there leads where p will be.
 func resolved(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return store.TrimDir(r)
+	below := ""
+	for d := p; ; {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return store.TrimDir(filepath.Join(r, below))
+		}
+		up := filepath.Dir(d)
+		if up == d {
+			return p
+		}
+		d, below = up, filepath.Join(filepath.Base(d), below)
 	}
-	return p
 }
 
 // overlap reports whether one of the folders is, or is inside, the other,
