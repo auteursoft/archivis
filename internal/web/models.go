@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -105,6 +106,9 @@ type modelsData struct {
 	Excluded     []excludedView
 	Raters       []store.ExcludedRater
 	Done         string
+	// the file of category prompts, in the data folder (wherever --data
+	// put it)
+	Categories string
 }
 
 const suspectsShown = 40
@@ -114,7 +118,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	var errs pageErrs
 	d := &modelsData{Settings: st.GetSettings(), Done: r.URL.Query().Get("done"),
 		MinThreshold: store.MinMatchThreshold, MaxThreshold: store.MaxMatchThreshold,
-		MinMargin: store.MinMatchMargin, MaxMargin: store.MaxMatchMargin}
+		MinMargin: store.MinMatchMargin, MaxMargin: store.MaxMatchMargin,
+		Categories: filepath.Join(s.cat.Layout.Dir, "categories.txt")}
 	ms, err := st.AestheticModels()
 	errs.note("aesthetic models", err)
 	for _, m := range ms {

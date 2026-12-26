@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"html/template"
 	"math/rand"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -829,4 +831,17 @@ func TestModelsSuspectsFollowEveryChange(t *testing.T) {
 		t.Fatalf("unlabel: %d %s", rec.Code, rec.Body)
 	}
 	listed("the name taken off", false)
+}
+
+// The categories file is in the data folder, which --data can put anywhere:
+// the page names the file where it is, not under ~/.archivis.
+func TestModelsPageNamesTheCategoriesFileWhereItIs(t *testing.T) {
+	s, cat, _ := accountsServer(t)
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	page := admin.do("GET", "/admin/models", nil).Body.String()
+	want := template.HTMLEscapeString(filepath.Join(cat.Layout.Dir, "categories.txt"))
+	if !strings.Contains(page, "<code>"+want+"</code>") || strings.Contains(page, "~/.archivis/categories.txt") {
+		t.Fatalf("the page does not name %s, or names the file under ~/.archivis", want)
+	}
 }
