@@ -355,6 +355,48 @@ func TestIndexOnlyDoesNotAddBackACollectionRemoved(t *testing.T) {
 	}
 }
 
+// A run whose collections are all on drives not mounted ends before it
+// takes the index lock. A collection the Storage page stops indexing once
+// the run has looked it up is not recorded again by it, with --only or
+// without folders: only folders given to a run are recorded then.
+func TestIndexOfflineDoesNotAddBackACollectionRemoved(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args func(root string) []string
+	}{
+		{"--only", func(root string) []string { return []string{"--only", root} }},
+		{"without folders", func(string) []string { return nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, root, _ := flagsCatalogue(t)
+			if err := os.RemoveAll(root); err != nil { // its drive is not mounted
+				t.Fatal(err)
+			}
+			// removed once the run has looked it up: here as it looks at
+			// its folders, the first step after that a test can stand in
+			old := folderProblem
+			folderProblem = func(dir string) string {
+				withStore(t, g, func(st *store.Store) {
+					if ok, err := st.RemoveRoot(root); err != nil || !ok {
+						t.Errorf("removing the collection: %v %v", ok, err)
+					}
+				})
+				return old(dir)
+			}
+			t.Cleanup(func() { folderProblem = old })
+			err := runIndex(g, c.args(root))
+			if err == nil || !strings.Contains(err.Error(), "none of the folders to index exist") {
+				t.Fatalf("a run with its drive not mounted: %v", err)
+			}
+			withStore(t, g, func(st *store.Store) {
+				if roots, _ := st.Roots(); len(roots) != 0 {
+					t.Errorf("the run recorded the collection again: %v", roots)
+				}
+			})
+		})
+	}
+}
+
 // An empty folder name on a command line (an unset variable in a job, say)
 // is refused: it is not the folder the command runs in.
 func TestNoFolderIsNotTheWorkingDirectory(t *testing.T) {

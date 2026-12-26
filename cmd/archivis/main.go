@@ -462,7 +462,13 @@ func runIndex(g *globals, args []string) error {
 		avail = append(avail, r)
 	}
 	if len(avail) == 0 {
-		recordOfflineRoots(g.data, roots)
+		// only the folders given: the collections are recorded already,
+		// and this is before the index lock, so one the Storage page (or
+		// archivis roots remove) stopped indexing since they were looked
+		// up would be recorded again
+		if named {
+			recordOfflineRoots(g.data, roots)
+		}
 		return fmt.Errorf("none of the folders to index exist: %s", strings.Join(roots, ", "))
 	}
 	asked := roots // recorded for Albums, mounted or not

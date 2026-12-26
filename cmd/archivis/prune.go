@@ -10,8 +10,9 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-// folderProblem: see indexer.FolderProblem.
-func folderProblem(dir string) string { return indexer.FolderProblem(dir) }
+// folderProblem: see indexer.FolderProblem (a variable so tests can stand in
+// as an index run looks at its folders).
+var folderProblem = indexer.FolderProblem
 
 // pruneAfterIndex (index --prune) removes the catalogue entries of files
 // deleted from the folders just indexed. It runs after a complete index and
