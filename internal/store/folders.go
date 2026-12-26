@@ -766,8 +766,9 @@ func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
 		for _, q := range []string{
 			`UPDATE OR REPLACE errors SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
 			`UPDATE OR REPLACE roots SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,
+			// where a move cut short found the photo, which goes with it
+			// (where it was going is relocateMoved's)
 			`UPDATE flag_moving SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
-			`UPDATE flag_moving SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
 		} {
 			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
 				return 0, err
@@ -788,13 +789,15 @@ func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
 // Moved list), and the deleted photos they stand for, which are found by
 // those paths: where each goes back to (a collection relocated), where its
 // file is in the delete location, and where it was moved from (a location
-// set again where its drive is now). Nothing of it is a catalogued photo's
-// path, so nothing is in its way below new.
+// set again where its drive is now). And where a move that was cut short
+// was going: what it left is looked for there by the next run. Nothing of
+// it is a catalogued photo's path, so nothing is in its way below new.
 func relocateMoved(tx *sql.Tx, old, new string) error {
 	old, new = TrimDir(old), TrimDir(new)
 	for _, r := range underRanges(old) {
 		to := new + r[0][len(r[0])-1:]
 		for _, q := range []string{
+			`UPDATE flag_moving SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
 			`UPDATE flag_moves SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
 			`UPDATE flag_moves SET to_path = ? || substr(to_path, length(?) + 1) WHERE to_path >= ? AND to_path < ?`,
 			`UPDATE deleted_photos SET path = ? || substr(path, length(?) + 1) WHERE path >= ? AND path < ?`,

@@ -279,7 +279,8 @@ func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool)
 		}
 	}
 	// found elsewhere than it was: what is kept of the files moved to it
-	// (deleted photos' copies, where photos deleted from it were) follows
+	// (deleted photos' copies, where photos deleted from it were, what a
+	// move that was cut short left in it) follows
 	if l.Dir != dir {
 		if err := relocateMoved(tx, l.Dir, dir); err != nil {
 			return err

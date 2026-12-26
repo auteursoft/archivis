@@ -285,6 +285,47 @@ func TestTakeOverStorage(t *testing.T) {
 	}
 }
 
+// A location found where its drive is now, set again there or (one used
+// before) taken over there for the other kind, takes with it the moves to
+// it that were cut short: each is noted where its file may be now. Where
+// the photo is catalogued does not change, and a move to another location
+// stays as it is.
+func TestStorageElsewhereTakesItsStoppedMoves(t *testing.T) {
+	st := pathStore(t, "/pics/1.jpg", "/pics/2.jpg")
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash", Token: "t1"})
+	ds, _ := st.StorageLocations(FlagDelete)
+	trash := ds[0]
+	if err := st.StartMove(photoAt(t, st, "/pics/1.jpg"), FlagDelete, "/pics/1.jpg", "/trash/pics/1.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash2", Token: "t2"})
+	if err := st.StartMove(photoAt(t, st, "/pics/2.jpg"), FlagDelete, "/pics/2.jpg", "/trash2/pics/2.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	noted := func(to1, to2 string) {
+		t.Helper()
+		ms, err := st.MovesStarted()
+		want := []MoveStarted{
+			{Photo: photoAt(t, st, "/pics/1.jpg"), Kind: FlagDelete, From: "/pics/1.jpg", To: to1, Token: "t1"},
+			{Photo: photoAt(t, st, "/pics/2.jpg"), Kind: FlagDelete, From: "/pics/2.jpg", To: to2, Token: "t2"},
+		}
+		if err != nil || !reflect.DeepEqual(ms, want) {
+			t.Fatalf("moves noted: %+v %v, want %+v", ms, err, want)
+		}
+	}
+	// the one in use, set again where it is mounted now
+	ds, _ = st.StorageLocations(FlagDelete)
+	if _, err := st.RelocateStorage(ds[0].ID, "/mnt/trash2", false); err != nil {
+		t.Fatal(err)
+	}
+	noted("/trash/pics/1.jpg", "/mnt/trash2/pics/2.jpg")
+	// the one used before, taken over as slow storage where it is now
+	if err := st.TakeOverStorage(trash.ID, FlagSlow, "/mnt/trash", false); err != nil {
+		t.Fatal(err)
+	}
+	noted("/mnt/trash/pics/1.jpg", "/mnt/trash2/pics/2.jpg")
+}
+
 // CountUnder and SampleUnder see the photos below a folder only.
 func TestCountAndSampleUnder(t *testing.T) {
 	st := pathStore(t, "/a/1.jpg", "/a/b/2.jpg", "/a2/3.jpg", "/ab.jpg")

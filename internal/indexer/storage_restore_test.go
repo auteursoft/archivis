@@ -302,6 +302,45 @@ func TestDeleteLocationTakenOverElsewhereThenRestore(t *testing.T) {
 	}
 }
 
+// A move to the delete location that was cut short, the location then
+// retired, its drive mounted elsewhere and taken over there as slow
+// storage: the note of the move follows the storage, so the next run
+// looks for the file where it is now. No longer flagged, it is put back.
+func TestStoppedMoveFollowsALocationTakenOverElsewhere(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaaa", "b.jpg": "bb"})
+	f.flag("a.jpg", store.FlagDelete)
+	f.stoppedMove("a.jpg", store.FlagDelete)
+	trash2 := filepath.Join(filepath.Dir(f.trash), "trash2")
+	if err := os.MkdirAll(trash2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetStorage(f.st, store.FlagDelete, trash2, true); err != nil {
+		t.Fatal(err)
+	}
+	now := filepath.Join(filepath.Dir(f.trash), "Volumes", "Trash")
+	if err := os.MkdirAll(filepath.Dir(now), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.trash, now); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := SetStorage(f.st, store.FlagSlow, now, true); err != nil || c.Dir != now {
+		t.Fatalf("%+v %v", c, err)
+	}
+	left := filepath.Join(now, "Archive1", "a.jpg")
+	if ms := f.movesStarted(); len(ms) != 1 || ms[0].From != f.src("a.jpg") || ms[0].To != left {
+		t.Errorf("the move is noted as %+v: its file is at %s", ms, left)
+	}
+	f.flag("a.jpg", store.FlagKeep)
+	a := f.apply(FlagApplyOptions{})
+	if len(a.Failed) != 0 || len(a.Deleted) != 0 {
+		t.Fatalf("%+v", a)
+	}
+	if b, _ := os.ReadFile(f.src("a.jpg")); string(b) != "aaaa" || exists(left) || len(f.movesStarted()) != 0 || f.path(f.ids["a.jpg"]) != f.src("a.jpg") {
+		t.Fatalf("the file is not back (%q there); left in the storage: %v; noted: %v", b, exists(left), f.movesStarted())
+	}
+}
+
 // A collection relocated to a copy in which one file is damaged (other
 // content, same size): the photo keeps its record where it was, and the
 // damaged file, catalogued as it is, is what verify reports: it is not
