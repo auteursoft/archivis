@@ -136,17 +136,17 @@ func TestSidecarStateGainsSizeAndDate(t *testing.T) {
 	if err != nil || len(cs) != 1 || cs[0].Sidecar != "/sc/0.jpg.xmp" || len(cs[0].Names) != 1 || cs[0].Size != 0 || cs[0].MTime != 0 {
 		t.Fatalf("%+v %v", cs, err)
 	}
-	if err := st.SidecarLeftAs(res.Photo.ID, 120, 77); err != nil {
+	if err := st.SidecarLeftAs(res.Photo.ID, 120, 77, "abc"); err != nil {
 		t.Fatal(err)
 	}
-	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 120 || cs[0].MTime != 77 {
+	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 120 || cs[0].MTime != 77 || cs[0].Content != "abc" {
 		t.Fatalf("%+v", cs)
 	}
 	// written again: not known until noted
 	if err := st.RecordSidecar(res.Photo.ID, "/sc/0.jpg.xmp", "d2", []string{"Ada"}); err != nil {
 		t.Fatal(err)
 	}
-	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 0 || cs[0].MTime != 0 {
+	if cs, _ := st.SidecarCandidates(0, 10); len(cs) != 1 || cs[0].Size != 0 || cs[0].MTime != 0 || cs[0].Content != "" {
 		t.Fatalf("after a write: %+v", cs)
 	}
 }

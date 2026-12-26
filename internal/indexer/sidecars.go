@@ -342,9 +342,9 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 	names.Wrote = c.Names
 	// up to date: the names as written, in a sidecar still there beside
 	// the photo (not deleted since, nor left behind as the photo moved),
-	// and as Archivis left it. One another program saved since (its size
-	// or date are not those noted at the write) is looked into: Archivis's
-	// names may no longer be in it
+	// and as Archivis left it. One another program saved since (its size,
+	// date or bytes are not those noted at the write) is looked into:
+	// Archivis's names may no longer be in it
 	recorded := c.Sidecar != "" && regular(c.Sidecar) && besidePhoto(c.Sidecar, c.Path) && writes(c.Sidecar, c.Path, f)
 	same := digest == c.Digest && (c.Digest == "" || recorded)
 	if same && (c.Digest == "" || asLeft(c)) {
@@ -502,11 +502,11 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 			return err
 		}
 	}
-	// its size and date as it is left, if it is still the file left (no
-	// other program has saved it in this moment): while they are its, the
-	// photo is up to date
+	// its size, date and content as it is left, if it is still the file
+	// left (no other program has saved it in this moment): while they are
+	// its, the photo is up to date
 	if fi, err := os.Lstat(side); side != "" && err == nil && asRead(side, fi, after) == nil {
-		if err := st.SidecarLeftAs(c.ID, fi.Size(), fi.ModTime().UnixNano()); err != nil {
+		if err := st.SidecarLeftAs(c.ID, fi.Size(), fi.ModTime().UnixNano(), sidecarSum(after)); err != nil {
 			return err
 		}
 	}
@@ -605,11 +605,27 @@ func takeOutOfShared(st *store.Store, c store.SidecarPhoto, shared string, f *fo
 	return true, nil
 }
 
-// asLeft reports whether the photo's recorded sidecar has the size and date
-// noted when Archivis left it: no other program has saved it since.
+// asLeft reports whether the photo's recorded sidecar is as Archivis left
+// it: no other program has saved it since. Its size and date as noted then
+// are not enough: a program can put other bytes there and keep both (one
+// that restores a file's date, or saves in the same moment on a disk that
+// keeps dates to the second), and Archivis's names would be gone with
+// nothing to show it. So the file, a few kilobytes, is read and its hash
+// compared, as the photo beside it is opened for its orientation on every
+// run. One whose hash was not noted is not known to be as left.
 func asLeft(c store.SidecarPhoto) bool {
 	fi, err := os.Lstat(c.Sidecar)
-	return err == nil && c.Size > 0 && fi.Size() == c.Size && fi.ModTime().UnixNano() == c.MTime
+	if err != nil || c.Size <= 0 || fi.Size() != c.Size || fi.ModTime().UnixNano() != c.MTime || c.Content == "" {
+		return false
+	}
+	b, err := os.ReadFile(c.Sidecar)
+	return err == nil && sidecarSum(b) == c.Content
+}
+
+// sidecarSum is the hash of a sidecar's bytes noted with its size and date.
+func sidecarSum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // sameNames reports whether a and b are the same names, in any order.

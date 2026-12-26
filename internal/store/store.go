@@ -454,8 +454,9 @@ CREATE INDEX IF NOT EXISTS photo_keywords_key ON photo_keywords(key);
 -- Sidecars Archivis wrote (sidecars.go), when the sidecars setting is on:
 -- what it wrote (digest), so a photo's sidecar is written again only when
 -- the names given in Archivis change; names: those it wrote, one a line.
--- size, mtime: the sidecar's size and date (nanoseconds) as Archivis left
--- it (0: not known), so that one another program saved since is looked into.
+-- size, mtime, content: the sidecar's size, date (nanoseconds) and a hash
+-- of its bytes as Archivis left it (0 and '': not known), so that one
+-- another program saved since is looked into.
 CREATE TABLE IF NOT EXISTS sidecar_state (
 	photo_id   INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
 	sidecar    TEXT NOT NULL,
@@ -463,7 +464,8 @@ CREATE TABLE IF NOT EXISTS sidecar_state (
 	names      TEXT NOT NULL DEFAULT '',
 	written_at INTEGER NOT NULL,
 	size       INTEGER NOT NULL DEFAULT 0,
-	mtime      INTEGER NOT NULL DEFAULT 0
+	mtime      INTEGER NOT NULL DEFAULT 0,
+	content    TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS users (

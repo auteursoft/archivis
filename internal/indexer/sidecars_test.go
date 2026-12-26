@@ -1291,6 +1291,87 @@ func TestWriteSidecarsAfterAnotherProgramSavedIt(t *testing.T) {
 			t.Fatalf("recorded %+v", w)
 		}
 	})
+	// swap puts b in the sidecar's place with the size and the date the
+	// sidecar had, as a program that restores a file's date does (or one
+	// that saves in the same moment, on a disk that keeps dates to the
+	// second): b is filled out to the size with spaces
+	swap := func(t *testing.T, side, b string) string {
+		t.Helper()
+		fi, err := os.Stat(side)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int64(len(b)) > fi.Size() {
+			t.Fatalf("%d bytes do not fit in the %d of the sidecar", len(b), fi.Size())
+		}
+		b += strings.Repeat(" ", int(fi.Size())-len(b))
+		if err := os.WriteFile(side, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(side, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if now, err := os.Stat(side); err != nil || now.Size() != fi.Size() || !now.ModTime().Equal(fi.ModTime()) {
+			t.Fatalf("the sidecar's size and date are not as they were: %v %v", now, err)
+		}
+		return b
+	}
+	t.Run("without Archivis's names, its size and date kept", func(t *testing.T) {
+		r, side := rig(t)
+		swap(t, side, theirSidecar)
+		res := r.write(SidecarOptions{})
+		got := read(t, side)
+		if len(res.Written) != 1 || !strings.Contains(got, `xmp:Rating="5"`) || !strings.Contains(got, "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("the names are not written again into a sidecar replaced with its size and date kept: %+v\n%s", res, got)
+		}
+		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 {
+			t.Fatalf("the run after: %+v", res)
+		}
+	})
+	t.Run("with the names still in it, its size and date kept", func(t *testing.T) {
+		r, side := rig(t)
+		// the same bytes but for one: a space where a line ended
+		was := read(t, side)
+		b := strings.Replace(was, "<mwg-rs:Type>Face</mwg-rs:Type>\n", "<mwg-rs:Type>Face</mwg-rs:Type> ", 1)
+		if b == was || len(b) != len(was) {
+			t.Fatalf("not changed, or not the same size:\n%s", b)
+		}
+		swap(t, side, b)
+		r.st.DB.Exec(`UPDATE sidecar_state SET written_at = 5`)
+		for i := 0; i < 2; i++ {
+			if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != b {
+				t.Fatalf("run %d: rewritten though the names are in it: %+v\n%s", i, res, read(t, side))
+			}
+		}
+		if w, _ := r.st.SidecarOf(r.ids["a.jpg"]); w == nil || len(w.Names) != 1 || w.Names[0] != "Ada" || w.At != 5 {
+			t.Fatalf("recorded %+v", w)
+		}
+		// it is known as that program left it from then on: replaced again
+		// the same way, without the names, it is looked into again
+		swap(t, side, theirSidecar)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("replaced again without the names: %+v\n%s", res, read(t, side))
+		}
+	})
+	t.Run("a catalogue from before the content was recorded", func(t *testing.T) {
+		r, side := rig(t)
+		if _, err := r.st.DB.Exec(`UPDATE sidecar_state SET content = '', written_at = 5`); err != nil {
+			t.Fatal(err)
+		}
+		was := read(t, side)
+		if res := r.write(SidecarOptions{}); res.Unchanged != 1 || len(res.Written) != 0 || read(t, side) != was {
+			t.Fatalf("%+v", res)
+		}
+		var content string
+		var at int64
+		if err := r.st.DB.QueryRow(`SELECT content, written_at FROM sidecar_state`).Scan(&content, &at); err != nil || content == "" || at != 5 {
+			t.Fatalf("its content is not recorded now, or when it was written is not kept: %q %d %v", content, at, err)
+		}
+		swap(t, side, theirSidecar)
+		if res := r.write(SidecarOptions{}); len(res.Written) != 1 || !strings.Contains(read(t, side), "<mwg-rs:Name>Ada</mwg-rs:Name>") {
+			t.Fatalf("replaced without the names: %+v", res)
+		}
+	})
 	t.Run("a catalogue from before the size and date were recorded", func(t *testing.T) {
 		r, side := rig(t)
 		if _, err := r.st.DB.Exec(`UPDATE sidecar_state SET size = 0, mtime = 0, written_at = 5`); err != nil {
