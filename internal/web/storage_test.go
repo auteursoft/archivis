@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,37 @@ func TestStorageIsForAdmins(t *testing.T) {
 	// a bad folder is said, and changes nothing
 	if rec := admin.do("POST", "/admin/storage/collection/add", url.Values{"dir": {filepath.Join(base, "nope")}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is the drive mounted") {
 		t.Fatalf("a missing folder: %d", rec.Code)
+	}
+}
+
+// Adding a collection waits for an index run, as setting a location does:
+// the two are checked against each other, and a location set while a
+// folder is being added could leave one inside the other. The page says a
+// run is under way; once it has finished, the folder is added.
+func TestStorageAddNotDuringAnIndex(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, base := storageFolders(t, cat)
+	other := filepath.Join(base, "Archive2")
+	os.MkdirAll(other, 0o755)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088"}
+	add := url.Values{"dir": {other}}
+	unlock, err := indexer.LockIndex(cat.Layout.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := local.do("POST", "/admin/storage/collection/add", add)
+	unlock()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "already running") || !strings.Contains(rec.Body.String(), "try again when it has finished") {
+		t.Fatalf("added during an index run: %d", rec.Code)
+	}
+	if roots, _ := cat.Store.Roots(); !reflect.DeepEqual(roots, []string{root}) {
+		t.Fatalf("added during an index run: %v", roots)
+	}
+	if rec := local.do("POST", "/admin/storage/collection/add", add); rec.Code != http.StatusSeeOther {
+		t.Fatalf("add: %d %s", rec.Code, rec.Body)
+	}
+	if roots, _ := cat.Store.Roots(); !reflect.DeepEqual(roots, []string{root, other}) {
+		t.Fatalf("roots: %v", roots)
 	}
 }
 

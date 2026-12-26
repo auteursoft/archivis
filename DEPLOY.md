@@ -1185,9 +1185,9 @@ how many photos it holds, and whether it is there now.
 
 - **Add** takes a folder that exists, apart from the other collections,
   the storage locations and Archivis's data folder. The nightly index
-  picks it up, or press **Index now**. From the command line,
-  `archivis roots add FOLDER` can't be run while an index or `flags apply`
-  is running (it says so; run it afterwards).
+  picks it up, or press **Index now**. A collection can't be added
+  while an index or `flags apply` is running, here or with
+  `archivis roots add FOLDER` (it says so; try again afterwards).
 - **Index now** runs `archivis index --only FOLDER` on the server in the
   background. It catalogues what the nightly job does: every index run
   without `--only` records its `--exclude`, `--min-bytes`, `--no-faces`

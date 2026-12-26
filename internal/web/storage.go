@@ -249,7 +249,16 @@ func (s *Server) addCollection(w http.ResponseWriter, r *http.Request) {
 		s.storageFail(w, r, nil, err)
 		return
 	}
+	// not while a location is being set, which holds this lock: each is
+	// checked against the other, and both would pass with one inside the
+	// other
+	unlock, err := s.lockIndex()
+	if err != nil {
+		s.storageFail(w, r, nil, err)
+		return
+	}
 	p, err := indexer.AddCollection(s.cat.Store, r.PostFormValue("dir"), s.cat.Layout.Dir, true)
+	unlock()
 	if err != nil {
 		s.storageFail(w, r, nil, err)
 		return
