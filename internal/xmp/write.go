@@ -561,6 +561,17 @@ func containsFold(vs []string, v string) bool {
 	return false
 }
 
+// countFold is how many of vs are v, in any case.
+func countFold(vs []string, v string) int {
+	n := 0
+	for _, x := range vs {
+		if strings.EqualFold(x, v) {
+			n++
+		}
+	}
+	return n
+}
+
 // listOf is a property's rdf:Bag or rdf:Seq.
 func listOf(e *xel) *xel {
 	if e == nil {
@@ -605,6 +616,9 @@ func mergeKeywords(descs []*xel, wanted []string, mayTake func(string) bool, w *
 	plain := subject != nil && bag == nil && subject.text() != ""
 	var present, stay []string
 	if bag != nil {
+		// of a keyword Archivis added, as many go as it added (one): the
+		// same keyword there once more was put there by another tool since
+		var took []string
 		for _, li := range bag.elems() {
 			if !li.is(nsRDF, "li") {
 				continue
@@ -612,7 +626,12 @@ func mergeKeywords(descs []*xel, wanted []string, mayTake func(string) bool, w *
 			v := li.text()
 			old := containsFold(before, v) && !containsFold(wanted, v) // Archivis's, no longer written
 			if old && (mayTake == nil || mayTake(v)) {
-				bag.remove(li)
+				if countFold(took, v) < countFold(before, v) {
+					took = append(took, v)
+					bag.remove(li)
+					continue
+				}
+				present = append(present, v) // the file's own
 				continue
 			}
 			if present = append(present, v); old {

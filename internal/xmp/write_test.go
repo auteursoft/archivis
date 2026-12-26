@@ -824,3 +824,38 @@ func TestMergeRefusesASidecarTooLargeToWalk(t *testing.T) {
 		}
 	}
 }
+
+// A keyword Archivis added, and another tool added again since, is in the
+// keywords twice, and only one of the two is Archivis's: taking the name out
+// takes one, and leaves the other tool's.
+func TestMergeLeavesAKeywordAddedAgainElsewhere(t *testing.T) {
+	out, w, err := Merge(nil, turned(ada, bob))
+	if err != nil || !reflect.DeepEqual(w.Keywords, []string{"Ada", "Bob"}) {
+		t.Fatal(w, err)
+	}
+	const theirs = `<rdf:li>Bob</rdf:li>
+     <rdf:li>ada</rdf:li>`
+	again := strings.Replace(string(out), "<rdf:li>Bob</rdf:li>", theirs, 1)
+	if s, a := allKeywords(t, []byte(again)); !reflect.DeepEqual(s, []string{"Ada", "Bob", "ada"}) || !reflect.DeepEqual(a, []string{"Ada", "Bob"}) {
+		t.Fatalf("the sidecar as the other tool left it: keywords %q, added %q", s, a)
+	}
+	// while the name is written, both stay, and one is still Archivis's
+	next := turned(ada, bob)
+	next.Wrote = w.Faces
+	kept, w2, err := Merge([]byte(again), next)
+	if s, a := allKeywords(t, kept); err != nil || !reflect.DeepEqual(s, []string{"Ada", "Bob", "ada"}) || !reflect.DeepEqual(a, []string{"Ada", "Bob"}) {
+		t.Fatalf("still named: keywords %q, added %q (%v)", s, a, err)
+	}
+	// Ada's name taken off: one of the two goes
+	next = turned(bob)
+	next.Wrote = w2.Faces
+	out, w3, err := Merge(kept, next)
+	if s, a := allKeywords(t, out); err != nil || !reflect.DeepEqual(s, []string{"Bob", "ada"}) || !reflect.DeepEqual(a, []string{"Bob"}) || !reflect.DeepEqual(w3.Keywords, []string{"Bob"}) {
+		t.Fatalf("Ada taken off: keywords %q, added %q, recorded %q (%v)", s, a, w3.Keywords, err)
+	}
+	// and what is left is the file's own: a later write leaves it
+	out, _, err = Merge(out, Names{Wrote: w3.Faces})
+	if s, a := allKeywords(t, out); err != nil || !reflect.DeepEqual(s, []string{"ada"}) || a != nil {
+		t.Fatalf("all names taken off: keywords %q, added %q (%v)", s, a, err)
+	}
+}
