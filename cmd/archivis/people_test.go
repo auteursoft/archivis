@@ -41,9 +41,16 @@ func TestPeopleMatchOptionsFromFlags(t *testing.T) {
 // The command hands matching what it was given: a margin out of range is
 // refused, not passed over for the saved one.
 func TestPeopleMatchRefusesAMarginOutOfRange(t *testing.T) {
-	g := &globals{data: t.TempDir()}
+	data := t.TempDir()
+	t.Setenv("ARCHIVIS_DATA", data)
+	g := &globals{data: data}
 	if err := runPeople(g, []string{"match"}); err != nil {
 		t.Fatalf("match with the saved settings: %v", err)
+	}
+	// a command's --data defaults to $ARCHIVIS_DATA, else ~/.archivis:
+	// this one must have matched in the folder made for it, not there
+	if g.data != data {
+		t.Fatalf("the command ran on %s, not on the test's folder %s", g.data, data)
 	}
 	if err := runPeople(g, []string{"match", "--threshold", "0"}); err != nil {
 		t.Fatalf("match --threshold 0: %v", err)
