@@ -32,6 +32,9 @@ type Settings struct {
 	// must lead the next one.
 	MatchThreshold int
 	MatchMargin    int
+	// WriteSidecars writes the names given to faces in Archivis into the
+	// photos' XMP sidecars (indexer.WriteSidecars). Off unless turned on.
+	WriteSidecars bool
 }
 
 // DefaultSettings are used for any setting never changed.
@@ -49,7 +52,7 @@ const (
 
 // settingKeys are the settings' names, as `archivis settings` and the meta
 // table use them.
-var settingKeys = []string{"burst_gap", "match_margin", "match_threshold", "scene_gap", "similar_clip", "stack_bursts", "stack_hamming"}
+var settingKeys = []string{"burst_gap", "match_margin", "match_threshold", "scene_gap", "sidecars", "similar_clip", "stack_bursts", "stack_hamming"}
 
 // SettingNames lists the settings' names.
 func SettingNames() []string { return append([]string(nil), settingKeys...) }
@@ -111,6 +114,8 @@ func (v Settings) Get(name string) string {
 	switch name {
 	case "stack_bursts":
 		return map[bool]string{true: "on", false: "off"}[v.StackBursts]
+	case "sidecars":
+		return map[bool]string{true: "on", false: "off"}[v.WriteSidecars]
 	case "burst_gap":
 		return strconv.Itoa(v.BurstGap)
 	case "stack_hamming":
@@ -132,14 +137,19 @@ func (v Settings) Get(name string) string {
 func (v *Settings) Set(name, value string) error {
 	value = strings.TrimSpace(value)
 	switch name {
-	case "stack_bursts":
+	case "stack_bursts", "sidecars":
+		var on bool
 		switch strings.ToLower(value) {
 		case "on", "true", "1", "yes":
-			v.StackBursts = true
+			on = true
 		case "off", "false", "0", "no":
-			v.StackBursts = false
 		default:
-			return fmt.Errorf("stack_bursts must be on or off")
+			return fmt.Errorf("%s must be on or off", name)
+		}
+		if name == "sidecars" {
+			v.WriteSidecars = on
+		} else {
+			v.StackBursts = on
 		}
 		return nil
 	case "burst_gap", "stack_hamming", "scene_gap", "similar_clip", "match_threshold", "match_margin":

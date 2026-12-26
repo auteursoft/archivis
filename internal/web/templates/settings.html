@@ -24,6 +24,10 @@
     <input type="number" name="stack_hamming" min="{{.MinHamming}}" max="{{.MaxHamming}}" value="{{.Settings.StackHamming}}" required>
   </label>
   <p class="note">The most bits a shot's perceptual hash may differ from the stack's best shot by: 0 stacks only shots that look the same, higher values stack more (6 suits frames of one burst; 10, the default, shots of one view minutes apart). It also covers shots not yet visually analysed. The card shows the best shot; its page lists the others.</p>
+  <h2>Sidecars</h2>
+  <label><input type="checkbox" name="sidecars" value="on" {{if .Settings.WriteSidecars}}checked{{end}}><input type="hidden" name="sidecars" value="off">
+    Write the names given to faces here into the photos' XMP sidecars</label>
+  <p class="note">So that Lightroom, digiKam, Photo Mechanic, and whoever has the photos after Archivis, see who is in them: as face regions and keywords, in <code>NAME.xmp</code> beside a raw file or <code>NAME.EXT.xmp</code> beside others, or the sidecar a photo already has. Only names given by hand are written, not automatic matches. Each index writes the sidecars whose names changed. The photos themselves are never changed; a sidecar's other contents are kept, and where it names a face or a person already, its name stands. To take Archivis's names out again, turn this off and run <code>archivis sidecars remove</code>.</p>
   <button class="btn primary">Save</button>
   <p class="note">Bursts, stacks and duplicates are worked out again, in the background, when a gap or a similarity changes.</p>
 </form>

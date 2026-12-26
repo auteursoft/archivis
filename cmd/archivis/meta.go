@@ -15,8 +15,9 @@ const metaHelp = `What the files say about themselves: title, caption, headline,
 rating, label, creator, place and named faces, read from embedded XMP,
 IPTC-IIM and XMP sidecars (NAME.xmp, NAME.EXT.xmp), as Lightroom, Capture
 One, Photo Mechanic, digiKam and others wrote them. Archivis reads them and
-never changes the files. Each index reads them for new and changed photos,
-and again for a photo whose sidecar changed.
+never changes them (with the sidecars setting on, it adds the names given
+here to sidecars: archivis sidecars). Each index reads them for new and
+changed photos, and again for a photo whose sidecar changed.
   meta backfill [--for 2h]   read them for photos catalogued before; it says
                              how many it could not read (files not there,
                              unreadable, or changed) and are left: run it
