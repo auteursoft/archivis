@@ -1287,10 +1287,11 @@ func groupSort(name string) string {
 // photoFirst reports whether a filter picks out few photos through an
 // index, so matching groups are best found from the photos (then ordered)
 // rather than by walking groups in order and checking their members: a
-// person, a tag, the starred photos or folders holding few photos (an
-// album's).
+// person, a tag, a keyword or words from the files, the starred photos or
+// folders holding few photos (an album's).
 func (f Filter) photoFirst() bool {
-	return f.PersonID > 0 || f.Tag != "" || f.Starred || (f.Flag != "" && f.Flag != "none") || (len(f.Dirs) > 0 && f.DirsByPath)
+	return f.PersonID > 0 || f.Tag != "" || f.Starred || (f.Flag != "" && f.Flag != "none") || (len(f.Dirs) > 0 && f.DirsByPath) ||
+		strings.TrimSpace(f.Keyword) != "" || strings.TrimSpace(f.Words) != ""
 }
 
 // maxGroupWalk bounds how many groups a page with a quality-style filter
