@@ -326,6 +326,9 @@ type Feedback struct {
 	Shown     float64 // the aesthetic score on screen at the time
 	Models    string  // the active models and weights behind it
 	CreatedAt int64
+	// set when it was left out of training, and by whom
+	ExcludedAt int64
+	ExcludedBy string
 }
 
 // Verdicts accepted in feedback.
@@ -364,16 +367,20 @@ var ErrNoPhoto = errors.New("no such photo")
 // has a CLIP embedding, with that embedding: their latest rating, or if
 // they never rated it, their latest verdict (a rating says more than a
 // verdict, so a later "about right" does not override it). Rater "" means
-// all raters.
+// all raters. Judgements left out of training one by one (ExcludeFeedback)
+// are not returned; nor, for all raters, are those of a rater left out
+// (ExcludeRater). Asked for by name, such a rater's are: they are left out
+// of the shared model, and can still have a model of their own.
 func (s *Store) LatestFeedback(rater string) ([]Feedback, [][]byte, error) {
 	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
 		COALESCE(f.models, ''), f.created_at, c.clip
 		FROM aesthetic_feedback f JOIN photo_clip c ON c.photo_id = f.photo_id
-		WHERE (? = '' OR f.rater = ?) AND f.id = COALESCE(
+		WHERE CASE WHEN ? = '' THEN f.rater NOT IN (SELECT rater FROM feedback_excluded_raters) ELSE f.rater = ? END
+		AND f.excluded_at = 0 AND f.id = COALESCE(
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL),
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL AND g.excluded_at = 0),
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater))
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at = 0))
 		ORDER BY f.id`, rater, rater)
 	if err != nil {
 		return nil, nil, err
@@ -421,13 +428,16 @@ func sortedIDs[V any](m map[int64]V) []int64 {
 type FeedbackSummary struct {
 	Photos      int // distinct photos judged by anyone
 	NoEmbedding int // of those, photos without a CLIP embedding
+	Excluded    int // judgements (a rater's of a photo) left out of training
 	Raters      []RaterCount
+	LastAt      int64 // the latest judgement's time (0: none)
 }
 
 // RaterCount is how many photos one rater has judged.
 type RaterCount struct {
-	Rater  string
-	Photos int
+	Rater    string
+	Photos   int
+	Excluded bool // all their judgements are left out of training
 }
 
 // FeedbackSummary counts judged photos, overall and per rater (by name).
@@ -439,14 +449,19 @@ func (s *Store) FeedbackSummary() (FeedbackSummary, error) {
 	if err != nil {
 		return out, err
 	}
-	rows, err := s.DB.Query(`SELECT rater, COUNT(DISTINCT photo_id) FROM aesthetic_feedback GROUP BY rater ORDER BY rater`)
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.photo_id, f.rater FROM aesthetic_feedback f WHERE ` + leftOutSQL + `)`).Scan(&out.Excluded); err != nil {
+		return out, err
+	}
+	s.DB.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM aesthetic_feedback`).Scan(&out.LastAt)
+	rows, err := s.DB.Query(`SELECT rater, COUNT(DISTINCT photo_id), rater IN (SELECT rater FROM feedback_excluded_raters)
+		FROM aesthetic_feedback GROUP BY rater ORDER BY rater`)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var r RaterCount
-		if err := rows.Scan(&r.Rater, &r.Photos); err != nil {
+		if err := rows.Scan(&r.Rater, &r.Photos, &r.Excluded); err != nil {
 			return out, err
 		}
 		out.Raters = append(out.Raters, r)
