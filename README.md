@@ -34,7 +34,8 @@ everything runs locally, nothing leaves your machine.
   Albums browse the indexed folders, with every Apple Photos library together
   as one "iPhone" album. Memes and screenshots (no camera in the metadata,
   and they look like one) are left out unless asked for. Each account stars the
-  photos it likes and lists them under Starred.
+  photos it likes and lists them under Starred, and puts photos from any
+  folder together in sets, private or shared.
 * **Reads what your files say about themselves.** Titles, captions,
   headlines, keywords, ratings, colour labels, places, creators and named
   faces written by Lightroom, Capture One, Photo Mechanic, digiKam or

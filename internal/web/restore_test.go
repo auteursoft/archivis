@@ -88,6 +88,31 @@ func TestRestoreFromMovedListAfterSlowStorage(t *testing.T) {
 	mustContain(t, "moved list", page, `action="/admin/flags/restore"`, `name="id" value="`+fmt.Sprint(ds[0].ID)+`"`)
 }
 
+// The Moved list says what a restore brings back with the photo, its place
+// in the sets it was in among it.
+func TestMovedListSaysSetsComeBack(t *testing.T) {
+	s, cat, root := accountsServer(t)
+	ids := starPhotos(t, cat, 2)
+	for _, name := range []string{"Book picks", "Trip"} {
+		set, err := cat.Store.CreateSet(root.ID, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cat.Store.AddToSet(set, root.ID, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat.Store.SetFlag(root.ID, ids[0], store.FlagDelete)
+	ps, _ := cat.Store.Photos([]int64{ids[0]})
+	if _, err := cat.Store.MovedToDelete(ids[0], ps[0].Path, "/trash"+ps[0].Path, "root"); err != nil {
+		t.Fatal(err)
+	}
+	admin := &browser{t: t, h: s.Handler()}
+	admin.login("root", testPassword)
+	mustContain(t, "moved list", admin.do("GET", "/admin/flags?list=moved", nil).Body.String(),
+		"0 stars and its place in 2 sets", "the names, ratings, stars and places in sets it had")
+}
+
 // A photo restored with a named face not found again reads so on the Moved
 // list: its name is still to come.
 func TestMovedListSaysNamesAreToCome(t *testing.T) {

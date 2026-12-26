@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/auteursoft/archivis/internal/auth"
 	"github.com/auteursoft/archivis/internal/store"
@@ -222,9 +223,12 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
 }
 
-// safeNext keeps a post-login redirect on this site.
+// safeNext keeps a redirect (after signing in, or back from a form) on
+// this site. Browsers drop tabs and line ends from an address and take a
+// backslash for a slash, so "/\t/evil.example" is another site to them: no
+// control character and no backslash is let through.
 func safeNext(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n") {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsRune(next, '\\') || strings.ContainsFunc(next, unicode.IsControl) {
 		return "/"
 	}
 	return next
