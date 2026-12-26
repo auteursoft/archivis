@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -260,6 +261,9 @@ func toStored(b xmp.Box, o int) xmp.Box {
 	return xmp.Box{X: min(ax, bx), Y: min(ay, by), W: max(ax, bx) - min(ax, bx), H: max(ay, by) - min(ay, by)}
 }
 
+// exact is v in the fewest digits that give v back.
+func exact(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+
 // sidecarNames is what Archivis would write for a photo, and its digest.
 func sidecarNames(c store.SidecarPhoto, o int, known bool) (xmp.Names, string) {
 	n := xmp.Names{Shown: [2]int{c.Width, c.Height}, Stored: [2]int{c.Width, c.Height}}
@@ -274,7 +278,10 @@ func sidecarNames(c store.SidecarPhoto, o int, known bool) (xmp.Names, string) {
 	for _, f := range c.Faces {
 		shown := xmp.Box{X: f.X1, Y: f.Y1, W: f.X2 - f.X1, H: f.Y2 - f.Y1}
 		n.Faces = append(n.Faces, xmp.Face{Name: f.Name, Shown: shown, Stored: toStored(shown, o)})
-		fmt.Fprintf(h, "%s\t%.4f %.4f %.4f %.4f\n", f.Name, f.X1, f.Y1, f.X2, f.Y2)
+		// the face as it is, not rounded: rounded more coarsely than the
+		// area is written, a face moved a little kept its digest, and its
+		// sidecar the area before
+		fmt.Fprintf(h, "%s\t%s %s %s %s\n", f.Name, exact(f.X1), exact(f.Y1), exact(f.X2), exact(f.Y2))
 	}
 	if len(c.Faces) == 0 {
 		return n, ""

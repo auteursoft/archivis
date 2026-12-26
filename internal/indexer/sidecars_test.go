@@ -417,6 +417,15 @@ func TestSidecarNames(t *testing.T) {
 	if _, d := sidecarNames(store.SidecarPhoto{Width: 1, Height: 1}, 1, true); d != "" {
 		t.Fatal("no faces, a digest")
 	}
+	// the digest follows a face as exactly as it is written (to a
+	// millionth of the photo): one moved by less than a ten-thousandth is
+	// written again
+	moved := c
+	moved.Faces = []store.SidecarFace{{Name: "Ada", X1: 0.50004, Y1: 0.1, X2: 0.8, Y2: 0.3}}
+	nm, dm := sidecarNames(moved, 6, false)
+	if nm.Faces[0].Stored == n.Faces[0].Stored || dm == d {
+		t.Fatalf("a face moved a little has the digest it had: %s", dm)
+	}
 }
 
 // Naming someone in the JPEG of a raw and JPEG pair writes the JPEG's own
