@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -1027,5 +1028,179 @@ func TestDeletedReturningAtItsPathBeforeACopyInTheSameBatch(t *testing.T) {
 		if d, _ := st.DeletedPhoto(id); d.RestoredAt == 0 {
 			t.Fatal("not marked restored")
 		}
+	}
+}
+
+// setPlaces lists the photo's places in sets, by set: the set, who put the
+// photo there, and when.
+func setPlaces(t *testing.T, st *Store, photo int64) [][3]int64 {
+	t.Helper()
+	rows, err := st.DB.Query(`SELECT set_id, added_by, added_at FROM set_photos WHERE photo_id = ? ORDER BY set_id`, photo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out [][3]int64
+	for rows.Next() {
+		var p [3]int64
+		if err := rows.Scan(&p[0], &p[1], &p[2]); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// deletedInSets is a catalogue with one photo that people gave nothing but
+// a place in each of the sets named: put there by account 7 at 1000 (the
+// first), by account 8 at 1001 (the second), and so on; each set was last
+// changed at 50. The photo was then decided for deletion and recorded as
+// moved to the delete location. It returns the photo, its deleted photo's
+// id and the sets' ids.
+func deletedInSets(t *testing.T, names ...string) (*Store, Photo, int64, []int64) {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r := &Result{Photo: Photo{Path: "/pics/a.jpg", Size: 10, MTime: 100, Fingerprint: "0123456789abcdef0123456789abcdef", Version: SchemaVersion}}
+	if err := st.Save([]*Result{r}); err != nil {
+		t.Fatal(err)
+	}
+	p := r.Photo
+	var sets []int64
+	for i, name := range names {
+		set, err := st.CreateSet(0, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.AddToSet(set, int64(7+i), []int64{p.ID}); err != nil || n != 1 {
+			t.Fatalf("%d %v", n, err)
+		}
+		if _, err := st.DB.Exec(`UPDATE set_photos SET added_at = ? WHERE set_id = ?`, 1000+i, set); err != nil {
+			t.Fatal(err)
+		}
+		sets = append(sets, set)
+	}
+	if _, err := st.DB.Exec(`UPDATE sets SET updated_at = 50`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFlag(0, p.ID, FlagDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MovedToDelete(p.ID, p.Path, "/trash/pics/a.jpg", "root"); err != nil {
+		t.Fatal(err)
+	}
+	ds, _, err := st.DeletedPhotos(10, 0)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("%v %v", ds, err)
+	}
+	return st, p, ds[0].ID, sets
+}
+
+// A deleted photo's places in sets are kept, each with who put it there
+// and when, and come back with it as they were. A photo given nothing else
+// was still given something. Coming back is no change someone made to the
+// set: when it was last changed stays.
+func TestDeletedPhotoSetsComeBack(t *testing.T) {
+	st, p, id, sets := deletedInSets(t, "Book picks", "Trip")
+	want := [][3]int64{{sets[0], 7, 1000}, {sets[1], 8, 1001}}
+	var given string
+	if err := st.DB.QueryRow(`SELECT given FROM deleted_photos WHERE id = ?`, id).Scan(&given); err != nil {
+		t.Fatal(err)
+	}
+	var kept struct {
+		Sets []struct{ Set, By, At int64 } `json:"sets"`
+	}
+	if err := json.Unmarshal([]byte(given), &kept); err != nil {
+		t.Fatal(err)
+	}
+	var got [][3]int64
+	for _, s := range kept.Sets {
+		got = append(got, [3]int64{s.Set, s.By, s.At})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("kept of its sets: %v (%s), want %v", got, given, want)
+	}
+	d, err := st.DeletedPhoto(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Given.Empty() {
+		t.Error("a photo in two sets is taken to have been given nothing")
+	}
+	if in, _ := st.InSet(sets[0], []int64{p.ID}); len(in) != 0 {
+		t.Fatalf("deleted, it is still in a set: %v", in)
+	}
+	// catalogued again at its path, as moved back
+	back := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{back}); err != nil {
+		t.Fatal(err)
+	}
+	if got := setPlaces(t, st, back.Photo.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("its places in sets, back: %v, want %v (set, who put it there, when)", got, want)
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+		t.Fatalf("state: %s", d.State())
+	}
+	for _, set := range sets {
+		if s, _ := st.Set(set); s == nil || s.Count != 1 || s.UpdatedAt != 50 {
+			t.Fatalf("the set after its photo came back: %+v, want one photo and last changed at 50", s)
+		}
+	}
+}
+
+// A set deleted while its photo was is not made again, and is no error:
+// the photo comes back into the sets still there. A set made since, of the
+// same name, is another set, and does not get the photo.
+func TestDeletedPhotoNotBackInADeletedSet(t *testing.T) {
+	st, p, id, sets := deletedInSets(t, "Book picks", "Trip")
+	if err := st.DeleteSet(sets[1]); err != nil {
+		t.Fatal(err)
+	}
+	since, err := st.CreateSet(0, "Trip")
+	if err != nil || since == sets[1] {
+		t.Fatalf("%d %v", since, err)
+	}
+	back := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{back}); err != nil {
+		t.Fatalf("back, a set of its having been deleted: %v", err)
+	}
+	if got, want := setPlaces(t, st, back.Photo.ID), [][3]int64{{sets[0], 7, 1000}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("its places in sets, back: %v, want %v", got, want)
+	}
+	if d, _ := st.DeletedPhoto(id); d.State() != "restored" {
+		t.Fatalf("state: %s", d.State())
+	}
+}
+
+// A deleted photo's file put back over another photo catalogued at its
+// path since, which someone has put in one of its sets: the place there
+// stands as it is, and the photo's other places come back.
+func TestDeletedPhotoSetsComeBackBesideAPlaceItHas(t *testing.T) {
+	st, p, _, sets := deletedInSets(t, "Book picks", "Trip")
+	other := &Result{Photo: Photo{Path: p.Path, Size: 20, MTime: 200, Fingerprint: "ffffffffffffffffffffffffffffffff", Version: SchemaVersion}}
+	if err := st.Save([]*Result{other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddToSet(sets[0], 9, []int64{other.Photo.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`UPDATE set_photos SET added_at = 2000 WHERE photo_id = ?`, other.Photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	back := &Result{Photo: Photo{Path: p.Path, Size: 10, MTime: 100, Fingerprint: p.Fingerprint, Version: SchemaVersion}}
+	if err := st.Save([]*Result{back}); err != nil {
+		t.Fatal(err)
+	}
+	if back.Photo.ID != other.Photo.ID {
+		t.Fatalf("a new record %d, want the path's own %d", back.Photo.ID, other.Photo.ID)
+	}
+	if got, want := setPlaces(t, st, back.Photo.ID), [][3]int64{{sets[0], 9, 2000}, {sets[1], 8, 1001}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("its places in sets, back: %v, want %v", got, want)
 	}
 }

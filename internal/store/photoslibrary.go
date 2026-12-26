@@ -54,8 +54,9 @@ const libraryCleanupKey = "photoslibrary_cleanup" // "" never run; else JSON lis
 
 // CleanPhotosLibraries removes Apple's own copies (from inside Photos
 // libraries, outside originals/) from the catalogue, once each copy's
-// original is catalogued: manual face names, aesthetic judgements and stars
-// on the copy are moved to the original first. Copies whose original is not
+// original is catalogued: manual face names, aesthetic judgements, stars and
+// places in sets on the copy are moved to the original first. Copies whose
+// original is not
 // catalogued are kept. The first run scans every path once to find the
 // libraries; later runs read only those libraries' paths, and none once no
 // copies remain.
@@ -193,6 +194,9 @@ func (s *Store) cleanLibrary(ctx context.Context, lib string, res *LibraryCleanu
 					return err
 				}
 				res.StarsMoved += n
+				if err := moveSetPlaces(tx, c.id, orig); err != nil {
+					return err
+				}
 				if _, err := tx.Exec(`DELETE FROM photos WHERE id = ?`, c.id); err != nil {
 					return err
 				}

@@ -35,6 +35,7 @@ type Filter struct {
 	Starred       bool   // only the photos StarredBy has starred
 	Keyword       string // a keyword the file carries (any case)
 	Words         string // words in the file's title, headline, caption, keywords or place
+	Set           int64  // only the photos in this set (callers check it may be seen)
 	Copies        string // "" (any), "one" (no other copy of its content catalogued), "many"
 	StarredBy     int64  // the account whose stars (0: the shared list, without accounts)
 	Flag          string // "" (any photo), "any" (flagged), "none", "keep", "slow", "delete": by FlagBy
@@ -140,6 +141,9 @@ func (f Filter) where() (string, []any) {
 	}
 	for _, w := range strings.Fields(f.Words) {
 		add(`id IN (SELECT photo_id FROM photo_meta WHERE search LIKE ? ESCAPE '\')`, "%"+likeEscape(NameKey(w))+"%")
+	}
+	if f.Set != 0 {
+		add("id IN (SELECT photo_id FROM set_photos WHERE set_id = ?)", f.Set)
 	}
 	// uncorrelated: the condition is also used inside a subquery over
 	// another alias of photos (stacking), where "photos." would be wrong
@@ -471,7 +475,8 @@ func (s *Store) Prune(roots []string, dryRun, allMissing bool) (PruneResult, err
 
 // PruneSparingCopies prunes as Prune does (not a dry run, offline folders
 // held), but keeps a missing copy a photo app made (InAppCache) that
-// carries hand-named faces, ratings or stars: the clean-ups keep such copies
+// carries hand-named faces, ratings, stars or a place in a set: the
+// clean-ups keep such copies
 // when they have no original or twin to hand them to, so pruning one would
 // lose them, and Photos can drop a preview while the photo is still there.
 // For the nightly index --prune; archivis prune removes them.
@@ -480,13 +485,15 @@ func (s *Store) PruneSparingCopies(roots []string) (PruneResult, error) {
 }
 
 // personal reports whether the photo at path carries anything a person
-// gave it: a hand-named face, a rating or a star (true if it can't tell).
+// gave it: a hand-named face, a rating, a star or a place in a set (true
+// if it can't tell).
 func (s *Store) personal(path string) bool {
 	var yes bool
 	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM photos p WHERE p.path = ? AND (
 		EXISTS (SELECT 1 FROM faces f WHERE f.photo_id = p.id AND f.person_source = 'manual')
 		OR EXISTS (SELECT 1 FROM aesthetic_feedback a WHERE a.photo_id = p.id)
-		OR EXISTS (SELECT 1 FROM stars t WHERE t.photo_id = p.id)))`, path).Scan(&yes)
+		OR EXISTS (SELECT 1 FROM stars t WHERE t.photo_id = p.id)
+		OR EXISTS (SELECT 1 FROM set_photos sp WHERE sp.photo_id = p.id)))`, path).Scan(&yes)
 	return err != nil || yes
 }
 
@@ -615,13 +622,13 @@ func moveToTwin(tx *sql.Tx, path string, gone map[string]bool, res *PruneResult)
 	}
 	m, _ := r.RowsAffected()
 	res.RatingsMoved += int(m)
-	r, err = tx.Exec(`INSERT OR IGNORE INTO stars (user_id, photo_id, at) SELECT user_id, ?, at FROM stars WHERE photo_id = ?`, twin, id)
+	stars, err := moveStars(tx, id, twin)
 	if err != nil {
 		return err
 	}
-	m, _ = r.RowsAffected()
-	res.StarsMoved += int(m)
-	return nil
+	res.StarsMoved += stars
+	// and its place in the sets it was in
+	return moveSetPlaces(tx, id, twin)
 }
 
 // pathsUnder lists catalogued paths starting with prefix. SQLite's substr

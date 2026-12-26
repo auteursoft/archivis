@@ -32,8 +32,9 @@ review the others' flags on the web interface's Flags page.
                             what people had given them, and their restores
   flags restore ID...       move them back where they were (on the next
                             flags apply, or the nightly index, which then
-                            catalogues them with their names, ratings and
-                            stars); --cancel takes a restore back
+                            catalogues them with their names, ratings,
+                            stars and places in sets); --cancel takes a
+                            restore back
 A location is a folder apart from the indexed folders; setting it leaves a
 ` + indexer.StorageMarker + ` file there, without which nothing is moved to it (a drive
 that isn't mounted). Files keep their folders under it: /Volumes/Archive1/
@@ -143,8 +144,8 @@ func flagsDeleted(st *store.Store, w io.Writer) error {
 	}
 	for _, d := range ds {
 		g := d.Given
-		fmt.Fprintf(w, "%5d  %s  %s -> %s\n       %d named faces, %d judgements, %d stars; %s\n",
-			d.ID, time.Unix(d.DeletedAt, 0).Format("2006-01-02"), d.Path, d.DeletedPath, len(g.Faces), len(g.Feedback), len(g.Stars), d.State())
+		fmt.Fprintf(w, "%5d  %s  %s -> %s\n       %d named faces, %d judgements, %d stars, %d sets; %s\n",
+			d.ID, time.Unix(d.DeletedAt, 0).Format("2006-01-02"), d.Path, d.DeletedPath, len(g.Faces), len(g.Feedback), len(g.Stars), len(g.Sets), d.State())
 		if len(d.NamesLost) > 0 {
 			fmt.Fprintf(w, "       not named again (the person was removed after it was deleted): %s\n", strings.Join(d.NamesLost, ", "))
 		}
