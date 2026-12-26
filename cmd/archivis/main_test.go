@@ -248,3 +248,30 @@ func TestUsageListsEveryCommand(t *testing.T) {
 		t.Errorf("commands missing from the usage: %v; listed there but no command: %v", missing, unknown)
 	}
 }
+
+// The usage's line for sets names every subcommand that sets' own help has.
+func TestUsageNamesEverySetsSubcommand(t *testing.T) {
+	var line string
+	for _, l := range strings.Split(usage, "\n") {
+		if strings.HasPrefix(l, "  sets ") {
+			line = l
+		}
+	}
+	_, list, ok := strings.Cut(line, ": ")
+	if !ok {
+		t.Fatalf("the usage's line for sets lists no subcommands: %q", line)
+	}
+	listed := map[string]bool{}
+	for _, w := range strings.Split(list, " | ") {
+		listed[w] = true
+	}
+	subs := regexp.MustCompile(`(?m)^  sets (\w+)`).FindAllStringSubmatch(setsHelp, -1)
+	if len(subs) < 7 || !listed["list"] {
+		t.Fatalf("found %d subcommands in sets' help, and list is listed: %v", len(subs), listed["list"])
+	}
+	for _, m := range subs {
+		if !listed[m[1]] {
+			t.Errorf("sets %s is not on the usage's line for sets: %q", m[1], line)
+		}
+	}
+}

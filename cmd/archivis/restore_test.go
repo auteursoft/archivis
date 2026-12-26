@@ -13,18 +13,25 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-// flags deleted lists what was deleted, with what was kept; flags restore
-// asks for it back and --cancel takes that back.
+// flags deleted lists what was deleted, with what was kept (the sets it was
+// in among it); flags restore asks for it back and --cancel takes that back.
 func TestFlagsRestoreCommand(t *testing.T) {
 	g, root, ids := flagsCatalogue(t)
 	withStore(t, g, func(st *store.Store) {
+		set, err := st.CreateSet(0, "Book picks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AddToSet(set, 0, []int64{ids["a.jpg"], ids["b.jpg"]}); err != nil {
+			t.Fatal(err)
+		}
 		st.SetFlag(0, ids["a.jpg"], store.FlagDelete)
 		if _, err := st.MovedToDelete(ids["a.jpg"], filepath.Join(root, "a.jpg"), "/trash/a.jpg", "root"); err != nil {
 			t.Fatal(err)
 		}
 	})
 	out, err := captureStdout(t, func() error { return runFlags(g, []string{"deleted"}) })
-	if err != nil || !strings.Contains(out, filepath.Join(root, "a.jpg")+" -> /trash/a.jpg") || !strings.Contains(out, "0 named faces, 0 judgements, 0 stars; deleted") {
+	if err != nil || !strings.Contains(out, filepath.Join(root, "a.jpg")+" -> /trash/a.jpg") || !strings.Contains(out, "0 named faces, 0 judgements, 0 stars, 1 sets; deleted") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var id int64
