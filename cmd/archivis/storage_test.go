@@ -71,6 +71,37 @@ func TestRootsRemoveNotDuringAnIndex(t *testing.T) {
 	})
 }
 
+// Adding a collection waits for an index run too, as setting a location
+// does: the two are checked against each other, and a location set while
+// a folder is being added could leave one inside the other.
+func TestRootsAddNotDuringAnIndex(t *testing.T) {
+	g, root, _ := flagsCatalogue(t)
+	added := filepath.Join(filepath.Dir(root), "Archive2")
+	os.MkdirAll(added, 0o755)
+	unlock, err := indexer.LockIndex(g.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runRoots(g, []string{"add", added})
+	if !errors.Is(err, indexer.ErrIndexRunning) || !strings.Contains(err.Error(), "run it when the index has finished") {
+		t.Fatalf("during a run: %v", err)
+	}
+	unlock()
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); !reflect.DeepEqual(roots, []string{root}) {
+			t.Fatalf("added during a run: %v", roots)
+		}
+	})
+	if err := runRoots(g, []string{"add", added}); err != nil {
+		t.Fatal(err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if roots, _ := st.Roots(); !reflect.DeepEqual(roots, []string{root, added}) {
+			t.Fatalf("not added: %v", roots)
+		}
+	})
+}
+
 func TestRootsRelocate(t *testing.T) {
 	g, root, ids := flagsCatalogue(t)
 	moved := filepath.Join(filepath.Dir(root), "Moved")
