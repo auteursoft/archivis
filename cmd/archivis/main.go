@@ -41,6 +41,7 @@ Commands:
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
   people       list | add NAME FACE_ID... | match | rename | merge | delete
   verify       read photos again and check their content against the catalogue
+  meta         what the files say about themselves (XMP, IPTC): backfill | keywords | show
   sets         photos put together by hand: list | create | add | remove | share | give
   aesthetic    models | train | use ID[=W]... | import FILE | export ID
   retag        recompute category tags from stored embeddings
@@ -260,7 +261,7 @@ func commands() map[string]func(*globals, []string) error {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots, "verify": runVerify, "sets": runSets,
+		"roots": runRoots, "verify": runVerify, "meta": runMeta, "sets": runSets,
 	}
 }
 
@@ -590,6 +591,8 @@ func filterFlags(fs *flag.FlagSet) *store.Filter {
 	fs.StringVar(&f.Lens, "lens", "", "lens contains")
 	fs.StringVar(&f.PathContains, "path", "", "path contains")
 	fs.StringVar(&f.Tag, "tag", "", "category tag (see `archivis stats`)")
+	fs.StringVar(&f.Keyword, "keyword", "", "a keyword the file carries (see archivis meta keywords)")
+	fs.StringVar(&f.Words, "words", "", "words in the file's title, headline, caption, keywords or place")
 	fs.StringVar(&f.Faces, "faces", "", "any | none | 1 | group")
 	fs.StringVar(&f.Mono, "mono", "", "only | exclude black & white")
 	fs.StringVar(&f.Source, "source", "", "photos (no memes or screenshots) | camera | saved | memes")

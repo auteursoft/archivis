@@ -49,6 +49,9 @@ type Stats struct {
 	// index --prune waits for one without.
 	Gaps     atomic.Int64
 	WalkDone atomic.Bool
+	// Meta counts unchanged photos whose metadata was read again (their
+	// sidecar changed)
+	Meta atomic.Int64
 }
 
 // Indexer runs the pipeline.
@@ -80,6 +83,10 @@ func New(cfg Config, st *store.Store, eng *Engines, layout Layout) *Indexer {
 type job struct {
 	path string
 	info os.FileInfo
+	// metaOnly: the photo (id) is unchanged, but its metadata is to be
+	// read again (its sidecar changed)
+	metaOnly bool
+	id       int64
 }
 
 type outcome struct {
@@ -89,6 +96,9 @@ type outcome struct {
 	info  os.FileInfo
 	err   error
 	faces int
+	// metadata read for the photo metaFor (a move, or a metaOnly job)
+	meta    *store.FileMeta
+	metaFor int64
 }
 
 type moveOp struct {
@@ -216,6 +226,13 @@ func (ix *Indexer) Run(ctx context.Context) error {
 					}
 					if err == nil && k != nil && k.Size == info.Size() && k.MTime == info.ModTime().Unix() && k.Version >= store.SchemaVersion {
 						ix.Stats.Unchanged.Add(1)
+						if metaStale(p, k) {
+							select {
+							case jobs <- job{path: p, info: info, metaOnly: true, id: k.ID}:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
 						return nil
 					}
 					if !ix.cfg.RetryErrors {
@@ -227,7 +244,7 @@ func (ix *Indexer) Run(ctx context.Context) error {
 				}
 				ix.Stats.Queued.Add(1)
 				select {
-				case jobs <- job{p, info}:
+				case jobs <- job{path: p, info: info}:
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -320,6 +337,17 @@ loop:
 				if err := ix.store.MovePath(o.move.id, o.move.path, o.move.mtime); err != nil {
 					ix.Stats.Gaps.Add(1)
 					ix.logf("\nerror recording move of %s: %v\n", o.path, err)
+				} else if o.meta != nil {
+					if err := ix.store.SetFileMeta(o.move.id, o.meta); err != nil {
+						ix.logf("\nwarning: recording the metadata of %s: %v\n", o.path, err)
+					}
+				}
+			case o.metaFor != 0:
+				if o.meta != nil {
+					ix.Stats.Meta.Add(1)
+					if err := ix.store.SetFileMeta(o.metaFor, o.meta); err != nil {
+						ix.logf("\nwarning: recording the metadata of %s: %v\n", o.path, err)
+					}
 				}
 			default:
 				ix.Stats.Faces.Add(int64(o.faces))
@@ -347,6 +375,27 @@ func (ix *Indexer) process(j job) (o outcome) {
 	defer func() {
 		if r := recover(); r != nil {
 			o.err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if j.metaOnly {
+		o.meta, o.metaFor = ix.readMeta(j.path), j.id
+		// only while the file is still, once read, the one the walk found
+		// unchanged (its size and date): one replaced meanwhile is another
+		// photo, which the next index run reads, and what was read of it
+		// is not this record's
+		if fi, err := os.Stat(j.path); err != nil || !fi.Mode().IsRegular() || fi.Size() != j.info.Size() || !fi.ModTime().Equal(j.info.ModTime()) {
+			o.meta = nil
+		}
+		return
+	}
+	// what the file says about itself, whatever else happens to it
+	defer func() {
+		switch {
+		case o.err != nil:
+		case o.res != nil:
+			o.res.Meta = ix.readMeta(j.path)
+		case o.move != nil:
+			o.meta = ix.readMeta(j.path)
 		}
 	}()
 	fp, err := Fingerprint(j.path, j.info.Size())
@@ -582,6 +631,10 @@ func (ix *Indexer) printProgress(final bool) {
 	if s.WalkDone.Load() {
 		walk = "scanned"
 	}
-	fmt.Fprintf(ix.cfg.Progress, "%s %d | analysed %d (%.1f/s) | copies %d | moved %d | unchanged %d | errors %d | faces %d%s   %s",
-		walk, s.Seen.Load(), s.Indexed.Load(), rate, s.Copied.Load(), s.Moved.Load(), s.Unchanged.Load(), s.Errors.Load(), s.Faces.Load(), eta, end)
+	meta := ""
+	if n := s.Meta.Load(); n > 0 {
+		meta = fmt.Sprintf(" | sidecars read %d", n)
+	}
+	fmt.Fprintf(ix.cfg.Progress, "%s %d | analysed %d (%.1f/s) | copies %d | moved %d | unchanged %d%s | errors %d | faces %d%s   %s",
+		walk, s.Seen.Load(), s.Indexed.Load(), rate, s.Copied.Load(), s.Moved.Load(), s.Unchanged.Load(), meta, s.Errors.Load(), s.Faces.Load(), eta, end)
 }
