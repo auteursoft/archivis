@@ -1464,7 +1464,9 @@ page lists:
   If the rater has judged the photo again since the check, nothing is
   left out and the page says so (as `aesthetic exclude` does): check
   again. A judgement the rater gives after one was left out counts, and
-  the photo is then no longer listed as left out.
+  the photo is then no longer listed as left out; **Take back** from a
+  page loaded before then takes nothing back and says so (as `aesthetic
+  include` does).
   Train again afterwards. On the server: `archivis aesthetic suspects`,
   `aesthetic exclude ID... | --rater NAME`, `aesthetic include …`,
   `aesthetic excluded`.

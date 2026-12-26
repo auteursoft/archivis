@@ -588,6 +588,55 @@ func TestModelsStaleExclusion(t *testing.T) {
 	}
 }
 
+// Take back acts on the judgement the page showed as left out. If its
+// rater has judged the photo again since, that judgement counts: nothing
+// is taken back (the rating left out would count again, before the newer
+// verdict), and the page says so.
+func TestModelsStaleInclusion(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	zed := judgedPhotos(t, cat, 30)
+	b := &browser{t: t, h: s.Handler()}
+	shown, _, err := cat.Store.LatestFeedback("zed")
+	if err != nil || len(shown) == 0 || shown[0].ID != zed[0] {
+		t.Fatalf("zed's judgements: %v %v", shown, err)
+	}
+	counts := func() int64 { // zed's judgement of that photo in training
+		t.Helper()
+		fb, _, err := cat.Store.LatestFeedback("zed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range fb {
+			if f.PhotoID == shown[0].PhotoID {
+				return f.ID
+			}
+		}
+		return 0
+	}
+	if rec := b.do("POST", "/admin/models/exclude", url.Values{"id": {fmt.Sprint(zed[0])}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("exclude: %d", rec.Code)
+	}
+	take := `action="/admin/models/include"><input type="hidden" name="id" value="` + fmt.Sprint(zed[0]) + `"`
+	mustContain(t, "left out", b.do("GET", "/admin/models", nil).Body.String(), "1 judgements left out", take)
+	// zed says the score is too low after the page listed the rating
+	verdict, err := cat.Store.AddFeedback(store.Feedback{PhotoID: shown[0].PhotoID, Rater: "zed", Verdict: "low", Shown: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := b.do("POST", "/admin/models/include", url.Values{"id": {fmt.Sprint(zed[0])}})
+	if got := counts(); got != verdict {
+		t.Fatalf("the rating the page showed counts again, before zed's verdict given since: in training %d, not %d", got, verdict)
+	}
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "done=not-taken-back") {
+		t.Fatalf("a stale inclusion: %d to %q", rec.Code, rec.Header().Get("Location"))
+	}
+	page := b.do("GET", "/admin/models?done=not-taken-back", nil).Body.String()
+	mustContain(t, "the notice", page, "Nothing was taken back", "judged that photo again since")
+	if strings.Contains(page, take) {
+		t.Fatal("still listed as left out")
+	}
+}
+
 // The Models page keeps its list of faces that may be misnamed while
 // nothing has changed, and shows it as the labels are after every change:
 // by the People page, by a command (another process, writing the

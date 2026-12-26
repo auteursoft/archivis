@@ -310,6 +310,81 @@ func TestExcludedFeedbackListsWhatIsLeftOut(t *testing.T) {
 	}
 }
 
+// A judgement is taken back as the admin saw it left out. The list it was
+// picked from may be hours old: if its rater has judged the photo again
+// since, that judgement counts and the pair is no longer left out. Then
+// nothing is taken back (the old rating would count again, before the
+// newer verdict), and the caller is told.
+func TestIncludeFeedbackOnlyWhileLeftOut(t *testing.T) {
+	st, ps, add := feedbackFixture(t, 3)
+	inTraining := func(rater string) map[int64]int64 { // photo -> judgement
+		t.Helper()
+		fb, _, err := st.LatestFeedback(rater)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[int64]int64{}
+		for _, f := range fb {
+			out[f.PhotoID] = f.ID
+		}
+		return out
+	}
+	rated := add(ps[0].ID, "ann", 2)
+	if n, err := st.ExcludeFeedback([]int64{rated}, "root"); err != nil || n != 1 {
+		t.Fatalf("left out %d: %v", n, err)
+	}
+	verdict := add(ps[0].ID, "ann", -1) // then ann says the score is too high
+	if got := inTraining("ann")[ps[0].ID]; got != verdict {
+		t.Fatalf("in training %d, not ann's new verdict %d", got, verdict)
+	}
+	n, err := st.IncludeFeedback([]int64{rated})
+	if !errors.Is(err, ErrFeedbackChanged) || n != 0 {
+		t.Errorf("took back %d by a judgement no longer left out: %v", n, err)
+	}
+	if got := inTraining("ann")[ps[0].ID]; got != verdict {
+		t.Fatalf("the rating left out counts again, before ann's verdict given since: in training %d, not %d", got, verdict)
+	}
+	// one of several refused: none is taken back
+	other := add(ps[1].ID, "ann", 4)
+	if n, err := st.ExcludeFeedback([]int64{other}, "root"); err != nil || n != 1 {
+		t.Fatalf("left out %d: %v", n, err)
+	}
+	if n, err := st.IncludeFeedback([]int64{other, rated}); !errors.Is(err, ErrFeedbackChanged) || n != 0 || len(inTraining("ann")) != 1 {
+		t.Fatalf("one of two judged again since: took back %d, %v; in training %v", n, err, inTraining("ann"))
+	}
+	if ex, _ := st.ExcludedFeedback(10); len(ex) != 1 || ex[0].ID != other {
+		t.Fatalf("left out: %+v", ex)
+	}
+	// what is left out is taken back; again, a judgement that was never
+	// left out, and one that is none, change nothing
+	if n, err := st.IncludeFeedback([]int64{other}); err != nil || n != 1 || inTraining("ann")[ps[1].ID] != other {
+		t.Fatalf("the judgement left out: %d %v; in training %v", n, err, inTraining("ann"))
+	}
+	if n, err := st.IncludeFeedback([]int64{other, verdict, 99999}); err != nil || n != 0 || len(inTraining("ann")) != 2 {
+		t.Fatalf("not left out, and no such judgement: %d %v; in training %v", n, err, inTraining("ann"))
+	}
+	// the verdict left out too, the pair is left out whole again, listed
+	// by its rating: taken back, the rating counts, as before either
+	if n, err := st.ExcludeFeedback([]int64{verdict}, "root"); err != nil || n != 1 {
+		t.Fatalf("left out %d: %v", n, err)
+	}
+	if ex, _ := st.ExcludedFeedback(10); len(ex) != 1 || ex[0].ID != rated {
+		t.Fatalf("left out: %+v", ex)
+	}
+	if n, err := st.IncludeFeedback([]int64{rated, verdict}); err != nil || n != 1 || inTraining("ann")[ps[0].ID] != rated {
+		t.Fatalf("a pair left out whole: %d %v; in training %v", n, err, inTraining("ann"))
+	}
+	// a newer rating counts the same way
+	first := add(ps[2].ID, "bob", 3)
+	if _, err := st.ExcludeFeedback([]int64{first}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	second := add(ps[2].ID, "bob", 8)
+	if n, err := st.IncludeFeedback([]int64{first}); !errors.Is(err, ErrFeedbackChanged) || n != 0 || inTraining("bob")[ps[2].ID] != second {
+		t.Fatalf("a rating replaced since: %d %v; in training %v", n, err, inTraining("bob"))
+	}
+}
+
 // keptFace catalogues a photo with one face, names it Ada by hand and
 // keeps it; it returns the photo's result (to save again) and Ada.
 func keptFace(t *testing.T, st *Store) (*Result, int64) {

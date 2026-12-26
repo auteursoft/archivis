@@ -217,6 +217,9 @@ Also on the web interface's Models page.`)
 			n, err = st.IncludeFeedback(ids)
 		}
 		if errors.Is(err, store.ErrFeedbackChanged) {
+			if pos[0] == "include" {
+				return fmt.Errorf("%w: nothing was taken back (archivis aesthetic excluded lists what is left out now)", err)
+			}
 			return fmt.Errorf("%w: nothing was left out (archivis aesthetic suspects lists the judgements as they are now)", err)
 		}
 		if err != nil {

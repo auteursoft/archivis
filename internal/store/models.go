@@ -13,8 +13,20 @@ import (
 // keep a named face that looked unlike the person's others.
 
 // ErrFeedbackChanged is returned when a judgement to leave out is no longer
-// the one that counts for its rater and photo.
+// the one that counts for its rater and photo, or one to take back is no
+// longer left out: its rater has judged the photo again since.
 var ErrFeedbackChanged = errors.New("judged again since")
+
+// feedbackCounts returns the judgement that counts for a rater and photo
+// now (as LatestFeedback takes it); 0 when every one is left out.
+func feedbackCounts(tx *sql.Tx, photo int64, rater string) (int64, error) {
+	var counts int64
+	err := tx.QueryRow(`SELECT COALESCE(
+		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND rating IS NOT NULL AND excluded_at = 0),
+		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND excluded_at = 0), 0)`,
+		photo, rater, photo, rater).Scan(&counts)
+	return counts, err
+}
 
 // ExcludeFeedback leaves the judgements ids (each, its rater's every
 // judgement of that photo so far) out of training, as decided by by. It
@@ -44,11 +56,8 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		var counts int64
-		if err := tx.QueryRow(`SELECT COALESCE(
-			(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND rating IS NOT NULL AND excluded_at = 0),
-			(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND excluded_at = 0))`,
-			photo, rater, photo, rater).Scan(&counts); err != nil {
+		counts, err := feedbackCounts(tx, photo, rater)
+		if err != nil {
 			return 0, err
 		}
 		if counts != id {
@@ -63,30 +72,44 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 }
 
 // IncludeFeedback takes those judgements (each, its rater's every
-// judgement of that photo) back into training.
+// judgement of that photo) back into training. It returns how many
+// judgements (rater and photo) it took back; ids that are not left out,
+// or are no judgement, count for nothing.
+//
+// Each id must be of a rater and photo still left out whole. The list it
+// was picked from may be hours old, as may an id kept from a command: if
+// the rater has judged the photo again since, that judgement counts (see
+// leftOutSQL), and taking the old ones back would let an old rating count
+// before a newer verdict. Then nothing is taken back, of any id, and the
+// error is an ErrFeedbackChanged.
 func (s *Store) IncludeFeedback(ids []int64) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	n := 0
-	for start := 0; start < len(ids); start += 500 {
-		chunk := ids[start:min(len(ids), start+500)]
-		var pairs int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT photo_id, rater FROM aesthetic_feedback WHERE id IN (`+placeholders(len(chunk))+`))`,
-			int64sToAny(chunk)...).Scan(&pairs); err != nil {
+	for _, id := range ids {
+		var photo, excluded int64
+		var rater string
+		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && excluded == 0) {
+			continue
+		}
+		if err != nil {
 			return 0, err
 		}
-		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = 0, excluded_by = ''
-			WHERE (photo_id, rater) IN (SELECT photo_id, rater FROM aesthetic_feedback WHERE id IN (`+placeholders(len(chunk))+`))`,
-			int64sToAny(chunk)...); err != nil {
+		counts, err := feedbackCounts(tx, photo, rater)
+		if err != nil {
 			return 0, err
 		}
-		n += pairs
+		if counts != 0 {
+			return 0, fmt.Errorf("%w: judgement %d is no longer left out: %s has judged photo %d again, and that judgement (%d) counts", ErrFeedbackChanged, id, rater, photo, counts)
+		}
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = 0, excluded_by = '' WHERE photo_id = ? AND rater = ?`, photo, rater); err != nil {
+			return 0, err
+		}
+		n++
 	}
 	return n, tx.Commit()
 }

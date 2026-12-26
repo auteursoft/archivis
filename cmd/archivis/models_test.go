@@ -231,3 +231,38 @@ func TestExcludeRefusesAJudgementReplacedSince(t *testing.T) {
 		t.Fatalf("exclude the judgement that counts: %q %v", out, err)
 	}
 }
+
+// aesthetic include refuses a judgement left out whose rater has judged
+// the photo again since, and says so; the new judgement stays the one in
+// training.
+func TestIncludeRefusesAJudgementJudgedAgainSince(t *testing.T) {
+	g, _, ids := flagsCatalogue(t)
+	var rated, verdict int64
+	withStore(t, g, func(st *store.Store) {
+		if _, err := st.DB.Exec(`INSERT OR REPLACE INTO photo_clip (photo_id, clip) VALUES (?, ?)`, ids["a.jpg"], make([]byte, 1024)); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if rated, err = st.AddFeedback(store.Feedback{PhotoID: ids["a.jpg"], Rater: "ann", Rating: sql.NullFloat64{Float64: 2, Valid: true}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out, err := stdout(t, func() error { return runAesthetic(g, []string{"exclude", fmt.Sprint(rated)}) }); err != nil || !strings.Contains(out, "excluded 1 judgements") {
+		t.Fatalf("exclude: %q %v", out, err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		var err error
+		if verdict, err = st.AddFeedback(store.Feedback{PhotoID: ids["a.jpg"], Rater: "ann", Verdict: "high", Shown: 6}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out, err := stdout(t, func() error { return runAesthetic(g, []string{"include", fmt.Sprint(rated)}) })
+	if !errors.Is(err, store.ErrFeedbackChanged) || !strings.Contains(err.Error(), "nothing was taken back") || strings.Contains(err.Error(), "left out (") {
+		t.Errorf("include a judgement judged again since: %q %v", out, err)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if fb, _, err := st.LatestFeedback("ann"); err != nil || len(fb) != 1 || fb[0].ID != verdict {
+			t.Fatalf("in training: %+v %v, not ann's verdict %d", fb, err, verdict)
+		}
+	})
+}

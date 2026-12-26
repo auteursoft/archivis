@@ -420,6 +420,12 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 				_, err = st.IncludeFeedback(ids)
 			}
 			done = "included"
+			if errors.Is(err, store.ErrFeedbackChanged) {
+				// the page showed it left out; a judgement given since counts
+				log.Printf("%s: aesthetic feedback not taken back: %v", who, err)
+				modelsDone(w, r, "not-taken-back")
+				return
+			}
 		}
 		if err == nil {
 			log.Printf("%s %sd aesthetic feedback (ids %v, rater %q)", who, r.PathValue("action"), ids, raterName)
