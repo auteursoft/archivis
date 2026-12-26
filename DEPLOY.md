@@ -115,7 +115,7 @@ or a folder containing it. Only the originals inside it are catalogued. The
 library also holds Apple's own resized copies of every photo, and those are
 skipped. Copies catalogued by older versions of Archivis are removed at the
 end of the next index run, once each one's original is in the catalogue.
-Face names and ratings given to a copy are moved to the original first. With
+Face names, ratings and stars given to a copy are moved to the original first. With
 **Optimize Mac Storage** turned on (Photos → Settings → iCloud), many originals
 are only in iCloud, and those photos are skipped until you download them.
 The index log reports how many copies were kept for that reason.
@@ -126,10 +126,10 @@ originals (`Masters/`, `Originals/`) are catalogued. A Capture One session's
 `CaptureOne` folders (its cache and settings) are skipped wherever they are;
 the session's own photos and exports are kept. Thumbnails and previews
 catalogued by older versions are removed at the end of the next index run.
-Face names and ratings on one move to the photo it copies first: one with
-the same perceptual hash, or one taken in the same second by the same
+Face names, ratings and stars on one move to the photo it copies first: one
+with the same perceptual hash, or one taken in the same second by the same
 camera that looks alike. A copy with no such twin is removed too, unless
-you named faces or rated it, and Apple Photos copies with no twin anywhere
+you named faces, rated or starred it, and Apple Photos copies with no twin anywhere
 are kept, as they may be the only copy of a photo kept in iCloud. The index
 log reports what was removed and kept.
 

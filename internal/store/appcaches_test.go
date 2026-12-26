@@ -240,3 +240,123 @@ func TestAppCacheExactHashAmbiguity(t *testing.T) {
 		t.Fatal("a rated copy with two identical candidates in its second was merged")
 	}
 }
+
+// A star given to an app's copy moves to its twin with the copy, as given
+// (whose it is, and when). A twin its account starred already keeps the
+// star it has, and gets no second one; the stars of two accounts both
+// arrive.
+func TestCleanAppCachesMovesStars(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mk := func(path string, hash uint64) *Result {
+		return &Result{Photo: Photo{Path: path, Size: 1, MTime: 1, Fingerprint: path, PHash: hash, Version: SchemaVersion}}
+	}
+	twin1, copy1 := mk("/Shoots/A.cocatalog/Originals/IMG_1.NEF", 0x1111), mk("/Shoots/A.cocatalog/Cache/Thumbnails/IMG_1.jpg", 0x1111)
+	twin2, copy2 := mk("/Volumes/Archive/2024/IMG_2.jpg", 0x2222), mk("/Pictures/iPhoto Library.photolibrary/Thumbnails/IMG_2.jpg", 0x2222) // both starred by ann
+	twin3, copy3 := mk("/Volumes/Archive/2024/IMG_3.jpg", 0x3333), mk("/Sessions/Smith/Capture/CaptureOne/Cache/Proxies/IMG_3.jpg", 0x3333) // the copy starred by two
+	if err := st.Save([]*Result{twin1, copy1, twin2, copy2, twin3, copy3}); err != nil {
+		t.Fatal(err)
+	}
+	const ann, bob = 7, 8
+	for _, s := range []struct {
+		user int64
+		on   *Result
+		at   int64
+	}{{ann, copy1, 1000}, {ann, twin2, 500}, {ann, copy2, 2000}, {ann, copy3, 3000}, {bob, copy3, 4000}} {
+		if _, err := st.DB.Exec(`INSERT INTO stars (user_id, photo_id, at) VALUES (?, ?, ?)`, s.user, s.on.Photo.ID, s.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := st.CleanAppCaches(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// three stars moved: the one the twin had already is not counted
+	if res != (AppCacheCleanup{Removed: 3, StarsMoved: 3}) {
+		t.Errorf("cleanup: %+v, want all 3 copies removed and 3 stars moved", res)
+	}
+	for _, c := range []struct {
+		what string
+		on   *Result
+		want string
+	}{
+		{"the copy's star", twin1, "map[7:1000]"},
+		{"a star on both", twin2, "map[7:500]"}, // the twin's own star stays as it was
+		{"two accounts' stars", twin3, "map[7:3000 8:4000]"},
+	} {
+		if got := starsOn(t, st, c.on.Photo.ID); got != c.want {
+			t.Errorf("%s: the twin's stars are %s, want %s", c.what, got, c.want)
+		}
+	}
+	if n, _ := st.StarCount(ann); n != 3 {
+		t.Errorf("ann has %d stars, want 3: one on each twin", n)
+	}
+}
+
+// A star is something a person gave a copy, as a name or a rating is: a
+// copy with a star and no twin to take it stays, star and all, and is
+// looked at again next time.
+func TestCleanAppCachesKeepsStarredCopy(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proxy := &Result{Photo: Photo{Path: "/Sessions/Smith/Capture/CaptureOne/Cache/Proxies/IMG_9.jpg", Size: 1, MTime: 1,
+		Fingerprint: "proxy", PHash: 0x1234, Version: SchemaVersion}} // no twin, not in a Photos library
+	if err := st.Save([]*Result{proxy}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO stars (user_id, photo_id, at) VALUES (7, ?, 1000)`, proxy.Photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"first run", "second run"} {
+		res, err := st.CleanAppCaches(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res != (AppCacheCleanup{Kept: 1}) {
+			t.Errorf("%s: %+v, want the starred copy kept", run, res)
+		}
+		if got := starsOn(t, st, proxy.Photo.ID); got != "map[7:1000]" {
+			t.Fatalf("%s: the copy's stars are %s, want map[7:1000]", run, got)
+		}
+	}
+}
+
+// A copy kept because a hand-given name on it found no face on its twin
+// keeps its star too: the star moves when the copy goes, so the photo is
+// not starred twice meanwhile.
+func TestCleanAppCachesKeptCopyKeepsStar(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	face := Face{X1: .1, Y1: .1, X2: .3, Y2: .4, Score: .9, Embedding: []byte{1}}
+	twin := &Result{Photo: Photo{Path: "/Shoots/A.cocatalog/Originals/IMG_1.NEF", Size: 1, MTime: 1, Fingerprint: "twin", PHash: 0x0F0F, Version: SchemaVersion}} // indexed without faces
+	named := &Result{Photo: Photo{Path: "/Shoots/A.cocatalog/Cache/Thumbnails/IMG_1.jpg", Size: 1, MTime: 1, Fingerprint: "named", PHash: 0x0F0F,
+		FaceCount: 1, Version: SchemaVersion}, Faces: []Face{face}}
+	if err := st.Save([]*Result{twin, named}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LabelFaces("Ada", []int64{named.Faces[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO stars (user_id, photo_id, at) VALUES (7, ?, 1000)`, named.Photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.CleanAppCaches(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res != (AppCacheCleanup{Kept: 1}) {
+		t.Fatalf("cleanup: %+v, want the copy kept for its name, and no star moved", res)
+	}
+	if on, off := starsOn(t, st, named.Photo.ID), starsOn(t, st, twin.Photo.ID); on != "map[7:1000]" || off != "map[]" {
+		t.Errorf("stars on the kept copy %s, on its twin %s; want map[7:1000] and map[]", on, off)
+	}
+}

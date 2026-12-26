@@ -66,7 +66,8 @@ type AppCacheCleanup struct {
 	Removed       int // copies removed
 	LabelsMoved   int // manual face names moved to the twin
 	FeedbackMoved int // aesthetic judgements moved to the twin
-	Kept          int // copies kept: no twin, and either hand-named faces or ratings on them, or the only copy of a Photos library photo
+	StarsMoved    int // stars moved to the twin (not those the twin had already)
+	Kept          int // copies kept: no twin, and either hand-named faces, ratings or stars on them, or the only copy of a Photos library photo
 }
 
 const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
@@ -76,9 +77,9 @@ const appCacheCleanupKey = "app_cache_cleanup" // "1" once nothing is left to do
 // in the library), and iPhoto, Aperture and Capture One caches. Each copy's
 // twin is looked for (the same perceptual hash, or a photo taken within a
 // second by the same camera that looks alike) outside any cache; manual
-// face names and aesthetic judgements move to it, and the copy goes. A
-// copy without a twin goes too, unless it holds hand-named faces or
-// ratings, or it is in a Photos library (it may be a photo's only copy, its
+// face names, aesthetic judgements and stars move to it, and the copy goes.
+// A copy without a twin goes too, unless it holds hand-named faces, ratings
+// or stars, or it is in a Photos library (it may be a photo's only copy, its
 // original kept in iCloud): those stay, and are reported. Once nothing is
 // left, later runs do nothing.
 func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
@@ -134,7 +135,8 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 				if twin == 0 {
 					var personal int
 					if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM faces WHERE photo_id = ? AND person_source = 'manual')
-						+ (SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ?)`, c.id, c.id).Scan(&personal); err != nil {
+						+ (SELECT COUNT(*) FROM aesthetic_feedback WHERE photo_id = ?)
+						+ (SELECT COUNT(*) FROM stars WHERE photo_id = ?)`, c.id, c.id, c.id).Scan(&personal); err != nil {
 						return err
 					}
 					if lib, _ := libraryParts(c.path); personal > 0 || lib != "" {
@@ -166,6 +168,13 @@ func (s *Store) CleanAppCaches(ctx context.Context) (AppCacheCleanup, error) {
 						res.Kept++
 						continue
 					}
+					// stars last, as the copy goes: one kept for its names
+					// keeps its stars, or the photo would be starred twice
+					n, err = moveStars(tx, c.id, twin)
+					if err != nil {
+						return err
+					}
+					res.StarsMoved += n
 				}
 				if _, err := tx.Exec(`DELETE FROM photos WHERE id = ?`, c.id); err != nil {
 					return err
