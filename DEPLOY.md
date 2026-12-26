@@ -1444,6 +1444,7 @@ page lists:
   also after its photo is indexed again or the person is merged into
   another).
   If the face has been named someone else since the page was loaded,
+  or its photo has been indexed again and the face is not where it was,
   the buttons change nothing and the page says so. Then **Match again**. On the server: `archivis people suspects`, `people
   unlabel FACE_ID`, `people keep FACE_ID`.
 - **Judgements**, after **Check the feedback**:

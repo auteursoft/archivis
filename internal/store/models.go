@@ -186,17 +186,40 @@ func (s *Store) ExcludedRaters() ([]ExcludedRater, error) {
 	return out, rows.Err()
 }
 
+// FacePlace says where a face is: its photo's content (the fingerprint)
+// and its box there. A face's number does not say which face it is: a
+// photo indexed again has its faces saved anew, and a number given up
+// goes to the next face saved.
+type FacePlace struct {
+	Fingerprint    string
+	X1, Y1, X2, Y2 float64
+}
+
+// Place is where the face is, in a photo with that fingerprint.
+func (f Face) Place(fingerprint string) FacePlace {
+	return FacePlace{fingerprint, f.X1, f.Y1, f.X2, f.Y2}
+}
+
+// atPlaceSQL is true of a face (a row of faces) at a FacePlace (args).
+const atPlaceSQL = `photo_id IN (SELECT id FROM photos WHERE fingerprint = ?) AND x1 = ? AND y1 = ? AND x2 = ? AND y2 = ?`
+
+func (p FacePlace) args() []any {
+	return []any{p.Fingerprint, p.X1, p.Y1, p.X2, p.Y2}
+}
+
 // RelabelFace takes the name off a face (to 0), or names it the person to
-// by hand, but only while it is still named the person was: the caller
-// decided on what it saw, and the face may have been named someone else
-// since. It reports whether it was.
-func (s *Store) RelabelFace(faceID, was, to int64) (bool, error) {
+// by hand, but only while it is still named the person was, and still the
+// face at: the caller decided on what it saw, and the face may have been
+// named someone else since, or its number be another face's. It reports
+// whether it was.
+func (s *Store) RelabelFace(faceID, was, to int64, at FacePlace) (bool, error) {
 	var res sql.Result
 	var err error
+	seen := append([]any{faceID, was}, at.args()...)
 	if to == 0 {
-		res, err = s.DB.Exec(`UPDATE faces SET person_id = NULL, person_source = NULL, person_sim = NULL WHERE id = ? AND person_id = ?`, faceID, was)
+		res, err = s.DB.Exec(`UPDATE faces SET person_id = NULL, person_source = NULL, person_sim = NULL WHERE id = ? AND person_id = ? AND `+atPlaceSQL, seen...)
 	} else {
-		res, err = s.DB.Exec(`UPDATE faces SET person_id = ?, person_source = 'manual', person_sim = NULL WHERE id = ? AND person_id = ?`, to, faceID, was)
+		res, err = s.DB.Exec(`UPDATE faces SET person_id = ?, person_source = 'manual', person_sim = NULL WHERE id = ? AND person_id = ? AND `+atPlaceSQL, append([]any{to}, seen...)...)
 	}
 	if err != nil {
 		return false, err
@@ -211,6 +234,20 @@ func (s *Store) KeepLabel(faceID, personID int64, by string) error {
 	_, err := s.DB.Exec(`INSERT OR REPLACE INTO label_reviews (face_id, person_id, by, at)
 		SELECT id, ?, ?, ? FROM faces WHERE id = ? AND person_id = ?`, personID, by, time.Now().Unix(), faceID, personID)
 	return err
+}
+
+// KeepLabelAt is KeepLabel for a face someone saw at a place a while ago
+// (RelabelFace): it keeps the face only while it is still the face there,
+// named so, and reports whether it was.
+func (s *Store) KeepLabelAt(faceID, personID int64, at FacePlace, by string) (bool, error) {
+	res, err := s.DB.Exec(`INSERT OR REPLACE INTO label_reviews (face_id, person_id, by, at)
+		SELECT id, ?, ?, ? FROM faces WHERE id = ? AND person_id = ? AND `+atPlaceSQL,
+		append([]any{personID, by, time.Now().Unix(), faceID, personID}, at.args()...)...)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // KeptLabels returns the faces kept that way, with the person each was

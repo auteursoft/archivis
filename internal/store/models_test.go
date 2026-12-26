@@ -120,7 +120,7 @@ func TestRelabelFaceOnlyAsSeen(t *testing.T) {
 	if err := st.Save([]*Result{r}); err != nil {
 		t.Fatal(err)
 	}
-	f := r.Faces[0].ID
+	f, at := r.Faces[0].ID, r.Faces[0].Place("r") // where it is, as the caller saw
 	ada, _ := st.LabelFaces("Ada", []int64{f})
 	bob, _ := st.EnsurePerson("Bob")
 	cy, _ := st.EnsurePerson("Cy")
@@ -132,17 +132,87 @@ func TestRelabelFaceOnlyAsSeen(t *testing.T) {
 		return fs[0].PersonID.Int64
 	}
 	for _, to := range []int64{0, cy} { // seen as Bob, which it is not
-		if ok, err := st.RelabelFace(f, bob, to); err != nil || ok || named() != ada {
+		if ok, err := st.RelabelFace(f, bob, to, at); err != nil || ok || named() != ada {
 			t.Fatalf("to %d, seen as someone else: %v %v, named %d", to, ok, err, named())
 		}
 	}
-	if ok, err := st.RelabelFace(f, ada, bob); err != nil || !ok || named() != bob {
+	if ok, err := st.RelabelFace(f, ada, bob, at); err != nil || !ok || named() != bob {
 		t.Fatalf("renamed: %v %v, named %d", ok, err, named())
 	}
 	if fs, _ := st.FacesByID([]int64{f}); fs[0].PersonSource.String != "manual" {
 		t.Fatalf("a name given by hand: %+v", fs[0])
 	}
-	if ok, err := st.RelabelFace(f, bob, 0); err != nil || !ok || named() != 0 {
+	if ok, err := st.RelabelFace(f, bob, 0, at); err != nil || !ok || named() != 0 {
+		t.Fatalf("name off: %v %v, named %d", ok, err, named())
+	}
+}
+
+// A face's name is taken off, changed or kept only where the caller saw
+// the face: in a photo of that content, at that place in it. Its number
+// does not say so: a photo indexed again has its faces saved anew, and a
+// number given up goes to the next face saved.
+func TestFaceChangedOnlyWhereSeen(t *testing.T) {
+	st, _ := flagFixture(t, 0)
+	index := func(fingerprint string, x1 float64) Face {
+		t.Helper()
+		r := &Result{Photo: Photo{Path: "/w.jpg", Size: 1, MTime: 1, Fingerprint: fingerprint, Version: SchemaVersion, FaceCount: 1},
+			Faces: []Face{{X1: x1, Y1: .1, X2: x1 + .2, Y2: .4, Score: .9, Embedding: make([]byte, 1024)}}}
+		if err := st.Save([]*Result{r}); err != nil {
+			t.Fatal(err)
+		}
+		return r.Faces[0]
+	}
+	seen := index("one", .1)
+	ada, _ := st.LabelFaces("Ada", []int64{seen.ID})
+	bob, _ := st.EnsurePerson("Bob")
+	// another picture at the path since, with a face elsewhere in it: it
+	// has the number, and is named Ada too
+	now := index("two", .6)
+	if now.ID != seen.ID {
+		t.Fatalf("the face saved anew is %d, the one before was %d", now.ID, seen.ID)
+	}
+	f := now.ID
+	if _, err := st.LabelFaces("Ada", []int64{f}); err != nil {
+		t.Fatal(err)
+	}
+	named := func() int64 {
+		t.Helper()
+		fs, err := st.FacesByID([]int64{f})
+		if err != nil || len(fs) != 1 {
+			t.Fatal(fs, err)
+		}
+		return fs[0].PersonID.Int64
+	}
+	elsewhere, otherPhoto := now.Place("two"), now.Place("one")
+	elsewhere.X1, elsewhere.X2 = seen.X1, seen.X2
+	for what, at := range map[string]FacePlace{"the face before": seen.Place("one"), "another place in the photo": elsewhere, "that place in another photo": otherPhoto} {
+		for _, to := range []int64{0, bob} {
+			if ok, err := st.RelabelFace(f, ada, to, at); err != nil || ok || named() != ada {
+				t.Fatalf("%s, to %d: %v %v, named %d", what, to, ok, err, named())
+			}
+		}
+		if ok, err := st.KeepLabelAt(f, ada, at, "root"); err != nil || ok {
+			t.Fatalf("%s, kept: %v %v", what, ok, err)
+		}
+		if kept, _ := st.KeptLabels(); len(kept) != 0 {
+			t.Fatalf("%s: kept %v", what, kept)
+		}
+	}
+	// where it is, as it is named
+	at := now.Place("two")
+	if ok, err := st.KeepLabelAt(f, bob, at, "root"); err != nil || ok {
+		t.Fatalf("kept as someone it is not named: %v %v", ok, err)
+	}
+	if ok, err := st.KeepLabelAt(f, ada, at, "root"); err != nil || !ok {
+		t.Fatalf("kept: %v %v", ok, err)
+	}
+	if kept, _ := st.KeptLabels(); kept[f] != ada {
+		t.Fatalf("kept: %v", kept)
+	}
+	if ok, err := st.RelabelFace(f, ada, bob, at); err != nil || !ok || named() != bob {
+		t.Fatalf("renamed: %v %v, named %d", ok, err, named())
+	}
+	if ok, err := st.RelabelFace(f, bob, 0, at); err != nil || !ok || named() != 0 {
 		t.Fatalf("name off: %v %v, named %d", ok, err, named())
 	}
 }

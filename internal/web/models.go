@@ -45,6 +45,30 @@ type suspectFaceView struct {
 	catalog.SuspectLabel
 	Fingerprint string
 	Ordinal     int
+	Shown       string // which face its forms are for (faceShown)
+}
+
+// faceShown says in a form which face the page showed: where it is. Its
+// number is not enough, as another face may have it by the time the form
+// comes back (store.FacePlace).
+func faceShown(p store.FacePlace) string {
+	return fmt.Sprintf("%s %g %g %g %g", p.Fingerprint, p.X1, p.Y1, p.X2, p.Y2)
+}
+
+// parseFaceShown reads what faceShown wrote.
+func parseFaceShown(v string) (p store.FacePlace, ok bool) {
+	parts := strings.Fields(v)
+	if len(parts) != 5 {
+		return p, false
+	}
+	p.Fingerprint = parts[0]
+	for i, to := range []*float64{&p.X1, &p.Y1, &p.X2, &p.Y2} {
+		var err error
+		if *to, err = strconv.ParseFloat(parts[i+1], 64); err != nil {
+			return p, false
+		}
+	}
+	return p, true
 }
 
 type suspectJudgementView struct {
@@ -130,17 +154,21 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		}
 		faces, err := st.FacesByID(ids)
 		errs.note("faces", err)
-		ord := map[int64]int{}
+		byID := map[int64]store.Face{}
 		var pids []int64
 		for _, f := range faces {
-			ord[f.ID] = f.Ordinal
+			byID[f.ID] = f
 			pids = append(pids, f.PhotoID)
 		}
 		photos := s.photosByID(pids, &errs)
 		for _, x := range sus {
-			v := suspectFaceView{SuspectLabel: x, Ordinal: ord[x.FaceID]}
-			if p := photos[x.PhotoID]; p != nil {
+			f := byID[x.FaceID]
+			v := suspectFaceView{SuspectLabel: x, Ordinal: f.Ordinal}
+			// the face that has the number now, in its photo: the one whose
+			// picture the page shows
+			if p := photos[f.PhotoID]; p != nil {
 				v.Fingerprint = p.Fingerprint
+				v.Shown = faceShown(f.Place(p.Fingerprint))
 			}
 			d.Faces = append(d.Faces, v)
 		}
@@ -457,9 +485,12 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 	case "unlabel", "rename", "keep":
 		face, _ := strconv.ParseInt(r.PostFormValue("face"), 10, 64)
 		person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
-		// who the page showed the face named: it may be hours old, and the
-		// face named someone else since (or its number another face's)
+		// who the page showed the face named, and which face it showed
+		// (where it is): it may be hours old, and the face named someone
+		// else since, or its number another face's (a photo indexed again
+		// has its faces saved anew)
 		was, _ := strconv.ParseInt(r.PostFormValue("was"), 10, 64)
+		at, shown := parseFaceShown(r.PostFormValue("shown"))
 		fs, e := st.FacesByID([]int64{face})
 		if e != nil || len(fs) != 1 || !fs[0].PersonID.Valid {
 			err = cmp.Or(e, errors.New("no such named face"))
@@ -469,11 +500,17 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("the form does not say who the face was named: load the Models page again")
 			break
 		}
+		if !shown {
+			err = errors.New("the form does not say which face it is for: load the Models page again")
+			break
+		}
+		// each change is made only while the face is still the one at that
+		// place, named so
 		same := fs[0].PersonID.Int64 == was
 		switch r.PathValue("action") {
 		case "unlabel":
 			if same {
-				same, err = st.RelabelFace(face, was, 0)
+				same, err = st.RelabelFace(face, was, 0, at)
 			}
 			done = "unlabelled"
 		case "rename":
@@ -482,18 +519,18 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			if same {
-				same, err = st.RelabelFace(face, was, person)
+				same, err = st.RelabelFace(face, was, person, at)
 			}
 			done = "renamed"
 		case "keep":
 			if same {
-				err = st.KeepLabel(face, was, who) // itself only while named so
+				same, err = st.KeepLabelAt(face, was, at, who)
 			}
 			done = "kept"
 		}
 		if err == nil && !same {
 			done = "stale"
-			log.Printf("%s: face %d is no longer named as the page showed (person %d): nothing changed", who, face, was)
+			log.Printf("%s: face %d is no longer the face the page showed, named as it showed (person %d): nothing changed", who, face, was)
 		} else if err == nil {
 			s.labelsChanged()
 			log.Printf("%s: face %d %s", who, face, done)
