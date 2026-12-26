@@ -33,6 +33,8 @@ type Filter struct {
 	Mono          string // "", "only", "exclude"
 	Source        string // "" (any), "photos" (no memes or screenshots), "camera", "saved", "memes"
 	Starred       bool   // only the photos StarredBy has starred
+	Keyword       string // a keyword the file carries (any case)
+	Words         string // words in the file's title, headline, caption, keywords or place
 	Copies        string // "" (any), "one" (no other copy of its content catalogued), "many"
 	StarredBy     int64  // the account whose stars (0: the shared list, without accounts)
 	Flag          string // "" (any photo), "any" (flagged), "none", "keep", "slow", "delete": by FlagBy
@@ -130,6 +132,14 @@ func (f Filter) where() (string, []any) {
 	}
 	if f.Starred {
 		add("id IN (SELECT photo_id FROM stars WHERE user_id = ?)", f.StarredBy)
+	}
+	// in any case, as Unicode has it (NameKey): SQLite's NOCASE and LIKE
+	// fold ASCII only
+	if k := strings.TrimSpace(f.Keyword); k != "" {
+		add("id IN (SELECT photo_id FROM photo_keywords WHERE key = ?)", NameKey(k))
+	}
+	for _, w := range strings.Fields(f.Words) {
+		add(`id IN (SELECT photo_id FROM photo_meta WHERE search LIKE ? ESCAPE '\')`, "%"+likeEscape(NameKey(w))+"%")
 	}
 	// uncorrelated: the condition is also used inside a subquery over
 	// another alias of photos (stacking), where "photos." would be wrong
