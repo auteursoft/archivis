@@ -40,7 +40,9 @@ everything runs locally, nothing leaves your machine.
   faces written by Lightroom, Capture One, Photo Mechanic, digiKam or
   darktable (embedded XMP, IPTC, and `.xmp` sidecars) show on each photo's
   page, and the Words and Keyword filters find photos by them. A sidecar that
-  changes is read again by the next index; the files are never written.
+  changes is read again by the next index. Turned on, the names you give
+  faces go into the photos' XMP sidecars, for other tools and whoever has
+  the photos next (the photos themselves are never written).
 * **Built for scale.** Parallel, incremental and resumable indexing (Ctrl-C any
   time, rerun to continue). Moved/renamed files and byte-identical copies are
   recognised by content fingerprint and not re-analysed. RAW files are read via
@@ -129,6 +131,7 @@ archivis flags set-cold /Volumes/Cold/archivis   # where photos flagged "slow st
 archivis flags apply --dry-run   # what the flags would move (apply moves it; nightly: index --apply-flags)
 archivis list --keyword protest --words "paris march"   # keywords and words the files carry
 archivis meta backfill --for 2h   # read them for photos catalogued before (meta show FILE: one file)
+archivis settings set sidecars on   # write the names given here into XMP sidecars (archivis sidecars)
 archivis stats ; archivis errors
 archivis inspect --previews ~/Desktop/check /Volumes/Card/DCIM   # what Archivis reads from your camera's files
 ```

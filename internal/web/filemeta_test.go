@@ -32,7 +32,7 @@ func TestPhotoPageShowsFileMeta(t *testing.T) {
 	mustContain(t, "photo", body, "<h2>From the file</h2>", "<td>Moon walk</td>", "<td>Apollo 11</td>", "Buzz &lt;Aldrin&gt;",
 		`<a href="/?keyword=space">space</a>`, `<a href="/?keyword=Sea%20of%20Tranquility">Sea of Tranquility</a>`,
 		`title="4 of 5" aria-hidden="true">★★★★☆</span><span class="visually-hidden">4 of 5</span>`, "<td>Red</td>", "<td>Moon</td>", "<td>Neil Armstrong</td>", "<td>Buzz Aldrin, Neil</td>",
-		"(from embedded XMP, 0.xmp)", "never changes it")
+		"(from embedded XMP, 0.xmp)", "never changes what it says")
 	body = get(t, h, fmt.Sprintf("/photo/%d", ids[1]))
 	mustContain(t, "rejected photo", body, "<th>Rating</th><td>rejected</td>", "(from IPTC)")
 	for _, id := range ids[2:] {

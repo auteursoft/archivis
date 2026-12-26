@@ -28,7 +28,7 @@
       {{with .Creator}}<tr><th>Creator</th><td>{{.}}</td></tr>{{end}}
       {{with .People}}<tr><th>People</th><td>{{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Name}}{{end}}</td></tr>{{end}}
     </table>
-    <p class="note">As the file says (from {{range $i, $s := .Sources}}{{if $i}}, {{end}}{{$s}}{{end}}). Archivis reads it and never changes it.</p>
+    <p class="note">As the file says (from {{range $i, $s := .Sources}}{{if $i}}, {{end}}{{$s}}{{end}}). Archivis never changes what it says.</p>
     {{end}}{{end}}
     <h2>Quality</h2>
     <table class="metrics">
@@ -74,6 +74,7 @@
       </div>
     {{end}}
     </div>
+    {{if .SidecarsOn}}<p class="note">{{with .Sidecar}}{{if .Names}}Names given here ({{range $i, $n := .Names}}{{if $i}}, {{end}}{{$n}}{{end}}) were written into {{base .Sidecar}} on {{date .At}}{{else}}The file's sidecar names these faces already; its names stand{{end}}.{{else}}Names given here by hand are written into the photo's sidecar at the next index.{{end}} The photo itself is never changed.</p>{{end}}
     {{end}}
     <h2>Photo</h2>
     <table class="exif">
