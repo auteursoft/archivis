@@ -615,8 +615,8 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // RelocatePrefix re-points what the catalogue has below the folder old to
 // the same place below new, where the files now are (a drive mounted
 // elsewhere, a collection copied to another disk): photos, the indexed
-// folders, the files that failed, moves under way, the moves made and the
-// deleted photos to restore there. Nothing is checked on disk. It refuses
+// folders, the files that failed, moves under way, the moves made, the
+// deleted photos to restore there and the sidecars Archivis wrote. Nothing is checked on disk. It refuses
 // (ErrPathsTaken) when photos are already catalogued below new, and
 // returns how many photos it re-pointed. Albums are worked
 // out again afterwards (the photos' paths changed). Callers hold the index
@@ -690,8 +690,8 @@ type Returned struct {
 // whose file at the new path turned out to be other content: its record is
 // not that file's. It goes back to the path it was relocated from, with
 // its date there and everything people gave it (outside any collection
-// now, as after Stop indexing), and the note of a move under way goes back
-// with it. If another photo is catalogued at that path now, or the path
+// now, as after Stop indexing), and the note of a move under way and of
+// the sidecar Archivis wrote go back with it. If another photo is catalogued at that path now, or the path
 // was never noted, it stays where it is, still to be confirmed, but loses
 // its flags and the note of a move: a flag given to it must never move the
 // file found in its place. Callers hold the index lock.
@@ -729,11 +729,24 @@ func (s *Store) ReturnRelocated(id int64) (Returned, error) {
 	if _, err := tx.Exec(`UPDATE flag_moving SET from_path = ? WHERE photo_id = ? AND from_path = ?`, old, id, r.At); err != nil {
 		return r, err
 	}
+	// the sidecar Archivis wrote its names into is the one beside it
+	// there, as before the relocation: not the one beside the other file
+	was, now := withSep(old), withSep(r.At)
+	if _, err := tx.Exec(`UPDATE sidecar_state SET sidecar = ? || substr(sidecar, length(?) + 1) WHERE photo_id = ? AND substr(sidecar, 1, length(?)) = ?`,
+		was, now, id, now, now); err != nil {
+		return r, err
+	}
 	if _, err := tx.Exec(`DELETE FROM photo_relocated WHERE photo_id = ?`, id); err != nil {
 		return r, err
 	}
 	r.Back = old
 	return r, tx.Commit()
+}
+
+// withSep is the folder holding p, as p names it: with the separator after
+// it.
+func withSep(p string) string {
+	return p[:strings.LastIndexAny(p, seps(p))+1]
 }
 
 func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
@@ -769,6 +782,8 @@ func relocateIn(tx *sql.Tx, old, new string) (int64, error) {
 			// where a move cut short found the photo, which goes with it
 			// (where it was going is relocateMoved's)
 			`UPDATE flag_moving SET from_path = ? || substr(from_path, length(?) + 1) WHERE from_path >= ? AND from_path < ?`,
+			// the sidecars Archivis wrote names into, beside the photos
+			`UPDATE sidecar_state SET sidecar = ? || substr(sidecar, length(?) + 1) WHERE sidecar >= ? AND sidecar < ?`,
 		} {
 			if _, err := tx.Exec(q, to, r[0], r[0], r[1]); err != nil {
 				return 0, err

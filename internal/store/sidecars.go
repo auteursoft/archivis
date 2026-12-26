@@ -33,13 +33,16 @@ type SidecarPhoto struct {
 	// known), and a hash of its bytes then ("": not known)
 	Size, MTime int64
 	Content     string
+	// Unconfirmed: a relocation re-pointed the photo to Path, and no index
+	// has yet found the file there to be it (as store.Known has it)
+	Unconfirmed bool
 }
 
 // SidecarCandidates lists up to limit photos with ids after after whose
 // sidecars may need writing, in id order.
 func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error) {
 	rows, err := s.DB.Query(`SELECT p.id, p.path, COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(x.sidecar, ''), COALESCE(x.digest, ''), COALESCE(x.names, ''),
-			COALESCE(x.size, 0), COALESCE(x.mtime, 0), COALESCE(x.content, '')
+			COALESCE(x.size, 0), COALESCE(x.mtime, 0), COALESCE(x.content, ''), EXISTS (SELECT 1 FROM photo_relocated r WHERE r.photo_id = p.id)
 		FROM (SELECT photo_id AS id FROM faces WHERE person_source = 'manual' AND person_id IS NOT NULL AND photo_id > ?
 		      UNION SELECT photo_id FROM sidecar_state WHERE photo_id > ?) c
 		JOIN photos p ON p.id = c.id LEFT JOIN sidecar_state x ON x.photo_id = p.id
@@ -52,7 +55,7 @@ func (s *Store) SidecarCandidates(after int64, limit int) ([]SidecarPhoto, error
 	for rows.Next() {
 		var c SidecarPhoto
 		var names string
-		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest, &names, &c.Size, &c.MTime, &c.Content); err != nil {
+		if err := rows.Scan(&c.ID, &c.Path, &c.Width, &c.Height, &c.Sidecar, &c.Digest, &names, &c.Size, &c.MTime, &c.Content, &c.Unconfirmed); err != nil {
 			rows.Close()
 			return nil, err
 		}

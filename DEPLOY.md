@@ -1330,7 +1330,10 @@ how many photos it holds, and whether it is there now.
   and shows what it found. Once you confirm, every photo is re-pointed
   there, keeping its names, ratings, stars, flags and scores; nothing is
   copied. A photo deleted from the collection before is restored into it
-  where it is now, and the Moved list shows its new path. If fewer than
+  where it is now, and the Moved list shows its new path. A sidecar
+  Archivis wrote names into is known beside its photo there (move or copy
+  the sidecars with the photos): it is not written again, and the
+  photo's page still says what was written, and when. If fewer than
   80% are found, or any read is another file of the
   same size, it asks you to confirm again. The next index then reads each
   relocated photo once (as long as copying it would take) to confirm it is
@@ -1354,8 +1357,9 @@ how many photos it holds, and whether it is there now.
   or copied there. So moving a collection anyway, onto files that differ,
   loses
   nothing and hands nothing to another picture. Until a photo is
-  confirmed, no flagged file is moved for it, `archivis meta backfill`
-  does not read it, and no prune removes it: if
+  confirmed, no flagged file is moved for it, no names are written into
+  (or taken out of) a sidecar beside it, `archivis meta backfill` does
+  not read it, and no prune removes it: if
   its file was not copied to the new path, it may still be at the old
   one. `index --prune` and `archivis prune` say how many such photos they
   kept; copy the files over and the next index finds them. It refuses a
@@ -1376,8 +1380,9 @@ does one of three things:
 - If the folder holds that location's `.archivis-storage` file, it is the
   same storage, moved or mounted elsewhere (a drive renamed, or its files
   copied to a new disk with the marker file). The location is re-pointed
-  there, with every photo catalogued in it, and every deleted photo's
-  file recorded in it: a restore finds it there.
+  there, with every photo catalogued in it and the sidecars Archivis
+  wrote beside them, and every deleted photo's file recorded in it: a
+  restore finds it there.
 - If it holds the file of a location of the other kind that is no longer
   in use (the delete location before, set for slow storage now), it is that
   storage too, taken over for this kind with its file: one location, not
