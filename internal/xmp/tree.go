@@ -51,11 +51,18 @@ const (
 	nsStDim    = "http://ns.adobe.com/xap/1.0/sType/Dimensions#"
 )
 
-// parseDoc parses an XMP document (a sidecar). It must be UTF-8.
+// parseDoc parses an XMP document (a sidecar). It must be UTF-8, and one
+// XML document: a single element, with nothing but space, comments and
+// processing instructions around it (the decoder itself lets a second
+// element and stray text pass, and they would be written back as they
+// were). As for a packet that is read, one of more elements than maxNodes
+// or nested deeper than maxDepth is refused: the walks over the tree would
+// take memory and time without end.
 func parseDoc(b []byte) (*xel, error) {
 	d := xml.NewDecoder(bytes.NewReader(b))
 	doc := &xel{} // holds the top-level items
 	cur := doc
+	nodes, depth, roots := 0, 0, 0
 	for {
 		t, err := d.RawToken()
 		if err == io.EOF {
@@ -66,6 +73,17 @@ func parseDoc(b []byte) (*xel, error) {
 		}
 		switch t := t.(type) {
 		case xml.StartElement:
+			if cur == doc {
+				if roots++; roots > 1 {
+					return nil, fmt.Errorf("it has a second element, <%s>, after its first: it is not one XML document", qname(t.Name.Space, t.Name.Local))
+				}
+			}
+			if nodes++; nodes > maxNodes {
+				return nil, fmt.Errorf("it has more than %d elements", maxNodes)
+			}
+			if depth++; depth > maxDepth {
+				return nil, fmt.Errorf("its elements are nested more than %d deep", maxDepth)
+			}
 			e := &xel{prefix: t.Name.Space, local: t.Name.Local, parent: cur}
 			for _, a := range t.Attr {
 				e.attrs = append(e.attrs, xattr{prefix: a.Name.Space, local: a.Name.Local, value: a.Value})
@@ -90,7 +108,12 @@ func parseDoc(b []byte) (*xel, error) {
 				return nil, fmt.Errorf("unexpected </%s>", qname(t.Name.Space, t.Name.Local))
 			}
 			cur = cur.parent
+			depth--
 		case xml.CharData:
+			// a byte order mark may open the file
+			if cur == doc && strings.Trim(string(t), " \t\r\n\ufeff") != "" {
+				return nil, errors.New("it has text outside its element: it is not one XML document")
+			}
 			cur.kids = append(cur.kids, xtext(t))
 		case xml.Comment:
 			cur.kids = append(cur.kids, xcomment(t))

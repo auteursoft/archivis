@@ -756,3 +756,71 @@ func TestMergeRemovesKeywordsThatHoldNothingElse(t *testing.T) {
 		goneWithTheNames(t, name, withTheirs(subject), "dc:subject")
 	}
 }
+
+// A sidecar is one XML document. A second element after the packet, or
+// words outside it, make it no XML: it is not written into, since it would
+// be written back as broken as it was. Space, comments, the xpacket wrapper
+// and a byte order mark around the element are as they should be.
+func TestMergeRefusesWhatIsOutsideTheDocument(t *testing.T) {
+	const packet = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>`
+	for name, b := range map[string]string{
+		"a second element":  packet + "\n<junk/>",
+		"a second packet":   packet + "\n" + packet,
+		"an element before": "<junk/>\n" + packet,
+		"words after":       packet + "\ntrailing words",
+		"words before":      "leading words\n" + packet,
+	} {
+		if _, _, err := Merge([]byte(b), turned(ada)); err == nil {
+			t.Errorf("%s: written", name)
+		}
+		if Check([]byte(b)) == nil {
+			t.Errorf("%s: passes for a sidecar that can be written into", name)
+		}
+	}
+	for name, b := range map[string]string{
+		"space and a comment": "\n <!-- by hand -->\n" + packet + "\n\n",
+		"the xpacket wrapper": `<?xpacket begin="` + "\ufeff" + `" id="W5M0MpCehiHzreSzNTczkc9d"?>` + "\n" + packet + "\n" + `<?xpacket end="w"?>` + "\n",
+		"a byte order mark":   "\ufeff" + packet,
+	} {
+		out, _, err := Merge([]byte(b), turned(ada))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if rs := allRegions(t, out); len(rs) != 1 || rs[0].name != "Ada" {
+			t.Errorf("%s: %+v\n%s", name, rs, out)
+		}
+	}
+}
+
+// A sidecar of more elements than a packet may have, or nested deeper, is
+// not written into, as it is not read: walking it would take memory and
+// time without end. One just within both is.
+func TestMergeRefusesASidecarTooLargeToWalk(t *testing.T) {
+	const (
+		head = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="">`
+		tail = `</rdf:Description></rdf:RDF></x:xmpmeta>`
+		own  = 3 // the elements of head
+	)
+	nested := func(n int) string { return head + strings.Repeat("<a>", n) + strings.Repeat("</a>", n) + tail }
+	flat := func(n int) string { return head + strings.Repeat("<a/>", n) + tail }
+	for name, b := range map[string]string{
+		"nested too deep":   nested(maxDepth - own + 1),
+		"too many elements": flat(maxNodes - own + 1),
+	} {
+		if _, _, err := Merge([]byte(b), turned(ada)); err == nil {
+			t.Errorf("%s: written", name)
+		}
+		if Check([]byte(b)) == nil {
+			t.Errorf("%s: passes for a sidecar that can be written into", name)
+		}
+	}
+	for name, b := range map[string]string{
+		"as deep as may be": nested(maxDepth - own),
+		"as many as may be": flat(maxNodes - own),
+	} {
+		if _, _, err := Merge([]byte(b), turned(ada)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
