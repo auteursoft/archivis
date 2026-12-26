@@ -143,7 +143,7 @@ func TestAestheticFeedback(t *testing.T) {
 		t.Fatalf("latest feedback %+v", fb)
 	}
 	sum, err := st.FeedbackSummary()
-	if err != nil || sum.Photos != 1 || sum.NoEmbedding != 0 || len(sum.Raters) != 3 || sum.Raters[0] != (RaterCount{"a", 1}) {
+	if err != nil || sum.Photos != 1 || sum.NoEmbedding != 0 || len(sum.Raters) != 3 || sum.Raters[0] != (RaterCount{Rater: "a", Photos: 1}) {
 		t.Fatalf("summary %+v %v", sum, err)
 	}
 	if fb, _, _ := st.LatestFeedback("b"); len(fb) != 1 || fb[0].Rater != "b" {

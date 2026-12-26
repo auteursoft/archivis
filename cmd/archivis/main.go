@@ -41,7 +41,8 @@ Commands:
   search       search from the terminal: text, --face IMAGE or --like IMAGE
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
-  people       list | add NAME FACE_ID... | match | rename | merge | delete
+  people       list | add NAME FACE_ID... | match | suspects | unlabel | rename | merge | delete
+  models       what learns from your feedback, and how to refine it
   verify       read photos again and check their content against the catalogue
   meta         what the files say about themselves (XMP, IPTC): backfill | keywords | show
   sidecars     write names given here into XMP sidecars (off by default): write | remove
@@ -285,7 +286,7 @@ func commands() map[string]func(*globals, []string) error {
 		"list": runList, "export": runExport, "people": runPeople, "retag": runRetag,
 		"prune": runPrune, "stats": runStats, "errors": runErrors, "aesthetic": runAesthetic, "inspect": runInspect,
 		"users": runUsers, "version": runVersion, "settings": runSettings, "groups": runGroups, "quality": runQuality, "flags": runFlags,
-		"roots": runRoots, "verify": runVerify, "meta": runMeta, "sidecars": runSidecars, "sets": runSets,
+		"roots": runRoots, "verify": runVerify, "meta": runMeta, "sidecars": runSidecars, "sets": runSets, "models": runModels,
 	}
 }
 
@@ -551,7 +552,7 @@ func runIndex(g *globals, args []string) error {
 		if err := cat.Refresh(); err != nil {
 			return fmt.Errorf("indexing finished, but loading the new faces for auto-labelling failed: %w (retry with `archivis people match`)", err)
 		}
-		n, err := cat.AutoMatch(catalog.DefaultMatch)
+		n, err := cat.AutoMatch(catalog.MatchFromSettings(cat.Store.GetSettings()))
 		if err != nil {
 			return fmt.Errorf("indexing finished, but auto-labelling named people failed: %w (retry with `archivis people match`)", err)
 		}

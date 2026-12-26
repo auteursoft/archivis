@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/rand"
 	"regexp"
 	"sort"
 	"strings"
@@ -20,6 +19,9 @@ type Sample struct {
 	Y      float64   // target rating, 0-10
 	C      float64   // weight
 	Rating bool      // Y is a rating given by a person (not derived from a verdict)
+	// Photo is the photo judged: judgements of one photo are held out
+	// together (0: not known, taken as a photo of its own).
+	Photo int64
 }
 
 // VerdictStep is how far a "too high" / "too low" verdict moves the target
@@ -37,7 +39,7 @@ const (
 func FeedbackSamples(fb []store.Feedback, embs [][]byte) []Sample {
 	var out []Sample
 	for i, f := range fb {
-		s := Sample{X: vindex.DecodeF16(embs[i]), C: 1}
+		s := Sample{X: vindex.DecodeF16(embs[i]), C: 1, Photo: f.PhotoID}
 		switch {
 		case f.Rating.Valid:
 			s.Y, s.Rating = f.Rating.Float64, true
@@ -66,15 +68,18 @@ type TrainOptions struct {
 // TrainResult describes a trained model and how it did on held-out
 // feedback, compared with the current blend (the prior it started from).
 type TrainResult struct {
-	Model               *ml.Aesthetic
-	Parent              string // the blend it was trained from
-	Samples, Ratings    int
-	Lambda              float64
-	PriorRMSE, RMSE     float64 // weighted, on held-out samples
-	PriorRho, Rho       float64 // Spearman on held-out ratings (NaN with < 5)
-	Mix                 float64 // the new model's share of the blend that predicted held-out samples best
-	Better              bool    // the blend with the new model beats the current one
-	Weights             map[string]float64
+	Model            *ml.Aesthetic
+	Parent           string // the blend it was trained from
+	Samples, Ratings int
+	Lambda           float64
+	PriorRMSE, RMSE  float64 // weighted, on held-out samples
+	PriorRho, Rho    float64 // Spearman on held-out ratings (NaN with < 5)
+	Mix              float64 // the new model's share of the blend that predicted held-out samples best
+	Better           bool    // the blend with the new model beats the current one
+	Weights          map[string]float64
+	// OOF is each sample's out-of-fold prediction at the chosen λ: what a
+	// model fitted without it (its fold) predicts for it
+	OOF                 []float64
 	BlendRMSE, BlendRho float64 // held-out quality of that blend
 }
 
@@ -137,10 +142,10 @@ func TrainAesthetic(samples []Sample, active []AestheticModel, opt TrainOptions)
 	if n < max(opt.MinSamples, 2) { // cross-validation needs two
 		return nil, fmt.Errorf("%d judgements so far; at least %d are needed to train", n, max(opt.MinSamples, 2))
 	}
-	folds := min(opt.Folds, n)
-	fold := rand.New(rand.NewSource(opt.Seed + 1)).Perm(n)
-	for i := range fold {
-		fold[i] %= folds
+	// every judgement of a photo is held out together (sampleFolds)
+	fold, folds := sampleFolds(samples, opt.Folds, opt.Seed+1)
+	if folds < 2 {
+		return nil, fmt.Errorf("the %d judgements are all of one photo; training needs judgements of at least two photos", n)
 	}
 	x := make([][]float32, n)
 	y, c := make([]float64, n), make([]float64, n)
@@ -200,6 +205,7 @@ func TrainAesthetic(samples []Sample, active []AestheticModel, opt TrainOptions)
 		}
 	}
 	bestPred := preds[chosen]
+	res.OOF = bestPred
 	res.Lambda = Lambdas[chosen]
 	res.RMSE, res.PriorRMSE = math.Sqrt(errs[chosen]), wrmse(priorPred, y, c)
 	priorRank := make([]float64, n)
@@ -249,6 +255,28 @@ func TrainAesthetic(samples []Sample, active []AestheticModel, opt TrainOptions)
 	// += : a retrain can reproduce an active model exactly (same ID)
 	res.Weights[res.Model.ID] += max(res.Mix, 0.1)
 	return res, nil
+}
+
+// sampleFolds gives each sample a fold for cross-validation, and says how
+// many folds there are (at most folds, and no more than there are photos).
+// Every judgement of one photo is in the same fold: a model fitted with one
+// person's judgement of a photo would otherwise be judged on another
+// person's judgement of that same photo, which it has as good as seen, and
+// look better than it is on photos nobody has judged yet.
+func sampleFolds(samples []Sample, folds int, seed int64) ([]int, int) {
+	photos := make([]int64, len(samples))
+	for i, s := range samples {
+		photos[i] = s.Photo
+		if s.Photo == 0 {
+			photos[i] = -int64(i) - 1 // not known: a photo of its own
+		}
+	}
+	fold := raterFolds(photos, folds, seed)
+	n := 0
+	for _, f := range fold {
+		n = max(n, f+1)
+	}
+	return fold, n
 }
 
 // SaveTrained registers a trained model (inactive) with its evaluation; with
@@ -430,4 +458,18 @@ func ranks(v []float64) []float64 {
 		i = j + 1
 	}
 	return r
+}
+
+// MetricsNote summarises a trained model's stored evaluation ("" if it
+// has none).
+func MetricsNote(js string) string {
+	var m struct {
+		Samples   int      `json:"samples"`
+		PriorRMSE *float64 `json:"prior_rmse"`
+		RMSE      *float64 `json:"rmse"`
+	}
+	if js == "" || json.Unmarshal([]byte(js), &m) != nil || m.PriorRMSE == nil || m.RMSE == nil {
+		return ""
+	}
+	return fmt.Sprintf("trained on %d judgements; held-out error %.2f -> %.2f", m.Samples, *m.PriorRMSE, *m.RMSE)
 }

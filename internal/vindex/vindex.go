@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -27,6 +28,8 @@ type Index struct {
 	data   []int8
 	scales []float32 // per-vector dequantisation factor
 	pos    map[int64]int
+	// counts the changes to what the index holds (Changes)
+	changes uint64
 }
 
 func New(dim int) *Index { return &Index{dim: dim, pos: map[int64]int{}} }
@@ -69,10 +72,15 @@ func (ix *Index) Add(id int64, v []float32) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	if p, ok := ix.pos[id]; ok {
+		if ix.scales[p] == sc && slices.Equal(ix.data[p*ix.dim:(p+1)*ix.dim], q) {
+			return // loaded again, as it was
+		}
 		copy(ix.data[p*ix.dim:], q)
 		ix.scales[p] = sc
+		ix.changes++
 		return
 	}
+	ix.changes++
 	ix.pos[id] = len(ix.ids)
 	ix.ids = append(ix.ids, id)
 	ix.data = append(ix.data, q...)
@@ -87,6 +95,7 @@ func (ix *Index) Remove(id int64) {
 	if !ok {
 		return
 	}
+	ix.changes++
 	last := len(ix.ids) - 1
 	if p != last {
 		ix.ids[p] = ix.ids[last]
@@ -98,6 +107,15 @@ func (ix *Index) Remove(id int64) {
 	ix.scales = ix.scales[:last]
 	ix.data = ix.data[:last*ix.dim]
 	delete(ix.pos, id)
+}
+
+// Changes counts the changes made to what the index holds: it grows with
+// every vector added, replaced by another, or removed, and with nothing
+// else. Something worked out from the index holds while it is the same.
+func (ix *Index) Changes() uint64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.changes
 }
 
 // Has reports whether id is indexed.
