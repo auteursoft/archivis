@@ -238,7 +238,8 @@ func modelNote(m store.AestheticModel) string {
 // changes the blend must not run under an index run, which scores new
 // photos with the blend it started with, nor one that rewrites automatic
 // labels, as an index run saves faces anew). Evaluating changes nothing,
-// and runs meanwhile, as aesthetic train --dry-run does.
+// and runs meanwhile, as aesthetic train --dry-run does. None starts once
+// the server is shutting down (goBackground).
 func (s *Server) startModelJob(kind string, withLock bool, fn func() ([]string, error)) error {
 	s.mmu.Lock()
 	if s.modelJob != nil && s.modelJob.Running {
@@ -246,12 +247,10 @@ func (s *Server) startModelJob(kind string, withLock bool, fn func() ([]string, 
 		s.mmu.Unlock()
 		return fmt.Errorf("%s is under way: wait for it to finish", k)
 	}
-	job := &modelJob{Kind: kind, Started: time.Now(), Running: true}
+	job, last := &modelJob{Kind: kind, Started: time.Now(), Running: true}, s.modelJob
 	s.modelJob = job
 	s.mmu.Unlock()
-	s.background.Add(1)
-	go func() {
-		defer s.background.Done()
+	if !s.goBackground(func() {
 		var lines []string
 		var err error
 		if withLock {
@@ -276,7 +275,16 @@ func (s *Server) startModelJob(kind string, withLock bool, fn func() ([]string, 
 		if err != nil {
 			log.Printf("%s: %v", kind, err)
 		}
-	}()
+	}) {
+		// shutting down: the catalogue is about to close, and the job
+		// before stays the last one run
+		s.mmu.Lock()
+		if s.modelJob == job {
+			s.modelJob = last
+		}
+		s.mmu.Unlock()
+		return errors.New("Archivis is shutting down: nothing is started now")
+	}
 	return nil
 }
 
