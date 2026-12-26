@@ -1141,6 +1141,54 @@ With accounts, each account's stars are its own: no one else sees them, and
 viewers can star too. Without accounts, everyone the server admits shares
 one list.
 
+### What the files say about themselves
+
+Photographers' tools write a photo's title, caption, keywords, rating and
+more into the file or a sidecar beside it. Archivis reads them and shows
+them on the photo's page under **From the file**:
+
+- **What:** title, headline, caption, keywords, rating (or rejected),
+  colour label, place (location, city, state, country), creator and named
+  faces (Metadata Working Group regions, as Lightroom and digiKam write
+  them).
+- **From where:** XMP embedded in the file (JPEG, TIFF and raw files such
+  as CR2, NEF, ARW and DNG, HEIC, PNG); IPTC in JPEGs, for what the XMP
+  lacks; and an XMP sidecar, `NAME.EXT.xmp` (darktable, digiKam) or else
+  `NAME.xmp` (Lightroom, Capture One, Photo Mechanic). Where they differ,
+  the sidecar wins. The page says which of them it read.
+- **When:** each index reads them for new, changed, copied and moved photos,
+  and again for an unchanged photo whose sidecar appeared, changed or went.
+  A sidecar read within two seconds of being saved is read once more by the
+  next index, in case it was saved again just then.
+  Photos catalogued before this release are read once you run:
+
+  ```sh
+  archivis meta backfill            # all of them; --for 2h to stop after two hours
+  ```
+
+  In JPEGs and TIFF-based raw files (CR2, NEF, ARW, DNG, …) it reads only
+  the part that holds this, not the image; other files are searched up to
+  their first 4 MB. It can run while the web interface is up; run it again
+  to continue where it stopped. It says how many photos it could not read
+  (files not found, as when a drive is not mounted; files or sidecars that
+  can't be read; files changed since they were catalogued, which the next
+  index reads) and how many are left, and names the first with its reason.
+  Those wait for the next run; the command does not fail for them.
+
+**Finding photos by them:** the **Words** filter finds photos whose title,
+headline, caption, keywords or place contain every word typed; **Keyword**
+finds one keyword exactly (any case), and suggests the keywords your files
+carry. A keyword on a photo's page links to its photos. From the terminal:
+
+```sh
+archivis list --keyword protest --words "paris march"
+archivis meta keywords            # every keyword, with how many photos carry it
+archivis meta show IMG_0001.jpg   # what one file says, read now
+```
+
+Archivis never writes to your files or sidecars. Named faces in the files
+are shown, but not yet used to name faces in Archivis.
+
 ### Flags and slow storage
 
 Every photo has three small buttons, **K**, **S** and **D**, on its card
@@ -1499,7 +1547,10 @@ the nightly job ([macOS](#7-index-new-photos-every-night),
 backfill` to do them all at once. A release with a new
 built-in aesthetic model adds it next to the old one, and it scores your
 photos from their stored embeddings. Earlier scores, and models you
-trained, are kept.
+trained, are kept. After the release that reads what files say about
+themselves (titles, captions, keywords: [What the files say about
+themselves](#what-the-files-say-about-themselves)), run `archivis meta
+backfill` once for the photos catalogued before.
 
 **Coming from photodex** (the project's earlier name): your catalogue moves
 from `~/.photodex` to `~/.archivis` by itself the first time `archivis`
