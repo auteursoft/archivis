@@ -640,3 +640,58 @@ func TestCleanupsPassSetPlacesAsTheyWere(t *testing.T) {
 		}
 	}
 }
+
+// A set's page takes the Photos page's filters, so the keyword and words
+// the files carry narrow a set too, and never reach outside it.
+func TestSetFiltersByWhatFilesSay(t *testing.T) {
+	st, ps := flagFixture(t, 4)
+	alice := mustUser(t, st, "alice", RoleEditor)
+	id, err := st.CreateSet(alice, "Rome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddToSet(id, alice, []int64{ps[0].ID, ps[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range []*FileMeta{
+		{Keywords: []string{"Forum"}, Caption: "morning light"},
+		{Keywords: []string{"Tiber"}},
+		{Keywords: []string{"Forum"}, Caption: "morning light"}, // not in the set
+	} {
+		if err := st.SetFileMeta(ps[i].ID, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		f    Filter
+		want []int64
+	}{
+		{Filter{Set: id}, []int64{ps[0].ID, ps[1].ID}},
+		{Filter{Set: id, Keyword: "forum"}, []int64{ps[0].ID}},
+		{Filter{Set: id, Words: "morning"}, []int64{ps[0].ID}},
+		{Filter{Set: id, Keyword: "tiber", Words: "morning"}, nil},
+		{Filter{Keyword: "forum"}, []int64{ps[0].ID, ps[2].ID}},
+	} {
+		f := c.f
+		f.Limit, f.Sort = 100, "path"
+		got, _, err := st.Browse(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := map[int64]bool{}
+		for _, p := range got {
+			ids[p.ID] = true
+		}
+		if len(ids) != len(c.want) {
+			t.Fatalf("%+v: %d photos, want %d", c.f, len(ids), len(c.want))
+		}
+		for _, w := range c.want {
+			if !ids[w] {
+				t.Fatalf("%+v: photo %d is missing", c.f, w)
+			}
+		}
+		if n, err := st.FilterCount(f); err != nil || n != len(c.want) {
+			t.Fatalf("%+v: count %d, want %d (%v)", c.f, n, len(c.want), err)
+		}
+	}
+}
