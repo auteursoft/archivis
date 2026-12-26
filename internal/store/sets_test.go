@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -693,5 +694,48 @@ func TestSetFiltersByWhatFilesSay(t *testing.T) {
 		if n, err := st.FilterCount(f); err != nil || n != len(c.want) {
 			t.Fatalf("%+v: count %d, want %d (%v)", c.f, n, len(c.want), err)
 		}
+	}
+}
+
+// A deleted photo's record names the sets it was in by their ids, and a
+// restore puts it back in the set of that id. So an id found there was given
+// out, though its set may be gone since and its id far above every set left:
+// the rebuild starts new ids above it too, or a set made since would get the
+// restored photo. A record that can't be read stops nothing.
+func TestSetIDsInDeletedPhotosRecordsNotReused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gone = 4321 // deleted before the rebuild, with a deleted photo once in it
+	given, err := json.Marshal(Given{Sets: []GivenSet{{Set: 1, By: 7, At: 1}, {Set: gone, By: 7, At: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE set_photos`, `DROP TABLE sets`,
+		`CREATE TABLE sets (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, name_key TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE set_photos (set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+			added_by INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, PRIMARY KEY (set_id, photo_id)) WITHOUT ROWID`,
+		`INSERT INTO sets (id, owner_id, name, created_at, updated_at, name_key) VALUES (1, 1, 'Kept', 1, 1, 'kept')`,
+		`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at) VALUES ('f', 1, 1, '/p/a.jpg', '/del/a.jpg', '` + string(given) + `', 1)`,
+		`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at) VALUES ('g', 1, 1, '/p/b.jpg', '/del/b.jpg', 'not a record', 1)`,
+	} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := st.CreateSet(1, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a <= gone {
+		t.Fatalf("the first set made after the rebuild is %d: a photo restored into set %d could land in it", a, gone)
 	}
 }

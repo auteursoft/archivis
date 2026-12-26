@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -391,6 +392,36 @@ func fillSetKeys(db *sql.DB) error {
 	return nil
 }
 
+// deletedPhotosSetIDs is the highest set id in the deleted photos' records
+// of the sets they were in (0 for none). A record that can't be read
+// names none.
+func deletedPhotosSetIDs(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var there bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deleted_photos')`).Scan(&there); err != nil || !there {
+		return 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT given FROM deleted_photos`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var high int64
+	for rows.Next() {
+		var given string
+		if err := rows.Scan(&given); err != nil {
+			return 0, err
+		}
+		var g Given
+		if json.Unmarshal([]byte(given), &g) != nil {
+			continue
+		}
+		for _, s := range g.Sets {
+			high = max(high, s.Set)
+		}
+	}
+	return high, rows.Err()
+}
+
 // moveSetPlaces puts photo to in every set photo from is in, as the clean-ups
 // do before removing a copy for the photo it copies.
 func moveSetPlaces(tx *sql.Tx, from, to int64) error {
@@ -399,14 +430,18 @@ func moveSetPlaces(tx *sql.Tx, from, to int64) error {
 	return err
 }
 
-// setIDGap is how far above the highest set id left setsAutoincrement
-// starts new ids.
+// setIDGap is how far above the highest set id it can find
+// setsAutoincrement starts new ids.
 const setIDGap = 1000
 
 // setsAutoincrement rebuilds, once, a sets table made before set ids were
 // never given out again (AUTOINCREMENT), keeping every set and its photos.
-// Ids the old table gave to sets deleted since can't be known (they were
-// above the highest left), so new ids start setIDGap above that.
+// The old table kept no note of the ids it gave to sets deleted since, so
+// new ids start setIDGap above the highest id found: of a set left, or in
+// a deleted photo's record of the sets it was in (a restore puts it back
+// in the set of that id, which must be no set made since). An id above
+// both by more than setIDGap, of a set deleted with nothing left of it,
+// is not known and can be given out again.
 // Foreign keys are off on its connection while it does (set_photos refers
 // to the table), and checked before it commits.
 func setsAutoincrement(db *sql.DB) error {
@@ -449,11 +484,17 @@ func setsAutoincrement(db *sql.DB) error {
 		// the highest id given out, as AUTOINCREMENT keeps it (no row yet
 		// if there are no sets)
 		`DELETE FROM sqlite_sequence WHERE name = 'sets'`,
-		fmt.Sprintf(`INSERT INTO sqlite_sequence (name, seq) SELECT 'sets', COALESCE(MAX(id), 0) + %d FROM sets`, setIDGap),
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
+	}
+	high, err := deletedPhotosSetIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_sequence (name, seq) SELECT 'sets', MAX(COALESCE(MAX(id), 0), ?) + ? FROM sets`, high, setIDGap); err != nil {
+		return err
 	}
 	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check(set_photos)`)
 	if err != nil {
