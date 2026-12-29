@@ -88,7 +88,7 @@ func TestFiltersOpenWhenAFilterIsSet(t *testing.T) {
 		{"year_to=2021", "Advanced 1 set"},
 		{"year=2020", "Advanced 1 set"}, // an older link's single year shows in Years
 		{"source=memes", "Advanced 1 set"},
-		{"min_overall=70&min_exposure=0.5&max_cast=3&max_jpeg=1.5&min_aesthetic=6&faces=1&person=1&tag=x&starred=1&flag=keep&mono=only&source=all&copies=one&year_from=2020&camera=a&path=b&words=c&keyword=d", "Advanced 18 set"},
+		{"min_overall=70&min_focus=0.7&min_exposure=0.5&max_cast=3&max_jpeg=1.5&min_aesthetic=6&faces=1&person=1&tag=x&starred=1&flag=keep&mono=only&source=all&copies=one&year_from=2020&camera=a&path=b&words=c&keyword=d", "Advanced 19 set"}, // every one
 		{"camera=+", "Advanced"}, // blank
 	} {
 		open, summary, _, _ := advanced(t, c.query, get(t, h, "/?"+c.query))
@@ -154,6 +154,24 @@ func TestFiltersSetCounts(t *testing.T) {
 	} {
 		if got := filtersSet(c.params); got != c.want {
 			t.Errorf("filtersSet(%v) = %d, want %d", c.params, got, c.want)
+		}
+	}
+}
+
+// Advanced draws its own arrow, so the browser's is hidden: Safari shows
+// its marker whatever the summary's display, and there would be two.
+func TestAdvancedHasOneArrow(t *testing.T) {
+	css, err := staticFS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`.filters .advanced summary::after { content: " ▸"; }`,
+		`.filters .advanced summary::-webkit-details-marker { display: none; }`,
+		`.filters .advanced summary { list-style: none;`,
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("the stylesheet lacks %s", want)
 		}
 	}
 }

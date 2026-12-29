@@ -37,7 +37,8 @@ input[type=search], input[type=text], input[type=number], input:not([type]), sel
 .filters input[type=number] { width: 5.5em; }
 /* Sort shows alone; the filters are under Advanced, which takes the form's width when open */
 .filters .advanced[open] { flex-basis: 100%; }
-.filters .advanced summary { font-size: 13px; user-select: none; }
+.filters .advanced summary { list-style: none; font-size: 13px; user-select: none; }
+.filters .advanced summary::-webkit-details-marker { display: none; }
 .filters .advanced summary::after { content: " ▸"; }
 .filters .advanced[open] summary::after { content: " ▾"; }
 .filters .advanced summary .set { color: var(--accent); font-weight: 600; margin-left: 4px; }
