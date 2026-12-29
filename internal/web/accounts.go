@@ -67,10 +67,22 @@ func requiredRole(r *http.Request) string {
 		// stars and flags are the account's own: anyone signed in keeps
 		// theirs (a flag moves nothing until an admin gives the same)
 		return store.RoleViewer
+	case ratingPath(p):
+		// a rating or verdict is the account's own too, kept under its
+		// name: outside raters need no more than a viewer account, which
+		// can neither name people nor open originals
+		return store.RoleViewer
 	case r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(p, "/api/"):
 		return store.RoleEditor
 	}
 	return store.RoleViewer
+}
+
+// ratingPath reports whether p is exactly where a judgement of a photo's
+// aesthetic score is sent: /api/photo/ID/aesthetic, and nothing under it.
+func ratingPath(p string) bool {
+	parts := strings.Split(p, "/")
+	return len(parts) == 5 && parts[0] == "" && parts[1] == "api" && parts[2] == "photo" && parts[3] != "" && parts[4] == "aesthetic"
 }
 
 // publicPath is reachable without signing in.

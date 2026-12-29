@@ -982,8 +982,8 @@ Roles:
 
 | role   | can |
 |--------|-----|
-| viewer | browse, search, search by photo |
-| editor | also name people, fix face labels, rate photos, download originals |
+| viewer | browse, search, search by photo, rate photos |
+| editor | also name people, fix face labels, download originals |
 | admin  | also invite people and manage accounts |
 
 On the Users page an admin can change a role, make a password-reset link,
@@ -1733,7 +1733,11 @@ archivis aesthetic models    # every model used, its blend weight and how it was
 A photo several people judged is held out whole: a model is never tested
 on a photo it has seen someone's judgement of. This takes seconds, plus
 about 30 s per million photos to score them with the new model. The web interface shows the new scores straight away; there
-is no need to restart it. With accounts (or a password) on the web
+is no need to restart it. With accounts, every account can rate, viewers
+too: someone invited only to rate needs no more than a viewer account,
+which can neither name people nor open originals. Their judgements count in
+training as anyone's do, and the check below finds a rater who pulls the
+model the wrong way. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
 trains on one person's judgements only (also those of a rater left out
 of everyone's training, below). `train` and `use` wait for a running index to finish (they say so;
