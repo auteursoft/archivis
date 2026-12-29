@@ -88,6 +88,7 @@ func TestFiltersOpenWhenAFilterIsSet(t *testing.T) {
 		{"year_to=2021", "Advanced 1 set"},
 		{"year=2020", "Advanced 1 set"}, // an older link's single year shows in Years
 		{"source=memes", "Advanced 1 set"},
+		{"source=bogus", "Advanced"}, // not a choice: the page shows what it shows without it
 		{"min_overall=70&min_focus=0.7&min_exposure=0.5&max_cast=3&max_jpeg=1.5&min_aesthetic=6&faces=1&person=1&tag=x&starred=1&flag=keep&mono=only&source=all&copies=one&year_from=2020&camera=a&path=b&words=c&keyword=d", "Advanced 19 set"}, // every one
 		{"camera=+", "Advanced"}, // blank
 	} {
@@ -151,6 +152,12 @@ func TestFiltersSetCounts(t *testing.T) {
 		{map[string]string{"source": "", "source_default": "all"}, 1},
 		{map[string]string{"source": "camera", "source_default": "all"}, 1},
 		{map[string]string{"source": "all"}, 1},
+		// a source the form does not offer is read as its first choice
+		{map[string]string{"source": "bogus"}, 0},
+		{map[string]string{"source": "bogus", "source_default": "all"}, 1},
+		{map[string]string{"source": "camera"}, 1},
+		{map[string]string{"source": "memes"}, 1},
+		{map[string]string{"source": "saved"}, 1},
 	} {
 		if got := filtersSet(c.params); got != c.want {
 			t.Errorf("filtersSet(%v) = %d, want %d", c.params, got, c.want)
