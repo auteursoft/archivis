@@ -13,7 +13,7 @@ import (
 
 // Roles, from least to most able.
 const (
-	RoleViewer = "viewer" // browse and search
+	RoleViewer = "viewer" // browse, search and rate photos
 	RoleEditor = "editor" // also name people, fix labels, download originals
 	RoleAdmin  = "admin"  // also invite people and manage accounts
 )

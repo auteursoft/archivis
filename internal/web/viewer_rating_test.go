@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -58,6 +59,29 @@ func TestViewersCanRate(t *testing.T) {
 		if rec := vi.api(path, "{}"); rec.Code != http.StatusForbidden {
 			t.Errorf("a viewer's POST %s: %d, want 403", path, rec.Code)
 		}
+	}
+	// and only sending a judgement opens: any other way of writing to
+	// the same address is an editor's, as for every other address
+	send := func(b *browser, method string) int {
+		req := httptest.NewRequest(method, fmt.Sprintf("/api/photo/%d/aesthetic", ids[0]), strings.NewReader(`{"rating": 5}`))
+		req.Host = "photos.example"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.AddCookie(b.cookie)
+		rec := httptest.NewRecorder()
+		b.h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if c := send(vi, method); c != http.StatusForbidden {
+			t.Errorf("a viewer's %s to the rating address: %d, want 403", method, c)
+		}
+		if c := send(ed, method); c != http.StatusMethodNotAllowed {
+			t.Errorf("an editor's %s to the rating address: %d, want 405", method, c)
+		}
+	}
+	if c := send(vi, http.MethodPost); c != http.StatusOK {
+		t.Errorf("a viewer's POST sent the same way: %d", c)
 	}
 	if rec := vi.do("GET", fmt.Sprintf("/original/%d", ids[0]), nil); rec.Code != http.StatusForbidden {
 		t.Errorf("a viewer's original: %d", rec.Code)

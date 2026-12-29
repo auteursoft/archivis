@@ -67,10 +67,11 @@ func requiredRole(r *http.Request) string {
 		// stars and flags are the account's own: anyone signed in keeps
 		// theirs (a flag moves nothing until an admin gives the same)
 		return store.RoleViewer
-	case ratingPath(p):
+	case r.Method == http.MethodPost && ratingPath(p):
 		// a rating or verdict is the account's own too, kept under its
 		// name: outside raters need no more than a viewer account, which
-		// can neither name people nor open originals
+		// can neither name people nor open originals. Only sending one
+		// opens: any other write to the same address is an editor's
 		return store.RoleViewer
 	case r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(p, "/api/"):
 		return store.RoleEditor
