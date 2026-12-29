@@ -42,19 +42,24 @@
     </table>
     <form class="aesthetic-feedback" data-photo="{{.Photo.ID}}" aria-labelledby="fb-h">
       <h2 id="fb-h">Your judgement</h2>
-      {{if .Photo.Aesthetic.Valid}}
-      <fieldset class="seg">
-        <legend>Is the aesthetic score of {{f1 .Photo.Aesthetic.Float64}} right?</legend>
+      {{if .Tastes}}
+      <p class="fb-taste"><label>Judging for <select name="profile" class="fb-profile">
+        {{range .Tastes}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}{{if .Score.Valid}} data-score="{{f1 .Score.Float64}}"{{end}} data-said="{{.Said}}">{{.Title}}</option>
+        {{end}}</select></label> <small class="note">Each is a taste of its own: a rating teaches the one chosen.</small></p>
+      {{end}}
+      {{if or .Shown.Valid .Tastes}}
+      <fieldset class="seg fb-verdict"{{if not .Shown.Valid}} hidden{{end}}>
+        <legend>Is the aesthetic score of {{if .Tastes}}<span class="fb-score">{{if .Shown.Valid}}{{f1 .Shown.Float64}}{{end}}</span>{{else}}{{f1 .Shown.Float64}}{{end}} right?</legend>
         <button type="button" class="btn small" data-verdict="low">Too low</button>
         <button type="button" class="btn small" data-verdict="agree">About right</button>
         <button type="button" class="btn small" data-verdict="high">Too high</button>
       </fieldset>
       {{end}}
       <fieldset class="seg rating">
-        <legend>{{if .Photo.Aesthetic.Valid}}Or rate it yourself{{else}}Rate it{{end}}, 1 (poor) to 10 (outstanding)</legend>
+        <legend>{{if .Shown.Valid}}Or rate it yourself{{else}}Rate it{{end}}, 1 (poor) to 10 (outstanding)</legend>
         {{range $i := seq 1 10}}<button type="button" class="btn small" data-rating="{{$i}}" aria-label="rate {{$i}} of 10">{{$i}}</button>{{end}}
       </fieldset>
-      <p class="note fb-status" role="status">{{with .Feedback}}You said: {{if .Rating.Valid}}{{f0 .Rating.Float64}} / 10{{else if eq .Verdict "agree"}}about right{{else if eq .Verdict "high"}}too high{{else}}too low{{end}}. {{end}}Your judgements train future aesthetic models (<a href="/guide#aesthetic-feedback">how</a>).</p>
+      <p class="note fb-status" role="status"><span class="fb-said">{{with .Feedback}}You said: {{if .Rating.Valid}}{{f0 .Rating.Float64}} / 10{{else if eq .Verdict "agree"}}about right{{else if eq .Verdict "high"}}too high{{else}}too low{{end}}. {{end}}</span>Your judgements train future aesthetic models (<a href="/guide#aesthetic-feedback">how</a>).</p>
     </form>
     <h2>Sets</h2>
     <ul class="photosets">

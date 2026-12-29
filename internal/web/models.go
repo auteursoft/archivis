@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,31 +89,67 @@ type excludedView struct {
 	Photo *store.Photo
 }
 
+// profileRow is a profile on the Models page.
+type profileRow struct {
+	store.Profile
+	Photos int      // photos judged for it
+	Raters []string // whose judgements are given for it unless they choose
+}
+
+// raterProfileRow is a rater whose judgements are given for a profile.
+type raterProfileRow struct {
+	store.RaterProfile
+	Title string // the profile's
+}
+
 type modelsData struct {
-	Models       []modelRow
-	Feedback     store.FeedbackSummary
-	People       int
-	Named, Auto  int
-	Settings     store.Settings
-	MinThreshold int
-	MaxThreshold int
-	MinMargin    int
-	MaxMargin    int
-	Job          *modelJob
-	Checked      *feedbackChecked
-	Faces        []suspectFaceView
-	FacesMore    int // suspects beyond those shown
-	Judgements   []suspectJudgementView
-	Conflicts    []conflictView
-	Excluded     []excludedView
-	Raters       []store.ExcludedRater
-	Done         string
+	// Profile is the taste the aesthetic part of the page is about (Name
+	// "": the general one), and Profiles every named one
+	Profile       store.Profile
+	Profiles      []profileRow
+	GeneralPhotos int // photos judged for the general taste
+	RaterProfiles []raterProfileRow
+	KnownRaters   []string // everyone who has judged a photo, or has an account
+	Models        []modelRow
+	Feedback      store.FeedbackSummary
+	People        int
+	Named, Auto   int
+	Settings      store.Settings
+	MinThreshold  int
+	MaxThreshold  int
+	MinMargin     int
+	MaxMargin     int
+	Job           *modelJob
+	Checked       *feedbackChecked
+	Faces         []suspectFaceView
+	FacesMore     int // suspects beyond those shown
+	Judgements    []suspectJudgementView
+	Conflicts     []conflictView
+	Excluded      []excludedView
+	Raters        []store.ExcludedRater
+	Done          string
 	// the file of category prompts, in the data folder (wherever --data
 	// put it)
 	Categories string
 }
 
 const suspectsShown = 40
+
+// generalTitle is what the general taste is called on pages.
+const generalTitle = "General"
+
+// profileTitle is a profile's title, by its name in the store.
+func profileTitle(ps []store.Profile, name string) string {
+	if name == "" {
+		return generalTitle
+	}
+	for _, p := range ps {
+		if p.Name == name {
+			return p.Title
+		}
+	}
+	return name
+}
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	st := s.cat.Store
@@ -120,13 +158,68 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		MinThreshold: store.MinMatchThreshold, MaxThreshold: store.MaxMatchThreshold,
 		MinMargin: store.MinMatchMargin, MaxMargin: store.MaxMatchMargin,
 		Categories: filepath.Join(s.cat.Layout.Dir, "categories.txt")}
-	ms, err := st.AestheticModels()
+	// the taste the aesthetic part is about
+	d.Profile = store.Profile{Title: generalTitle}
+	profiles, err := st.Profiles()
+	errs.note("aesthetic profiles", err)
+	if name := store.ProfileKey(r.URL.Query().Get("profile")); name != "" {
+		p, err := st.Profile(name)
+		if err != nil || p == nil {
+			s.notFound(w, r, "There is no aesthetic profile of that name (it may have been removed).")
+			return
+		}
+		d.Profile = *p
+	}
+	in := d.Profile.Name
+	assigned, err := st.RaterProfiles()
+	errs.note("raters' profiles", err)
+	var titles []store.Profile
+	titles = append(titles, profiles...)
+	for _, a := range assigned {
+		d.RaterProfiles = append(d.RaterProfiles, raterProfileRow{RaterProfile: a, Title: profileTitle(titles, a.Profile)})
+	}
+	for _, p := range profiles {
+		row := profileRow{Profile: p}
+		sum, err := st.ProfileFeedbackSummary(p.Name)
+		errs.note("feedback", err)
+		row.Photos = sum.Photos
+		for _, a := range assigned {
+			if a.Profile == p.Name {
+				row.Raters = append(row.Raters, a.Rater)
+			}
+		}
+		d.Profiles = append(d.Profiles, row)
+	}
+	// whose ratings can be sent to a profile: everyone who has judged a
+	// photo, and every account
+	known := map[string]bool{}
+	raters, err := st.Raters()
+	errs.note("raters", err)
+	users, err := st.Users()
+	errs.note("accounts", err)
+	for _, u := range users {
+		raters = append(raters, u.Name)
+	}
+	for _, name := range raters {
+		if !known[name] {
+			known[name] = true
+			d.KnownRaters = append(d.KnownRaters, name)
+		}
+	}
+	slices.Sort(d.KnownRaters)
+	ms, err := st.ProfileModels(in)
 	errs.note("aesthetic models", err)
 	for _, m := range ms {
 		d.Models = append(d.Models, modelRow{AestheticModel: m, Note: modelNote(m)})
 	}
-	d.Feedback, err = st.FeedbackSummary()
+	d.Feedback, err = st.ProfileFeedbackSummary(in)
 	errs.note("feedback", err)
+	d.GeneralPhotos = d.Feedback.Photos
+	if in != "" {
+		general, err := st.FeedbackSummary()
+		errs.note("feedback", err)
+		d.GeneralPhotos = general.Photos
+	}
 	people, err := st.People()
 	errs.note("people", err)
 	d.People = len(people)
@@ -142,6 +235,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		d.Job = &j
 	}
 	d.Checked = s.feedbackChecked
+	if in != "" {
+		d.Checked = s.profileChecked[in]
+	}
 	s.mmu.Unlock()
 	// faces that may be misnamed, as the labels are now (the catalogue
 	// keeps the list while nothing it is made from has changed: working it
@@ -188,7 +284,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			pids = append(pids, c.PhotoID)
 		}
 	}
-	excluded, err := st.ExcludedFeedback(100)
+	excluded, err := st.ExcludedProfileFeedback(in, 100)
 	errs.note("judgements left out", err)
 	for _, f := range excluded {
 		pids = append(pids, f.PhotoID)
@@ -205,7 +301,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	for _, f := range excluded {
 		d.Excluded = append(d.Excluded, excludedView{Feedback: f, Photo: photos[f.PhotoID]})
 	}
-	d.Raters, err = st.ExcludedRaters()
+	d.Raters, err = st.ExcludedProfileRaters(in)
 	errs.note("raters left out", err)
 	w.Header().Set("Cache-Control", "no-store")
 	s.render(w, r, "models", &page{Title: "Models", Nav: "models", Error: errs.String(), Data: d})
@@ -297,8 +393,14 @@ func modelsForm(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// modelsDone shows the Models page again, about the profile the form was
+// for, saying what was done.
 func modelsDone(w http.ResponseWriter, r *http.Request, done string) {
-	http.Redirect(w, r, "/admin/models?done="+done, http.StatusSeeOther)
+	q := url.Values{"done": {done}}
+	if p := store.ProfileKey(strings.TrimSpace(r.PostFormValue("profile"))); p != "" {
+		q.Set("profile", p)
+	}
+	http.Redirect(w, r, "/admin/models?"+q.Encode(), http.StatusSeeOther)
 }
 
 // trainText says what a training run found, line by line.
@@ -321,8 +423,84 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 	who := rater(r)
 	var err error
 	done := ""
+	// the profile the form is about ("": the general taste)
+	in := store.ProfileKey(strings.TrimSpace(r.PostFormValue("profile")))
+	title := generalTitle
+	if in != "" {
+		p, e := st.Profile(in)
+		if e != nil || p == nil {
+			http.Error(w, cmp.Or(e, fmt.Errorf("%w %q: load the Models page again", store.ErrNoProfile, in)).Error(), http.StatusBadRequest)
+			return
+		}
+		title = p.Title
+	}
 	switch r.PathValue("action") {
+	case "profile-add":
+		// refused here what can be, so the page says so at once
+		name := store.ProfileName(r.PostFormValue("title"))
+		if p, e := st.Profile(name); e != nil || p != nil {
+			err = cmp.Or(e, fmt.Errorf("%w called %s", store.ErrProfileExists, name))
+			break
+		}
+		if name == "" || name == store.GeneralProfile {
+			err = errors.New("give the profile a name of its own, with a letter or a digit in it (General is the general taste)")
+			break
+		}
+		given := r.PostFormValue("title")
+		// under the index lock: an index run scores new photos for the
+		// profiles there were when it started
+		err = s.startModelJob("Adding an aesthetic profile", true, func() ([]string, error) {
+			p, err := indexer.CreateProfile(st, given, who)
+			if err != nil {
+				return nil, err
+			}
+			s.mmu.Lock()
+			delete(s.profileChecked, p.Name) // a check of a profile of that name removed since
+			s.mmu.Unlock()
+			log.Printf("%s added the aesthetic profile %s", who, p.Name)
+			return []string{fmt.Sprintf("Added %s. Its blend starts as the general one, so its scores start as the general scores.", p.Title)}, nil
+		})
+		done = "started"
+	case "profile-remove":
+		if in == "" {
+			err = errors.New("the general taste is not a profile to remove")
+			break
+		}
+		if err = st.RemoveProfile(in); err != nil {
+			break
+		}
+		s.mmu.Lock()
+		delete(s.profileChecked, in)
+		s.mmu.Unlock()
+		log.Printf("%s removed the aesthetic profile %s", who, in)
+		http.Redirect(w, r, "/admin/models?done=profile-removed", http.StatusSeeOther)
+		return
+	case "rater-profile":
+		// whose ratings go where from now on, and with "move" those they
+		// gave for the profile they rated for until now
+		name := strings.TrimSpace(r.PostFormValue("rater"))
+		to := store.ProfileKey(strings.TrimSpace(r.PostFormValue("to")))
+		from, e := st.RaterProfile(name)
+		if e != nil {
+			err = e
+			break
+		}
+		if err = st.SetRaterProfile(name, to, who); err != nil {
+			break
+		}
+		moved := 0
+		if r.PostFormValue("move") == "1" {
+			if moved, err = st.MoveFeedback(name, from, to); err != nil {
+				break
+			}
+		}
+		log.Printf("%s: %s's ratings go to the profile %q from now on (%d photos' judgements moved from %q)", who, name, to, moved, from)
+		done = "assigned"
 	case "evaluate", "train":
+		if in != "" {
+			err = errors.New("Evaluate and Train fit the general taste's model")
+			break
+		}
 		train := r.PathValue("action") == "train"
 		force := r.PostFormValue("force") == "1"
 		kind := "Evaluating a new aesthetic model"
@@ -367,7 +545,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		done = "started"
 	case "blend":
 		weights := map[string]float64{}
-		ms, e := st.AestheticModels()
+		ms, e := st.ProfileModels(in)
 		if e != nil {
 			err = e
 			break
@@ -390,21 +568,31 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("at least one aesthetic model must stay in the blend")
 			break
 		}
-		err = s.startModelJob("Changing the aesthetic blend", true, func() ([]string, error) {
-			if err := indexer.Activate(st, weights); err != nil {
+		kind, said := "Changing the aesthetic blend", "Blend set; every photo's aesthetic score was worked out again."
+		if in != "" {
+			kind = "Changing the blend of " + title
+			said = fmt.Sprintf("Blend set; every photo's score in %s was worked out again.", title)
+		}
+		err = s.startModelJob(kind, true, func() ([]string, error) {
+			if err := indexer.ActivateProfile(st, in, weights); err != nil {
 				return nil, err
 			}
-			log.Printf("%s set the aesthetic blend: %v", who, weights)
-			return []string{"Blend set; every photo's aesthetic score was worked out again."}, nil
+			log.Printf("%s set the aesthetic blend (profile %q): %v", who, in, weights)
+			return []string{said}, nil
 		})
 		done = "started"
 	case "check":
-		err = s.startModelJob("Checking the aesthetic feedback", false, func() ([]string, error) {
-			fb, embs, err := st.LatestFeedback("")
+		kind := "Checking the aesthetic feedback"
+		if in != "" {
+			kind = "Checking the feedback for " + title
+		}
+		err = s.startModelJob(kind, false, func() ([]string, error) {
+			// the profile's own judgements, against its own blend
+			fb, embs, err := st.LatestProfileFeedback(in, "")
 			if err != nil {
 				return nil, err
 			}
-			active, err := indexer.ActiveAesthetics(st)
+			active, err := indexer.ProfileAesthetics(st, in)
 			if err != nil {
 				return nil, err
 			}
@@ -413,7 +601,14 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 			s.mmu.Lock()
-			s.feedbackChecked = &feedbackChecked{At: time.Now(), Check: c}
+			if in == "" {
+				s.feedbackChecked = &feedbackChecked{At: time.Now(), Check: c}
+			} else {
+				if s.profileChecked == nil {
+					s.profileChecked = map[string]*feedbackChecked{}
+				}
+				s.profileChecked[in] = &feedbackChecked{At: time.Now(), Check: c}
+			}
 			s.mmu.Unlock()
 			hurts, differ := 0, 0
 			for _, rc := range c.Raters {
@@ -443,7 +638,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		raterName := strings.TrimSpace(r.PostFormValue("rater"))
 		if r.PathValue("action") == "exclude" {
 			if raterName != "" {
-				err = st.ExcludeRater(raterName, who)
+				err = st.ExcludeProfileRater(in, raterName, who)
 			} else {
 				_, err = st.ExcludeFeedback(ids, who)
 			}
@@ -456,7 +651,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			if raterName != "" {
-				err = st.IncludeRater(raterName)
+				err = st.IncludeProfileRater(in, raterName)
 			} else {
 				_, err = st.IncludeFeedback(ids)
 			}
@@ -469,7 +664,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err == nil {
-			log.Printf("%s %sd aesthetic feedback (ids %v, rater %q)", who, r.PathValue("action"), ids, raterName)
+			log.Printf("%s %sd aesthetic feedback (ids %v, rater %q, profile %q)", who, r.PathValue("action"), ids, raterName, in)
 		}
 	case "match-settings":
 		v := st.GetSettings()

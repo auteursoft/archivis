@@ -1748,11 +1748,62 @@ about 30 s per million photos to score them with the new model. The web interfac
 is no need to restart it. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
 trains on one person's judgements only (also those of a rater left out
-of everyone's training, below). `train` and `use` wait for a running index to finish (they say so;
+of everyone's training, below; with [profiles](#profiles-more-than-one-taste),
+those they gave for the general taste). `train` and `use` wait for a running index to finish (they say so;
 `train --dry-run` works meanwhile), since the indexer would keep scoring
 new photos with the previous models. To go back to an earlier model:
 `archivis aesthetic use eva-ridge`. IDs can be shortened to any unique
 prefix.
+
+### Profiles: more than one taste
+
+"Aesthetic" means one thing to a photojournalist and another to a
+magazine's picture editor. A **profile** is a named taste beside the
+general one. Each profile has:
+
+- its own blend of the aesthetic models. It starts as a copy of the
+  general blend, so a new profile scores photos as the general taste does
+  until its blend is changed;
+- its own score for every photo, kept beside the general score and shown
+  under it on the photo's page. New photos are scored for every profile as
+  they are indexed, and a change of blend scores every photo again from
+  its stored embedding;
+- its own judgements. A rating or verdict is given for one profile, and
+  each profile is checked, and has judgements left out, by itself.
+
+```sh
+archivis aesthetic profile add Photojournalism                 # named photojournalism from then on
+archivis aesthetic profile assign pat photojournalism --move   # pat's ratings go there, with those pat gave before
+archivis aesthetic profiles                                    # each profile's blend, judgements and raters
+archivis aesthetic suspects --profile photojournalism          # check that profile's judgements, among themselves
+archivis aesthetic use --profile photojournalism ID[=WEIGHT]...
+```
+
+Which profile a judgement belongs to is said in two ways:
+
+- **By rater.** `profile assign RATER PROFILE` (or the Models page) sends
+  everything that person rates from then on to the profile. `--move` takes
+  there what they gave until now, judgements left out of training left out
+  still. `profile assign RATER general` sends their ratings back to the
+  general taste.
+- **By choice.** Once there is a profile, the photo page asks *Judging
+  for*, with the rater's own profile chosen. A verdict (too low, about
+  right, too high) is about the score of the profile chosen. One person
+  can rate the same photo for two profiles; each keeps its own.
+
+A profile is a group whose taste differs on purpose. So a photojournalist
+rating for the photojournalism profile is no longer found to pull the
+general taste the wrong way: `aesthetic suspects` and **Check the
+feedback** compare the judgements given for one profile with each other,
+against that profile's blend. `exclude --rater NAME --profile PROFILE`
+leaves a rater out of that profile alone, and `excluded --profile PROFILE`
+lists what is left out of it. `aesthetic train` fits the general taste's
+model, from the judgements given for the general taste: judgements given
+for a profile no longer pull it.
+
+`profile add` waits for a running index, as `use` does. `profile remove
+NAME` removes a profile no judgement was given for; one with judgements
+stays until they are sent elsewhere.
 
 ### The Models page
 
@@ -1765,7 +1816,12 @@ which do not, and does the above from the browser.
   - the blend, where you tick models in or out and set their weights
     (going back is ticking the earlier ones again);
   - **Evaluate** (a dry run), **Train** (adds the model if it is clearly
-    better, or always with the box ticked) and **Check the feedback**.
+    better, or always with the box ticked) and **Check the feedback**;
+  - **Profiles**: add one, say whose ratings are given for it (and move
+    there the ones they gave until now), and remove one no judgement was
+    given for. With profiles, links at the top of this part switch it
+    between the general taste and each profile: the blend, the feedback,
+    the check and what is left out are then that profile's own.
 - **People**, whose auto-labelling learns from faces named by hand:
   - how many faces are named and how many are labelled automatically;
   - the two match settings: how alike a face must be (45% by default),

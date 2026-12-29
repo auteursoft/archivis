@@ -3,6 +3,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -23,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,8 +68,9 @@ type Server struct {
 	matchMu sync.Mutex // one match from the People page at a time (matchFaces)
 
 	mmu             sync.Mutex
-	modelJob        *modelJob        // the last model job (Models page)
-	feedbackChecked *feedbackChecked // the last check of the aesthetic feedback
+	modelJob        *modelJob                   // the last model job (Models page)
+	feedbackChecked *feedbackChecked            // the last check of the aesthetic feedback (the general taste's)
+	profileChecked  map[string]*feedbackChecked // and of each profile's, by profile
 
 	hasUsers           atomic.Bool
 	ipLimit, nameLimit *auth.Limiter
@@ -841,9 +844,15 @@ type photoData struct {
 	Stack   []catalog.PhotoHit // the other frames of its stack of near-identical burst frames
 	Metrics []metricRow
 	Cast    string
-	// Feedback is this viewer's latest judgement of the aesthetic score.
+	// Feedback is this viewer's latest judgement of the aesthetic score,
+	// for the profile their judgements are given for.
 	Feedback *store.Feedback
-	Slow     bool // its file is in slow storage (moved there on a flag)
+	// Tastes, when the catalogue has aesthetic profiles: the general taste
+	// and each profile, to choose which one a judgement is for
+	Tastes []tasteChoice
+	// Shown is the score a verdict would be about: the chosen taste's
+	Shown sql.NullFloat64
+	Slow  bool // its file is in slow storage (moved there on a flag)
 	// what the file says about itself (nil: not read yet)
 	File *store.FileMeta
 	// SidecarsOn: names given here are written into sidecars; Sidecar:
@@ -865,6 +874,23 @@ type photoData struct {
 	// may see that do
 	MySets    []setChoice
 	OtherSets []store.Set
+}
+
+// tasteChoice is a taste (the general one, or a profile) a photo can be
+// judged for.
+type tasteChoice struct {
+	Name, Title string          // Name as forms give it: "general" for the general taste
+	Score       sql.NullFloat64 // its score of the photo
+	Selected    bool            // the one the viewer's judgements are given for
+	Said        string          // what the viewer said of the photo for it ("": nothing yet)
+}
+
+// saidText is a judgement in the words the photo page uses.
+func saidText(f store.Feedback) string {
+	if f.Rating.Valid {
+		return fmt.Sprintf("%.0f / 10", f.Rating.Float64)
+	}
+	return map[string]string{"agree": "about right", "high": "too high", "low": "too low"}[f.Verdict]
 }
 
 type setChoice struct {
@@ -990,8 +1016,49 @@ func (s *Server) handlePhoto(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	d.Feedback, err = s.cat.Store.PhotoFeedback(id, rater(r))
+	// what the viewer said of it, for each taste; and with profiles, the
+	// choice of the one to judge it for: the one set for them, to begin with
+	who := rater(r)
+	saidBy, err := s.cat.Store.PhotoFeedbacks(id, who)
 	errs.note("your rating", err)
+	profiles, err := s.cat.Store.Profiles()
+	errs.note("aesthetic profiles", err)
+	mine := ""
+	d.Shown = ph.Aesthetic
+	if len(profiles) > 0 {
+		mine, err = s.cat.Store.RaterProfile(who)
+		errs.note("your profile", err)
+		scores, err := s.cat.Store.ProfileScores(id)
+		errs.note("profile scores", err)
+		d.Tastes = []tasteChoice{{Name: store.GeneralProfile, Title: generalTitle, Score: ph.Aesthetic, Selected: mine == ""}}
+		if f, ok := saidBy[""]; ok {
+			d.Tastes[0].Said = saidText(f)
+		}
+		for _, pr := range profiles {
+			c := tasteChoice{Name: pr.Name, Title: pr.Title, Selected: mine == pr.Name}
+			if v, ok := scores[pr.Name]; ok {
+				c.Score = sql.NullFloat64{Float64: v, Valid: true}
+				at := len(d.Metrics)
+				for i, m := range d.Metrics { // under Aesthetic, and the profiles before it
+					if m.Name == "Aesthetic" || strings.HasPrefix(m.Name, "Aesthetic: ") {
+						at = i + 1
+					}
+				}
+				d.Metrics = slices.Insert(d.Metrics, at, metricRow{"Aesthetic: " + pr.Title, fmt.Sprintf("%.1f / 10", v),
+					"the " + pr.Title + " profile's score: its own blend of the aesthetic models", ml.AestheticPercent(v) / 100})
+			}
+			if f, ok := saidBy[pr.Name]; ok {
+				c.Said = saidText(f)
+			}
+			if c.Selected {
+				d.Shown = c.Score
+			}
+			d.Tastes = append(d.Tastes, c)
+		}
+	}
+	if f, ok := saidBy[mine]; ok {
+		d.Feedback = &f
+	}
 	p := &page{Title: filepath.Base(ph.Path), Nav: "browse", Data: d, Error: errs.String()}
 	p.People, _ = s.cat.Store.People()
 	s.render(w, r, "photo", p)
@@ -1031,12 +1098,15 @@ func rater(r *http.Request) string {
 // apiAestheticFeedback records a viewer's judgement of a photo's aesthetic
 // score: {"rating": 1-10} and/or {"verdict": "agree"|"high"|"low"}. It is
 // kept, with the score shown and the models behind it, to train future
-// aesthetic models (archivis aesthetic train).
+// aesthetic models (archivis aesthetic train). With "profile" it is given
+// for that aesthetic profile ("general": the general taste); without, for
+// the profile set for the viewer. A verdict is about that profile's score.
 func (s *Server) apiAestheticFeedback(w http.ResponseWriter, r *http.Request) {
 	id, _ := idParam(r, "id")
 	var req struct {
 		Rating  *float64 `json:"rating"`
 		Verdict string   `json:"verdict"`
+		Profile *string  `json:"profile"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		jsonErr(w, err)
@@ -1057,12 +1127,29 @@ func (s *Server) apiAestheticFeedback(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Rating = sql.NullFloat64{Float64: *req.Rating, Valid: true}
 	}
-	if f.Verdict != "" && !ph.Aesthetic.Valid {
+	// the profile it is for: as chosen, else the one set for the rater
+	if req.Profile != nil {
+		f.Profile = store.ProfileKey(strings.TrimSpace(*req.Profile))
+	} else if f.Profile, err = s.cat.Store.RaterProfile(f.Rater); err != nil {
+		jsonErr(w, err)
+		return
+	}
+	shown := ph.Aesthetic
+	if f.Profile != "" {
+		scores, err := s.cat.Store.ProfileScores(id)
+		if err != nil {
+			jsonErr(w, err)
+			return
+		}
+		v, ok := scores[f.Profile]
+		shown = sql.NullFloat64{Float64: v, Valid: ok}
+	}
+	if f.Verdict != "" && !shown.Valid {
 		jsonErr(w, fmt.Errorf("this photo has no aesthetic score to judge; rate it instead"))
 		return
 	}
-	f.Shown = ph.Aesthetic.Float64
-	if active, err := indexer.ActiveAesthetics(s.cat.Store); err == nil {
+	f.Shown = shown.Float64
+	if active, err := indexer.ProfileAesthetics(s.cat.Store, f.Profile); err == nil {
 		f.Models = indexer.DescribeBlend(active)
 	}
 	fid, err := s.cat.Store.AddFeedback(f)
@@ -1070,7 +1157,7 @@ func (s *Server) apiAestheticFeedback(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "id": fid})
+	writeJSON(w, map[string]any{"ok": true, "id": fid, "profile": cmp.Or(f.Profile, store.GeneralProfile)})
 }
 
 func metricsFor(p *store.Photo, cast string) []metricRow {

@@ -631,3 +631,28 @@ func TestSearchLeavesMemesOut(t *testing.T) {
 		}
 	}
 }
+
+// Opening a catalogue loads its aesthetic profiles' blends, so that an
+// index run scores new photos for each profile too.
+func TestOpenLoadsProfileBlends(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Eng.Profiles) != 0 {
+		t.Fatalf("profiles in a new catalogue: %+v", c.Eng.Profiles)
+	}
+	if _, err := indexer.CreateProfile(c.Store, "Photojournalism", "root"); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if c, err = Open(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ps := c.Eng.Profiles
+	if len(ps) != 1 || ps[0].Name != "photojournalism" || len(ps[0].Models) != 1 || ps[0].Models[0].ID != ml.BuiltinAestheticID {
+		t.Fatalf("profiles loaded: %+v", ps)
+	}
+}

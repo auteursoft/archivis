@@ -29,8 +29,12 @@ type Engines struct {
 	// Aesthetics are the catalogue's active aesthetic models (set by
 	// catalog.Open from the catalogue).
 	Aesthetics []AestheticModel
-	Tagger     *Tagger
-	Sources    *Sources // tells memes and screenshots (needs the CLIP text model)
+	// Profiles are the blends of the catalogue's aesthetic profiles (set
+	// by catalog.Open from the catalogue): a photo is scored for each as
+	// it is indexed
+	Profiles []ProfileBlend
+	Tagger   *Tagger
+	Sources  *Sources // tells memes and screenshots (needs the CLIP text model)
 	// MUSIQ scores technical quality as people see it, blended into the
 	// technical score (quality.RateWith); without it, the measurements
 	// alone (quality.Rate)
@@ -206,7 +210,7 @@ func AnalyzeImage(d *imageio.Decoded, eng *Engines) (*Analysis, error) {
 		}
 		a.CLIP = e
 		p.CLIP = vindex.EncodeF16(e)
-		a.Result.AestheticScores, p.Aesthetic = ScoreAesthetic(eng.Aesthetics, e)
+		a.Result.AestheticScores, p.Aesthetic, a.Result.ProfileScores = ScoreProfiles(eng.Aesthetics, eng.Profiles, e)
 		a.Result.Tags = eng.Tagger.Tags(e)
 	}
 	p.Source = eng.Sources.Of(d.Meta.Make != "" || d.Meta.Model != "", a.CLIP) // the photo's metadata is filled in later: read it here

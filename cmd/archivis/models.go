@@ -77,6 +77,37 @@ func modelsReport(st *store.Store, w io.Writer) error {
 	fmt.Fprintln(w, "  drift:   archivis aesthetic suspects             (judgements and raters that pull it the wrong way)")
 	fmt.Fprintln(w, "           archivis aesthetic exclude ID... | --rater NAME, then train again")
 	fmt.Fprintln(w, "  blend:   archivis aesthetic models, archivis aesthetic use ID[=WEIGHT]...")
+	// the profiles: tastes of their own beside the general one
+	profiles, err := st.Profiles()
+	if err != nil {
+		return err
+	}
+	for _, p := range profiles {
+		sum, err := st.ProfileFeedbackSummary(p.Name)
+		if err != nil {
+			return err
+		}
+		var raters []string
+		for _, r := range sum.Raters {
+			x := fmt.Sprintf("%s %d", r.Rater, r.Photos)
+			if r.Excluded {
+				x += " (left out)"
+			}
+			raters = append(raters, x)
+		}
+		fmt.Fprintf(w, "  profile %s: %d photos judged", p.Name, sum.Photos)
+		if len(raters) > 0 {
+			fmt.Fprintf(w, " (%s)", strings.Join(raters, ", "))
+		}
+		if sum.Excluded > 0 {
+			fmt.Fprintf(w, "; %d judgements left out", sum.Excluded)
+		}
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintln(w, "  profiles: archivis aesthetic profiles            (more than one taste: photojournalism, magazine)")
+	if len(profiles) > 0 {
+		fmt.Fprintln(w, "           add --profile NAME to models, use, suspects, exclude, include, excluded")
+	}
 	labels, err := st.AllManualLabels()
 	if err != nil {
 		return err
