@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"html"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -326,5 +327,21 @@ func TestHelpIsADisclosure(t *testing.T) {
 		if body := get(t, s.Handler(), page); strings.Contains(body, `role="tooltip"`) {
 			t.Errorf("%s has a tooltip", page)
 		}
+	}
+}
+
+// The help's script, run against a stand-in page (testdata/help_script.js):
+// hover, keyboard focus, Enter, Space, Escape, a tap, a second tap under
+// the pointer and a click elsewhere each leave the text open or closed as
+// they should, with aria-expanded and the focus to match. It needs node,
+// and is skipped where there is none.
+func TestHelpScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed: the help script's states are not checked")
+	}
+	out, err := exec.Command(node, "testdata/help_script.js", "static/app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("the help script: %v\n%s", err, out)
 	}
 }

@@ -275,21 +275,20 @@
       h.classList.add("open");
       sync();
     };
-    // shut from the keyboard: the focus stays on (or comes back to) the marker
+    // shut: closed though the pointer is over it or it has the focus, until
+    // the pointer comes back or the focus leaves. The focus stays on (or
+    // comes back to) the marker.
     const shut = () => {
       h.classList.remove("open");
       h.classList.add("shut");
       if (h.contains(document.activeElement) && document.activeElement !== mark) mark.focus();
       sync();
     };
+    // a tap or click opens it and a second one closes it, also with the
+    // pointer still over it (a touch screen keeps "hovering" after a tap)
     mark.addEventListener("click", () => {
-      if (h.classList.contains("open")) {
-        h.classList.remove("open");
-        mark.blur(); // a pointer: nothing keeps it open but the pointer over it
-        sync();
-      } else {
-        open();
-      }
+      if (h.classList.contains("open")) shut();
+      else open();
     });
     mark.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
@@ -319,10 +318,13 @@
     helps.push({ h, sync });
     sync();
   });
+  // a click elsewhere closes one that was opened, also if the focus stays
+  // on its marker (then it is shut until the focus leaves)
   document.addEventListener("click", (e) => {
     helps.forEach(({ h, sync }) => {
-      if (!h.classList.contains("open") || h.contains(e.target)) return;
+      if (h.contains(e.target)) return;
       h.classList.remove("open");
+      if (h.contains(document.activeElement)) h.classList.add("shut");
       sync();
     });
   });
