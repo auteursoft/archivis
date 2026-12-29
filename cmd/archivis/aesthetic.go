@@ -250,7 +250,7 @@ Also on the web interface's Models page.`)
 				return err
 			}
 			if in != "" {
-				fmt.Printf("%sd every judgement %s gave for the profile %s\n", pos[0], *rater, in)
+				fmt.Printf("%sd every judgement %s gave for the profile %s; train again for its model to follow (archivis aesthetic train%s)\n", pos[0], *rater, in, also)
 				return nil
 			}
 			fmt.Printf("%sd every judgement of %s; train again for the model to follow (archivis aesthetic train)\n", pos[0], *rater)
@@ -293,7 +293,11 @@ Also on the web interface's Models page.`)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train%s)\n", pos[0], n, also)
+		if in != "" {
+			fmt.Printf("%sd %d judgements given for the profile %s; train again for its model to follow (archivis aesthetic train%s)\n", pos[0], n, in, also)
+			return nil
+		}
+		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train)\n", pos[0], n)
 		return nil
 	case "excluded":
 		rs, err := st.ExcludedProfileRaters(in)
