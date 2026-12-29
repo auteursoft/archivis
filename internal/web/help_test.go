@@ -339,7 +339,8 @@ func TestHelpFitsANarrowScreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	css := string(b)
+	// (a Windows checkout can end the stylesheet's lines its own way)
+	css := strings.ReplaceAll(string(b), "\r\n", "\n")
 	wide := strings.Index(css, ".help.badges .helptext { left: auto; right: 0; }")
 	at := strings.Index(css, "@media (max-width: 800px) {\n  .filters { position: relative; }")
 	if wide < 0 || at < wide {
