@@ -125,6 +125,7 @@ func (s *Server) handleSet(w http.ResponseWriter, r *http.Request) {
 	if !r.URL.Query().Has("source") {
 		p.Params["source"] = "all" // the form shows what the page shows
 	}
+	p.Params["source_default"] = "all" // and that is no filter set (filtersSet)
 	p.Params["reset"] = path
 	d := &setData{Set: *x, CanEdit: v.CanEdit(x), Mine: v.Owns(x), Unowned: v.Unowned(x),
 		Edit: r.URL.Query().Get("edit") == "1"}

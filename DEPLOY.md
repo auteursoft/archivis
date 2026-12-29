@@ -1161,6 +1161,11 @@ filtered list opens filtered, and its subfolders are narrowed the same way.
 The way back (the "Albums" link and the folders above) returns to the
 filtered list, even after you change or clear the filters inside the album.
 
+**Sort, and the filters under Advanced.** On Photos, Albums, Bursts,
+Duplicates and set pages the form shows **Sort** alone. The filters are
+under **Advanced**. It opens by itself while any filter is set, so a filter
+at work is never hidden, and says how many are set.
+
 ### Stars
 
 Star a photo you like with the star on its card, or beside its path on the

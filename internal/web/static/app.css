@@ -35,6 +35,13 @@ input[type=search], input[type=text], input[type=number], input:not([type]), sel
 .filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
 .filters label { display: flex; flex-direction: column; font-size: 11px; color: var(--muted); gap: 3px; }
 .filters input[type=number] { width: 5.5em; }
+/* Sort shows alone; the filters are under Advanced, which takes the form's width when open */
+.filters .advanced[open] { flex-basis: 100%; }
+.filters .advanced summary { font-size: 13px; user-select: none; }
+.filters .advanced summary::after { content: " ▸"; }
+.filters .advanced[open] summary::after { content: " ▾"; }
+.filters .advanced summary .set { color: var(--accent); font-weight: 600; margin-left: 4px; }
+.filters .advanced .more { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; margin-top: 10px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
 .card { position: relative; display: block; aspect-ratio: 1; background: var(--panel); border-radius: 8px; overflow: hidden; box-shadow: var(--shadow); }
 .card img { width: 100%; height: 100%; object-fit: cover; display: block; }
