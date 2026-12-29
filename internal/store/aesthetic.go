@@ -329,6 +329,9 @@ type Feedback struct {
 	// set when it was left out of training, and by whom
 	ExcludedAt int64
 	ExcludedBy string
+	// Profile is the aesthetic profile it was given for ("": the general
+	// taste): each profile trains on its own judgements
+	Profile string
 }
 
 // Verdicts accepted in feedback.
@@ -348,40 +351,69 @@ func (s *Store) AddFeedback(f Feedback) (int64, error) {
 	if f.CreatedAt == 0 {
 		f.CreatedAt = time.Now().Unix()
 	}
-	res, err := s.DB.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at)
-		SELECT id, ?, ?, ?, ?, ?, ? FROM photos WHERE id = ?`,
-		f.Rater, f.Rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt, f.PhotoID)
+	// One transaction: that the profile exists and the saving are one step,
+	// so a profile removed at the same moment either has this judgement
+	// (and stays, RemoveProfile refusing) or refuses it.
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if f.Profile != "" {
+		if ok, err := hasProfile(tx, f.Profile); err != nil {
+			return 0, err
+		} else if !ok {
+			return 0, fmt.Errorf("%w %q", ErrNoProfile, f.Profile)
+		}
+	}
+	res, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at, profile)
+		SELECT id, ?, ?, ?, ?, ?, ?, ? FROM photos WHERE id = ?`,
+		f.Rater, f.Rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt, f.Profile, f.PhotoID)
 	if err != nil {
 		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrNoPhoto
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // ErrNoPhoto is returned when a photo id does not exist.
 var ErrNoPhoto = errors.New("no such photo")
 
-// LatestFeedback returns each rater's judgement of each photo that still
-// has a CLIP embedding, with that embedding: their latest rating, or if
-// they never rated it, their latest verdict (a rating says more than a
-// verdict, so a later "about right" does not override it). Rater "" means
-// all raters. Judgements left out of training one by one (ExcludeFeedback)
-// are not returned; nor, for all raters, are those of a rater left out
-// (ExcludeRater). Asked for by name, such a rater's are: they are left out
-// of the shared model, and can still have a model of their own.
+// LatestFeedback returns the judgements the general taste trains on (see
+// LatestProfileFeedback).
 func (s *Store) LatestFeedback(rater string) ([]Feedback, [][]byte, error) {
+	return s.LatestProfileFeedback("", rater)
+}
+
+// LatestProfileFeedback returns each rater's judgement, for a profile ("":
+// the general taste), of each photo that still has a CLIP embedding, with
+// that embedding: their latest rating for the profile, or if they never
+// rated it for it, their latest verdict (a rating says more than a
+// verdict, so a later "about right" does not override it). What a rater
+// said of a photo for another profile is that profile's. Rater "" means
+// all raters. Judgements left out of training one by one (ExcludeFeedback)
+// are not returned; nor, for all raters, are those of a rater left out of
+// the profile (ExcludeProfileRater). Asked for by name, such a rater's
+// are: they are left out of the shared model, and can still have a model
+// of their own.
+func (s *Store) LatestProfileFeedback(profile, rater string) ([]Feedback, [][]byte, error) {
 	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
-		COALESCE(f.models, ''), f.created_at, c.clip
+		COALESCE(f.models, ''), f.created_at, f.profile, c.clip
 		FROM aesthetic_feedback f JOIN photo_clip c ON c.photo_id = f.photo_id
-		WHERE CASE WHEN ? = '' THEN f.rater NOT IN (SELECT rater FROM feedback_excluded_raters) ELSE f.rater = ? END
+		WHERE f.profile = ?
+		AND CASE WHEN ? = '' THEN f.rater NOT IN (SELECT rater FROM feedback_excluded_raters WHERE profile = f.profile) ELSE f.rater = ? END
 		AND f.excluded_at = 0 AND f.id = COALESCE(
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL AND g.excluded_at = 0),
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile AND g.rating IS NOT NULL AND g.excluded_at = 0),
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at = 0))
-		ORDER BY f.id`, rater, rater)
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile AND g.excluded_at = 0))
+		ORDER BY f.id`, profile, rater, rater)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -391,7 +423,7 @@ func (s *Store) LatestFeedback(rater string) ([]Feedback, [][]byte, error) {
 	for rows.Next() {
 		var f Feedback
 		var b []byte
-		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &b); err != nil {
+		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.Profile, &b); err != nil {
 			return nil, nil, err
 		}
 		out = append(out, f)
@@ -400,12 +432,13 @@ func (s *Store) LatestFeedback(rater string) ([]Feedback, [][]byte, error) {
 	return out, embs, rows.Err()
 }
 
-// PhotoFeedback returns a rater's latest judgement of a photo, if any.
+// PhotoFeedback returns a rater's latest judgement of a photo, if any,
+// whichever profile it was given for.
 func (s *Store) PhotoFeedback(photoID int64, rater string) (*Feedback, error) {
 	var f Feedback
-	err := s.DB.QueryRow(`SELECT id, photo_id, rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at
+	err := s.DB.QueryRow(`SELECT id, photo_id, rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at, profile
 		FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? ORDER BY id DESC LIMIT 1`, photoID, rater).
-		Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt)
+		Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.Profile)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -413,6 +446,27 @@ func (s *Store) PhotoFeedback(photoID int64, rater string) (*Feedback, error) {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// PhotoFeedbacks returns a rater's latest judgement of a photo for each
+// profile they judged it for, by profile ("": the general taste).
+func (s *Store) PhotoFeedbacks(photoID int64, rater string) (map[string]Feedback, error) {
+	rows, err := s.DB.Query(`SELECT id, photo_id, rater, rating, COALESCE(verdict, ''), COALESCE(shown, 0), COALESCE(models, ''), created_at, profile
+		FROM aesthetic_feedback f WHERE photo_id = ? AND rater = ? AND id = (SELECT MAX(g.id) FROM aesthetic_feedback g
+			WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile)`, photoID, rater)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Feedback{}
+	for rows.Next() {
+		var f Feedback
+		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.Profile); err != nil {
+			return nil, err
+		}
+		out[f.Profile] = f
+	}
+	return out, rows.Err()
 }
 
 func sortedIDs[V any](m map[int64]V) []int64 {
@@ -440,21 +494,26 @@ type RaterCount struct {
 	Excluded bool // all their judgements are left out of training
 }
 
-// FeedbackSummary counts judged photos, overall and per rater (by name).
-func (s *Store) FeedbackSummary() (FeedbackSummary, error) {
+// FeedbackSummary counts the photos judged for the general taste, overall
+// and per rater (by name).
+func (s *Store) FeedbackSummary() (FeedbackSummary, error) { return s.ProfileFeedbackSummary("") }
+
+// ProfileFeedbackSummary counts the photos judged for a profile ("": the
+// general taste), overall and per rater (by name).
+func (s *Store) ProfileFeedbackSummary(profile string) (FeedbackSummary, error) {
 	var out FeedbackSummary
 	err := s.DB.QueryRow(`SELECT COUNT(DISTINCT f.photo_id),
 		COUNT(DISTINCT CASE WHEN c.photo_id IS NULL THEN f.photo_id END)
-		FROM aesthetic_feedback f LEFT JOIN photo_clip c ON c.photo_id = f.photo_id`).Scan(&out.Photos, &out.NoEmbedding)
+		FROM aesthetic_feedback f LEFT JOIN photo_clip c ON c.photo_id = f.photo_id WHERE f.profile = ?`, profile).Scan(&out.Photos, &out.NoEmbedding)
 	if err != nil {
 		return out, err
 	}
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.photo_id, f.rater FROM aesthetic_feedback f WHERE ` + leftOutSQL + `)`).Scan(&out.Excluded); err != nil {
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.photo_id, f.rater FROM aesthetic_feedback f WHERE f.profile = ? AND `+leftOutSQL+`)`, profile).Scan(&out.Excluded); err != nil {
 		return out, err
 	}
-	s.DB.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM aesthetic_feedback`).Scan(&out.LastAt)
-	rows, err := s.DB.Query(`SELECT rater, COUNT(DISTINCT photo_id), rater IN (SELECT rater FROM feedback_excluded_raters)
-		FROM aesthetic_feedback GROUP BY rater ORDER BY rater`)
+	s.DB.QueryRow(`SELECT COALESCE(MAX(created_at), 0) FROM aesthetic_feedback WHERE profile = ?`, profile).Scan(&out.LastAt)
+	rows, err := s.DB.Query(`SELECT rater, COUNT(DISTINCT photo_id), rater IN (SELECT rater FROM feedback_excluded_raters WHERE profile = ?)
+		FROM aesthetic_feedback WHERE profile = ? GROUP BY rater ORDER BY rater`, profile, profile)
 	if err != nil {
 		return out, err
 	}

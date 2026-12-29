@@ -69,24 +69,48 @@
     }
   });
 
-  // aesthetic feedback on the photo page
-  document.querySelectorAll(".aesthetic-feedback").forEach((f) =>
+  // aesthetic feedback on the photo page. With aesthetic profiles, a
+  // judgement is for the taste chosen (.fb-profile): the verdict buttons
+  // are about that taste's score, and the line under them says what was
+  // said for it.
+  document.querySelectorAll(".aesthetic-feedback").forEach((f) => {
+    const taste = f.querySelector(".fb-profile");
+    if (taste) {
+      taste.addEventListener("change", () => {
+        const o = taste.selectedOptions[0];
+        const verdict = f.querySelector(".fb-verdict");
+        if (verdict) {
+          verdict.hidden = !o.dataset.score;
+          verdict.querySelector(".fb-score").textContent = o.dataset.score || "";
+        }
+        f.querySelectorAll("[aria-pressed]").forEach((x) => x.removeAttribute("aria-pressed"));
+        const said = f.querySelector(".fb-said");
+        if (said) said.textContent = o.dataset.said ? `You said: ${o.dataset.said}. ` : "";
+      });
+    }
     f.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-verdict],[data-rating]");
       if (!b) return;
-      const msg = f.querySelector(".fb-status");
+      // What was saved is said where "You said" is. The rest of the line
+      // stays, and so does that place: it says what was said for the next
+      // taste chosen.
+      const said = f.querySelector(".fb-said");
       const body = b.dataset.rating ? { rating: +b.dataset.rating } : { verdict: b.dataset.verdict };
+      const chosen = taste && taste.selectedOptions[0]; // as it was when clicked
+      if (taste) body.profile = taste.value;
       try {
         await post(`/api/photo/${f.dataset.photo}/aesthetic`, body);
+        const what = b.dataset.rating ? `${b.dataset.rating} / 10` : b.textContent.toLowerCase();
+        if (chosen) chosen.dataset.said = what;
+        if (chosen && chosen !== taste.selectedOptions[0]) return; // another taste was chosen meanwhile: its line stands
         f.querySelectorAll("[aria-pressed]").forEach((x) => x.removeAttribute("aria-pressed"));
         b.setAttribute("aria-pressed", "true");
-        msg.textContent = "Saved: " + (b.dataset.rating ? `${b.dataset.rating} / 10` : b.textContent.toLowerCase()) +
-          ". It will help train the next aesthetic model.";
+        said.textContent = "Saved: " + what + (chosen ? ` (${chosen.textContent})` : "") + ". ";
       } catch (err) {
-        msg.textContent = "Not saved: " + err.message;
+        said.textContent = "Not saved: " + err.message + ". ";
       }
-    })
-  );
+    });
+  });
 
   // flags: each card's and the photo page's K / S / D buttons show, and set,
   // what you want done with the photo: keep it, move it to slow storage, or

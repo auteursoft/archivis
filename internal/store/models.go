@@ -17,14 +17,41 @@ import (
 // longer left out: its rater has judged the photo again since.
 var ErrFeedbackChanged = errors.New("judged again since")
 
+// ErrFeedbackProfile is returned when a judgement to leave out of a
+// taste's training, or to take back into it, was given for another taste.
+var ErrFeedbackProfile = errors.New("given for another taste")
+
+// FeedbackProfileError is an ErrFeedbackProfile: the judgement ID was given
+// for Profile, not for In, the taste whose training was to change.
+type FeedbackProfileError struct {
+	ID          int64
+	Profile, In string
+}
+
+func (e *FeedbackProfileError) Error() string {
+	return fmt.Sprintf("%v: judgement %d was given for %s, not %s", ErrFeedbackProfile, e.ID, tasteWord(e.Profile), tasteWord(e.In))
+}
+
+// Is makes errors.Is(err, ErrFeedbackProfile) hold.
+func (e *FeedbackProfileError) Is(target error) bool { return target == ErrFeedbackProfile }
+
+// tasteWord names a profile in an error ("": the general taste).
+func tasteWord(profile string) string {
+	if profile == "" {
+		return "the general taste"
+	}
+	return "the profile " + profile
+}
+
 // feedbackCounts returns the judgement that counts for a rater and photo
-// now (as LatestFeedback takes it); 0 when every one is left out.
-func feedbackCounts(tx *sql.Tx, photo int64, rater string) (int64, error) {
+// in a profile now (as LatestProfileFeedback takes it); 0 when every one
+// is left out.
+func feedbackCounts(tx *sql.Tx, photo int64, rater, profile string) (int64, error) {
 	var counts int64
 	err := tx.QueryRow(`SELECT COALESCE(
-		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND rating IS NOT NULL AND excluded_at = 0),
-		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND excluded_at = 0), 0)`,
-		photo, rater, photo, rater).Scan(&counts)
+		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND profile = ? AND rating IS NOT NULL AND excluded_at = 0),
+		(SELECT MAX(id) FROM aesthetic_feedback WHERE photo_id = ? AND rater = ? AND profile = ? AND excluded_at = 0), 0)`,
+		photo, rater, profile, photo, rater, profile).Scan(&counts)
 	return counts, err
 }
 
@@ -38,7 +65,17 @@ func feedbackCounts(tx *sql.Tx, photo int64, rater string) (int64, error) {
 // old: if the rater has judged the photo again since, the new judgement is
 // not the one that was looked at. Then nothing is left out, of any id, and
 // the error is an ErrFeedbackChanged.
+//
+// They are the general taste's judgements: see ExcludeProfileFeedback.
 func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
+	return s.ExcludeProfileFeedback("", ids, by)
+}
+
+// ExcludeProfileFeedback is ExcludeFeedback for the judgements given for a
+// profile ("": the general taste). An id of a judgement given for another
+// taste is not what was looked at either: then nothing is left out, of
+// any id, and the error is an ErrFeedbackProfile.
+func (s *Store) ExcludeProfileFeedback(in string, ids []int64, by string) (int, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -48,22 +85,25 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 	n := 0
 	for _, id := range ids {
 		var photo, excluded int64
-		var rater string
-		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded)
+		var rater, profile string
+		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at, profile FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded, &profile)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && excluded > 0) {
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
-		counts, err := feedbackCounts(tx, photo, rater)
+		if profile != in {
+			return 0, &FeedbackProfileError{ID: id, Profile: profile, In: in}
+		}
+		counts, err := feedbackCounts(tx, photo, rater, profile)
 		if err != nil {
 			return 0, err
 		}
 		if counts != id {
 			return 0, fmt.Errorf("%w: judgement %d is no longer the one that counts for %s and photo %d (that is %d)", ErrFeedbackChanged, id, rater, photo, counts)
 		}
-		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = ?, excluded_by = ? WHERE photo_id = ? AND rater = ?`, at, by, photo, rater); err != nil {
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = ?, excluded_by = ? WHERE photo_id = ? AND rater = ? AND profile = ?`, at, by, photo, rater, profile); err != nil {
 			return 0, err
 		}
 		n++
@@ -82,7 +122,16 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 // leftOutSQL), and taking the old ones back would let an old rating count
 // before a newer verdict. Then nothing is taken back, of any id, and the
 // error is an ErrFeedbackChanged.
+//
+// They are the general taste's judgements: see IncludeProfileFeedback.
 func (s *Store) IncludeFeedback(ids []int64) (int, error) {
+	return s.IncludeProfileFeedback("", ids)
+}
+
+// IncludeProfileFeedback is IncludeFeedback for the judgements given for a
+// profile ("": the general taste). An id of a judgement given for another
+// taste takes nothing back, of any id: the error is an ErrFeedbackProfile.
+func (s *Store) IncludeProfileFeedback(in string, ids []int64) (int, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -91,22 +140,25 @@ func (s *Store) IncludeFeedback(ids []int64) (int, error) {
 	n := 0
 	for _, id := range ids {
 		var photo, excluded int64
-		var rater string
-		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded)
+		var rater, profile string
+		err := tx.QueryRow(`SELECT photo_id, rater, excluded_at, profile FROM aesthetic_feedback WHERE id = ?`, id).Scan(&photo, &rater, &excluded, &profile)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && excluded == 0) {
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
-		counts, err := feedbackCounts(tx, photo, rater)
+		if profile != in {
+			return 0, &FeedbackProfileError{ID: id, Profile: profile, In: in}
+		}
+		counts, err := feedbackCounts(tx, photo, rater, profile)
 		if err != nil {
 			return 0, err
 		}
 		if counts != 0 {
 			return 0, fmt.Errorf("%w: judgement %d is no longer left out: %s has judged photo %d again, and that judgement (%d) counts", ErrFeedbackChanged, id, rater, photo, counts)
 		}
-		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = 0, excluded_by = '' WHERE photo_id = ? AND rater = ?`, photo, rater); err != nil {
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET excluded_at = 0, excluded_by = '' WHERE photo_id = ? AND rater = ? AND profile = ?`, photo, rater, profile); err != nil {
 			return 0, err
 		}
 		n++
@@ -117,23 +169,31 @@ func (s *Store) IncludeFeedback(ids []int64) (int, error) {
 // leftOutSQL is true of a judgement f left out of training whose rater has
 // not judged the photo again since: a judgement given after one was left
 // out counts in training, and the pair is then not left out any more.
+// A rater's judgements of a photo for another profile are that profile's:
+// they neither count here nor make this one stale.
 const leftOutSQL = `f.excluded_at > 0 AND NOT EXISTS (SELECT 1 FROM aesthetic_feedback g
-	WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.excluded_at = 0)`
+	WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile AND g.excluded_at = 0)`
 
-// ExcludedFeedback lists the judgements left out of training: each
-// rater's judgement of each photo that counted when it was left out
-// (their latest rating, or without one their latest verdict), newest left
-// out first. A photo its rater has judged again since is not listed: that
-// judgement counts.
+// ExcludedFeedback lists the judgements left out of the general taste's
+// training (see ExcludedProfileFeedback).
 func (s *Store) ExcludedFeedback(limit int) ([]Feedback, error) {
+	return s.ExcludedProfileFeedback("", limit)
+}
+
+// ExcludedProfileFeedback lists the judgements left out of a profile's
+// training ("": the general taste's): each rater's judgement of each photo
+// that counted when it was left out (their latest rating, or without one
+// their latest verdict), newest left out first. A photo its rater has
+// judged again since is not listed: that judgement counts.
+func (s *Store) ExcludedProfileFeedback(profile string, limit int) ([]Feedback, error) {
 	rows, err := s.DB.Query(`SELECT f.id, f.photo_id, f.rater, f.rating, COALESCE(f.verdict, ''), COALESCE(f.shown, 0),
-		COALESCE(f.models, ''), f.created_at, f.excluded_at, f.excluded_by
-		FROM aesthetic_feedback f WHERE `+leftOutSQL+` AND f.id = COALESCE(
+		COALESCE(f.models, ''), f.created_at, f.excluded_at, f.excluded_by, f.profile
+		FROM aesthetic_feedback f WHERE f.profile = ? AND `+leftOutSQL+` AND f.id = COALESCE(
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.rating IS NOT NULL),
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile AND g.rating IS NOT NULL),
 			(SELECT MAX(g.id) FROM aesthetic_feedback g
-				WHERE g.photo_id = f.photo_id AND g.rater = f.rater))
-		ORDER BY f.excluded_at DESC, f.id DESC LIMIT ?`, limit)
+				WHERE g.photo_id = f.photo_id AND g.rater = f.rater AND g.profile = f.profile))
+		ORDER BY f.excluded_at DESC, f.id DESC LIMIT ?`, profile, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +201,7 @@ func (s *Store) ExcludedFeedback(limit int) ([]Feedback, error) {
 	var out []Feedback
 	for rows.Next() {
 		var f Feedback
-		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.ExcludedAt, &f.ExcludedBy); err != nil {
+		if err := rows.Scan(&f.ID, &f.PhotoID, &f.Rater, &f.Rating, &f.Verdict, &f.Shown, &f.Models, &f.CreatedAt, &f.ExcludedAt, &f.ExcludedBy, &f.Profile); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -155,22 +215,35 @@ type ExcludedRater struct {
 	At        int64
 }
 
-// ExcludeRater leaves every judgement of rater out of training.
-func (s *Store) ExcludeRater(rater, by string) error {
-	_, err := s.DB.Exec(`INSERT OR REPLACE INTO feedback_excluded_raters (rater, by, at) VALUES (?, ?, ?)`, rater, by, time.Now().Unix())
+// ExcludeRater leaves every judgement of rater out of the general taste's
+// training.
+func (s *Store) ExcludeRater(rater, by string) error { return s.ExcludeProfileRater("", rater, by) }
+
+// IncludeRater takes a rater's judgements back into the general taste's
+// training (those left out one by one stay out).
+func (s *Store) IncludeRater(rater string) error { return s.IncludeProfileRater("", rater) }
+
+// ExcludedRaters lists the raters left out of the general taste's training.
+func (s *Store) ExcludedRaters() ([]ExcludedRater, error) { return s.ExcludedProfileRaters("") }
+
+// ExcludeProfileRater leaves every judgement rater gave for a profile out
+// of that profile's training ("": the general taste's). What they gave for
+// other profiles counts there as before.
+func (s *Store) ExcludeProfileRater(profile, rater, by string) error {
+	_, err := s.DB.Exec(`INSERT OR REPLACE INTO feedback_excluded_raters (profile, rater, by, at) VALUES (?, ?, ?, ?)`, profile, rater, by, time.Now().Unix())
 	return err
 }
 
-// IncludeRater takes a rater's judgements back into training (those left
-// out one by one stay out).
-func (s *Store) IncludeRater(rater string) error {
-	_, err := s.DB.Exec(`DELETE FROM feedback_excluded_raters WHERE rater = ?`, rater)
+// IncludeProfileRater takes a rater's judgements back into a profile's
+// training (those left out one by one stay out).
+func (s *Store) IncludeProfileRater(profile, rater string) error {
+	_, err := s.DB.Exec(`DELETE FROM feedback_excluded_raters WHERE profile = ? AND rater = ?`, profile, rater)
 	return err
 }
 
-// ExcludedRaters lists the raters left out of training.
-func (s *Store) ExcludedRaters() ([]ExcludedRater, error) {
-	rows, err := s.DB.Query(`SELECT rater, by, at FROM feedback_excluded_raters ORDER BY at DESC, rater`)
+// ExcludedProfileRaters lists the raters left out of a profile's training.
+func (s *Store) ExcludedProfileRaters(profile string) ([]ExcludedRater, error) {
+	rows, err := s.DB.Query(`SELECT rater, by, at FROM feedback_excluded_raters WHERE profile = ? ORDER BY at DESC, rater`, profile)
 	if err != nil {
 		return nil, err
 	}

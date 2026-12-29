@@ -284,15 +284,58 @@ CREATE TABLE IF NOT EXISTS aesthetic_feedback (
 	-- set when an admin took this rater's judgement of this photo out of
 	-- training (it pulled the model the wrong way); kept for the record
 	excluded_at INTEGER NOT NULL DEFAULT 0,
-	excluded_by TEXT NOT NULL DEFAULT ''
+	excluded_by TEXT NOT NULL DEFAULT '',
+	-- the aesthetic profile it was given for ('': the general taste). Each
+	-- profile trains on its own judgements (profiles.go)
+	profile    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS aesthetic_feedback_photo ON aesthetic_feedback(photo_id);
 
--- Raters whose judgements are all left out of training (models.go).
+-- Raters whose judgements are all left out of a profile's training
+-- (profile '': the general taste's; models.go).
 CREATE TABLE IF NOT EXISTS feedback_excluded_raters (
-	rater TEXT PRIMARY KEY,
-	by    TEXT NOT NULL,
-	at    INTEGER NOT NULL
+	rater   TEXT NOT NULL,
+	by      TEXT NOT NULL,
+	at      INTEGER NOT NULL,
+	profile TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (profile, rater)
+);
+
+-- Aesthetic profiles: named tastes (photojournalism, magazine) beside the
+-- general one, each with its own blend of the aesthetic models and its own
+-- score for every photo (profiles.go). The general taste has no row: its
+-- blend is aesthetic_models.active and weight, its score photos.aesthetic.
+CREATE TABLE IF NOT EXISTS aesthetic_profiles (
+	name       TEXT PRIMARY KEY,
+	title      TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL DEFAULT ''
+);
+
+-- A profile's blend: its models and their weights.
+CREATE TABLE IF NOT EXISTS profile_models (
+	profile TEXT NOT NULL,
+	model   TEXT NOT NULL,
+	weight  REAL NOT NULL,
+	PRIMARY KEY (profile, model)
+) WITHOUT ROWID;
+
+-- A profile's score of a photo: the blend of its models' scores of it
+-- (aesthetic_scores).
+CREATE TABLE IF NOT EXISTS profile_scores (
+	photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+	profile  TEXT NOT NULL,
+	score    REAL NOT NULL,
+	PRIMARY KEY (photo_id, profile)
+) WITHOUT ROWID;
+
+-- The profile a rater's judgements are given for unless they choose
+-- another when judging (no row: the general taste).
+CREATE TABLE IF NOT EXISTS rater_profiles (
+	rater   TEXT PRIMARY KEY,
+	profile TEXT NOT NULL,
+	by      TEXT NOT NULL,
+	at      INTEGER NOT NULL
 );
 
 -- Named faces an admin looked at and kept, though they looked unlike the
@@ -631,6 +674,16 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrating catalogue: %w", err)
 		}
 	}
+	// a feedback_excluded_raters from before profiles, keyed by the rater
+	// alone, is made anew: its raters were left out of the general taste
+	var ratersKey int
+	db.QueryRow(`SELECT COALESCE(SUM(pk > 0), 0) FROM pragma_table_info('feedback_excluded_raters')`).Scan(&ratersKey)
+	if ratersKey == 1 {
+		if err := remakeExcludedRaters(db); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating catalogue: %w", err)
+		}
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
@@ -686,6 +739,34 @@ func remakeFixityRot(db *sql.DB, dated bool) error {
 		) WITHOUT ROWID`,
 		`INSERT INTO fixity_rot (got, fingerprint, found_at, mtime) SELECT got, fingerprint, found_at, ` + mtime + ` FROM fixity_rot_before`,
 		`DROP TABLE fixity_rot_before`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// remakeExcludedRaters makes anew a feedback_excluded_raters from before
+// profiles, whose key was the rater alone: its rows are kept, as raters
+// left out of the general taste (the only one there was).
+func remakeExcludedRaters(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE feedback_excluded_raters RENAME TO feedback_excluded_raters_before`,
+		`CREATE TABLE feedback_excluded_raters (
+			rater   TEXT NOT NULL,
+			by      TEXT NOT NULL,
+			at      INTEGER NOT NULL,
+			profile TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (profile, rater)
+		)`,
+		`INSERT INTO feedback_excluded_raters (rater, by, at, profile) SELECT rater, by, at, '' FROM feedback_excluded_raters_before`,
+		`DROP TABLE feedback_excluded_raters_before`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
@@ -1120,6 +1201,10 @@ type Result struct {
 	// AestheticScores holds each aesthetic model's rating of the photo, by
 	// model ID; Photo.Aesthetic is their blend.
 	AestheticScores map[string]float64
+	// ProfileScores holds each aesthetic profile's score of the photo, by
+	// profile name (nil: not worked out; those it has are kept while its
+	// content is the same)
+	ProfileScores map[string]float64
 	// Meta is what the file says about itself (nil: not read; what was
 	// read before is kept)
 	Meta *FileMeta
@@ -1153,6 +1238,7 @@ func (s *Store) Save(results []*Result) error {
 	clearT := ps.prep(`DELETE FROM tags WHERE photo_id = ?`)
 	clearC := ps.prep(`DELETE FROM photo_clip WHERE photo_id = ?`)
 	clearA := ps.prep(`DELETE FROM aesthetic_scores WHERE photo_id = ?`)
+	clearP := ps.prep(`DELETE FROM profile_scores WHERE photo_id = ?`)
 	ins := ps.prep(insertPhotoSQL)
 	insF := ps.prep(`INSERT INTO faces (photo_id, ordinal, x1, y1, x2, y2, score, width_px, sharpness, yaw, embedding, person_id, person_source, person_sim)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -1160,6 +1246,9 @@ func (s *Store) Save(results []*Result) error {
 	insT := ps.prep(`INSERT OR REPLACE INTO tags (photo_id, tag, score) VALUES (?,?,?)`)
 	insC := ps.prep(`INSERT INTO photo_clip (photo_id, clip) VALUES (?,?)`)
 	insA := ps.prep(`INSERT OR REPLACE INTO aesthetic_scores (photo_id, model, score) VALUES (?,?,?)`)
+	// (a profile removed while the photo was analysed gets no score)
+	insP := ps.prep(`INSERT OR REPLACE INTO profile_scores (photo_id, profile, score)
+		SELECT ?, name, ? FROM aesthetic_profiles WHERE name = ?`)
 	delE := ps.prep(`DELETE FROM errors WHERE path = ?`)
 	waits := ps.prep(`SELECT id, names_pending FROM deleted_photos WHERE restored_photo = ? AND names_pending != ''`)
 	setSeq := ps.prep(`UPDATE photos SET seq = ? WHERE id = ?`)
@@ -1229,7 +1318,7 @@ func (s *Store) Save(results []*Result) error {
 			// or legacy models could not be recomputed.
 			clear := []*sql.Stmt{clearF, clearT, clearC}
 			if oldFP != p.Fingerprint {
-				clear = append(clear, clearA)
+				clear = append(clear, clearA, clearP)
 			}
 			for _, st := range clear {
 				if _, err := st.Exec(existing); err != nil {
@@ -1293,6 +1382,11 @@ func (s *Store) Save(results []*Result) error {
 		}
 		for m, v := range r.AestheticScores {
 			if _, err := insA.Exec(p.ID, m, v); err != nil {
+				return err
+			}
+		}
+		for name, v := range r.ProfileScores {
+			if _, err := insP.Exec(p.ID, v, name); err != nil {
 				return err
 			}
 		}

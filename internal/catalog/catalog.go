@@ -65,6 +65,10 @@ func Open(dataDir string, eng *indexer.Engines) (*Catalog, error) {
 		st.Close()
 		return nil, fmt.Errorf("aesthetic models: %w", err)
 	}
+	if eng.Profiles, err = indexer.ProfileBlends(st); err != nil {
+		st.Close()
+		return nil, fmt.Errorf("aesthetic profiles: %w", err)
+	}
 	c := &Catalog{Store: st, Layout: l, Eng: eng,
 		photos: vindex.New(ml.EmbedDim), faces: vindex.New(ml.FaceEmbedDim), facePhoto: map[int64]int64{}}
 	if err := c.Refresh(); err != nil {

@@ -3,17 +3,24 @@
 <div class="users-page models-page">
 <h1>Models</h1>
 <p class="hint">Two of Archivis's models learn from what people tell it: the <b>aesthetic score</b> from ratings and verdicts on photo pages, and <b>auto-labelling</b> of people from faces named by hand. Here you can see what they learnt from, train and match again, and set aside feedback that pulls them the wrong way. The others are fixed (below).</p>
-{{if .Done}}<p class="newlink" role="status">{{if eq .Done "started"}}Started: it runs in the background (see below; reload to follow it).{{else if eq .Done "excluded"}}Left out of training. Train again for the model to follow.{{else if eq .Done "included"}}Taken back into training. Train again for the model to follow.{{else if eq .Done "saved"}}Saved. Match again for the labels to follow.{{else if eq .Done "unlabelled"}}The name is off that face. Match again to undo the labels it caused.{{else if eq .Done "renamed"}}Renamed. Match again for the labels to follow.{{else if eq .Done "kept"}}Kept: it is not listed again while named the same.{{else if eq .Done "judged-again"}}Nothing was left out: its rater has judged that photo again since the check, and the page showed the judgement from before. Check the feedback again.{{else if eq .Done "not-taken-back"}}Nothing was taken back: its rater has judged that photo again since this page was loaded, and that judgement counts in training. What is left out now is listed below.{{else if eq .Done "stale"}}Nothing was changed: that face has been named someone else since this page was loaded, or its photo has been indexed again and the face is not where it was. It is listed below as it is now, if it still looks misnamed.{{end}}</p>{{end}}
+{{if .Done}}<p class="newlink" role="status">{{if eq .Done "started"}}Started: it runs in the background (see below; reload to follow it).{{else if eq .Done "excluded"}}Left out of training. Train again for the model to follow.{{else if eq .Done "included"}}Taken back into training. Train again for the model to follow.{{else if eq .Done "saved"}}Saved. Match again for the labels to follow.{{else if eq .Done "unlabelled"}}The name is off that face. Match again to undo the labels it caused.{{else if eq .Done "renamed"}}Renamed. Match again for the labels to follow.{{else if eq .Done "kept"}}Kept: it is not listed again while named the same.{{else if eq .Done "judged-again"}}Nothing was left out: its rater has judged that photo again since the check, and the page showed the judgement from before. Check the feedback again.{{else if eq .Done "not-taken-back"}}Nothing was taken back: its rater has judged that photo again since this page was loaded, and that judgement counts in training. What is left out now is listed below.{{else if eq .Done "assigned"}}Set. Ratings given from now on go there, unless the rater chooses another profile when rating.{{else if eq .Done "profile-removed"}}The profile is removed.{{else if eq .Done "stale"}}Nothing was changed: that face has been named someone else since this page was loaded, or its photo has been indexed again and the face is not where it was. It is listed below as it is now, if it still looks misnamed.{{end}}</p>{{end}}
 {{with .Job}}<section class="job"><h2>{{.Kind}}</h2>
   <p>{{if .Running}}Under way since {{.Started.Format "15:04:05"}}.{{else}}{{.Started.Format "15:04:05"}}–{{.Ended.Format "15:04:05"}}{{if .Err}}: <b class="bad">{{.Err}}</b>{{end}}{{end}}</p>
   {{range .Result}}<p>{{.}}</p>{{end}}
 </section>{{end}}
 
-<h2>Aesthetic score <small>learns from ratings and verdicts</small></h2>
+{{$in := .Profile.Name}}
+<h2>Aesthetic score{{if $in}}: {{.Profile.Title}}{{end}} <small>learns from ratings and verdicts</small></h2>
+{{if .Profiles}}<nav class="profiles" aria-label="Aesthetic profiles">Taste:
+  <a href="/admin/models"{{if not $in}} aria-current="page"{{end}}>General</a>
+  {{range .Profiles}}<a href="/admin/models?profile={{.Name}}"{{if eq .Name $in}} aria-current="page"{{end}}>{{.Title}}</a>
+  {{end}}</nav>
+{{if $in}}<p class="hint">{{.Profile.Title}} is a taste of its own, beside the general one: its own blend of the models below, its own score for every photo, and its own judgements. What is checked and left out here is this profile's alone.</p>{{end}}{{end}}
 <table class="flaglocs">
   <tr><th>Feedback</th><td>{{.Feedback.Photos}} photos judged{{range .Feedback.Raters}} · {{.Rater}} {{.Photos}}{{if .Excluded}} <span class="bad">(left out)</span>{{end}}{{end}}{{if .Feedback.Excluded}} · {{.Feedback.Excluded}} judgements left out{{end}}{{if .Feedback.NoEmbedding}} · {{.Feedback.NoEmbedding}} photos can't be used (no CLIP embedding){{end}}{{if .Feedback.LastAt}} · latest {{date .Feedback.LastAt}}{{end}}</td></tr>
 </table>
 <form method="post" action="/admin/models/blend" class="blend">
+{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}
 <table class="users">
   <thead><tr><th scope="col">In the blend</th><th scope="col">Model</th><th scope="col">Kind</th><th scope="col">Weight</th><th scope="col">Photos scored</th><th scope="col">Added</th><th scope="col">How it did</th></tr></thead>
   <tbody>{{range .Models}}<tr>
@@ -23,14 +30,47 @@
     <td>{{.Scored}}</td><td>{{date .CreatedAt}}</td><td class="note">{{.Note}}</td>
   </tr>{{end}}</tbody>
 </table>
-<button class="btn">Set the blend</button> <small class="note">The score shown is the weighted average of the models ticked. Every model ever used is kept, so going back is ticking the earlier ones again.</small>
+<button class="btn">Set the blend</button> <small class="note">{{if $in}}This profile's score of a photo is the weighted average of the models ticked. Its blend starts as the general one; changing it changes nothing of the general score.{{else}}The score shown is the weighted average of the models ticked. Every model ever used is kept, so going back is ticking the earlier ones again.{{end}}</small>
 </form>
+{{if $in}}
+<div class="inviteform">
+  <form method="post" action="/admin/models/check"><input type="hidden" name="profile" value="{{$in}}"><button class="btn">Check the feedback</button></form>
+</div>
+<p class="note">Check the feedback looks for judgements and raters that pull this profile the wrong way, among the judgements given for it. It runs in the background. On the server: <code>archivis aesthetic suspects --profile {{$in}}</code>.</p>
+{{else}}
 <div class="inviteform">
   <form method="post" action="/admin/models/evaluate"><button class="btn">Evaluate</button></form>
   <form method="post" action="/admin/models/train"><button class="btn primary">Train</button> <label class="check"><input type="checkbox" name="force" value="1"> add it to the blend even if not clearly better</label></form>
   <form method="post" action="/admin/models/check"><button class="btn">Check the feedback</button></form>
 </div>
-<p class="note">Evaluate fits a model to every judgement and says how well it predicts judgements it did not see, changing nothing. Train does the same and adds the model to the blend if it predicts them clearly better. Check the feedback looks for judgements and raters that pull the model the wrong way. Each runs in the background. On the server: <code>archivis aesthetic train --dry-run</code>, <code>archivis aesthetic train</code>, <code>archivis aesthetic suspects</code>.</p>
+<p class="note">Evaluate fits a model to every judgement{{if .Profiles}} given for the general taste{{end}} and says how well it predicts judgements it did not see, changing nothing. Train does the same and adds the model to the blend if it predicts them clearly better. Check the feedback looks for judgements and raters that pull the model the wrong way. Each runs in the background. On the server: <code>archivis aesthetic train --dry-run</code>, <code>archivis aesthetic train</code>, <code>archivis aesthetic suspects</code>.</p>
+{{end}}
+
+<h3 id="profiles">Profiles <small>more than one taste</small></h3>
+<p class="hint">A photojournalist and a magazine's picture editor mean different things by a good photograph. A profile is a named taste beside the general one, with its own blend, its own score for every photo and its own judgements. A rating is given for one profile: the one set for its rater below, unless they choose another on the photo page.</p>
+{{if .Profiles}}<table class="users">
+  <thead><tr><th scope="col">Profile</th><th scope="col">Photos judged for it</th><th scope="col">Whose ratings go to it</th><th scope="col">Added</th><th scope="col"></th></tr></thead>
+  <tbody>
+  <tr><td><a href="/admin/models">General</a></td><td>{{.GeneralPhotos}}</td><td class="note">everyone else</td><td></td><td></td></tr>
+  {{range .Profiles}}<tr><td><a href="/admin/models?profile={{.Name}}">{{.Title}}</a> <code>{{.Name}}</code></td><td>{{.Photos}}</td><td>{{range $i, $r := .Raters}}{{if $i}}, {{end}}{{$r}}{{end}}</td><td>{{date .CreatedAt}}{{if .CreatedBy}} <span class="note">by {{.CreatedBy}}</span>{{end}}</td>
+    <td>{{if not .Photos}}<form method="post" action="/admin/models/profile-remove"><input type="hidden" name="profile" value="{{.Name}}"><button class="btn ghost">Remove</button></form>{{end}}</td></tr>
+  {{end}}</tbody>
+</table>{{end}}
+<form method="post" action="/admin/models/profile-add" class="inviteform">
+  <label>A new profile <input name="title" maxlength="60" placeholder="Photojournalism" required></label>
+  <button class="btn">Add the profile</button>
+</form>
+{{if .Profiles}}
+<form method="post" action="/admin/models/rater-profile" class="inviteform">
+  <label>Ratings by <select name="rater" required>{{range .KnownRaters}}<option>{{.}}</option>{{end}}</select></label>
+  <label>are given for <select name="to"><option value="general">General</option>{{range .Profiles}}<option value="{{.Name}}"{{if eq .Name $in}} selected{{end}}>{{.Title}}</option>{{end}}</select></label>
+  <label class="check"><input type="checkbox" name="move" value="1"> and move there the ratings they gave until now</label>
+  {{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}
+  <button class="btn">Set</button>
+</form>
+{{with .RaterProfiles}}<ul class="note">{{range .}}<li><b>{{.Rater}}</b> rates for <b>{{.Title}}</b> (set by {{.By}}, {{date .At}})</li>{{end}}</ul>{{end}}
+<p class="note">A profile can be removed while no judgement was given for it. On the server: <code>archivis aesthetic profiles</code>, <code>archivis aesthetic profile add NAME</code>, <code>archivis aesthetic profile assign RATER PROFILE [--move]</code>.</p>
+{{end}}
 
 <h2>People <small>auto-labelling learns from faces named by hand</small></h2>
 <table class="flaglocs">
@@ -66,26 +106,26 @@
 {{if .FacesMore}}<p class="note">… and {{.FacesMore}} more, shown as these are settled.</p>{{end}}
 {{else}}<p class="empty">None: every named face looks like the person's others.</p>{{end}}
 
-<h3>Judgements that pull the aesthetic score the wrong way</h3>
+<h3>Judgements that pull {{if $in}}{{.Profile.Title}}{{else}}the aesthetic score{{end}} the wrong way</h3>
 {{if .Checked}}
 <p class="hint">Checked at {{.Checked.At.Format "15:04"}}: {{.Checked.Check.Samples}} judgements; a model fitted to them is off by {{printf "%.2f" .Checked.Check.RMSE}} points on judgements it did not see. Leaving a judgement out keeps it on record: it can be taken back. Train again afterwards.</p>
 {{with .Checked.Check.Raters}}<table class="users">
   <thead><tr><th scope="col">Rater</th><th scope="col">Judgements</th><th scope="col">Error on the others' judgements, with theirs</th><th scope="col">… without</th><th scope="col"></th></tr></thead>
   <tbody>{{range .}}<tr{{if .LeaveOut}} class="hurts"{{end}}><td>{{.Rater}}</td><td>{{.Judgements}}</td><td>{{printf "%.2f" .With}}</td><td>{{printf "%.2f" .Without}}</td>
-    <td>{{if .LeaveOut}}<form method="post" action="/admin/models/exclude"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn">Leave {{.Rater}}'s judgements out</button></form>{{else if .Hurts}}<span class="note">tastes differ: {{.Rater}} has {{.Judgements}} judgements, the others {{.Others}} together</span>{{else}}<span class="note">helps, or makes no difference</span>{{end}}</td></tr>{{end}}</tbody>
+    <td>{{if .LeaveOut}}<form method="post" action="/admin/models/exclude">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="rater" value="{{.Rater}}"><button class="btn">Leave {{.Rater}}'s judgements out</button></form>{{else if .Hurts}}<span class="note">tastes differ: {{.Rater}} has {{.Judgements}} judgements, the others {{.Others}} together</span>{{else}}<span class="note">helps, or makes no difference</span>{{end}}</td></tr>{{end}}</tbody>
 </table>
-<p class="note">A rater whose judgements make a model worse at predicting everyone else's has a taste of their own; leaving theirs out lets the shared model follow the others. (They can still train a model of their own: <code>archivis aesthetic train --rater NAME</code>.) Leaving a rater out is offered only when the others together have more judgements: otherwise the tastes differ, and the check cannot say whose the shared model should follow.</p>{{end}}
+<p class="note">A rater whose judgements make a model worse at predicting everyone else's has a taste of their own; leaving theirs out lets the shared model follow the others. {{if $in}}Only judgements given for {{.Profile.Title}} are compared, with each other.{{else}}(They can still train a model of their own: <code>archivis aesthetic train --rater NAME</code>. If the taste is one to keep, such as a photojournalist's, give it a <a href="#profiles">profile</a> and send their ratings there.){{end}} Leaving a rater out is offered only when the others together have more judgements: otherwise the tastes differ, and the check cannot say whose the shared model should follow.</p>{{end}}
 {{if .Judgements}}<div class="suspects">{{range .Judgements}}
 <div class="suspect">
   <a href="/photo/{{.Feedback.PhotoID}}">{{with .Photo}}<img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="">{{end}}</a>
   <div><p><b>{{.Feedback.Rater}}</b> {{if .Feedback.Rating.Valid}}rated it {{f0 .Feedback.Rating.Float64}}{{else}}said the score was {{if eq .Feedback.Verdict "high"}}too high{{else if eq .Feedback.Verdict "low"}}too low{{else}}right{{end}}{{end}}; the others' judgements predict {{printf "%.1f" .Predicted}}.</p>
-  <form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.Feedback.ID}}"><button class="btn">Leave it out</button></form></div>
+  <form method="post" action="/admin/models/exclude">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="id" value="{{.Feedback.ID}}"><button class="btn">Leave it out</button></form></div>
 </div>{{end}}</div>{{else}}<p class="empty">No judgement is far from what the others teach.</p>{{end}}
 {{with .Conflicts}}<h3>Photos rated far apart</h3><div class="suspects">{{range .}}
 <div class="suspect">
   <a href="/photo/{{.PhotoID}}">{{with .Photo}}<img loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt="">{{end}}</a>
   <div><p><b>{{.A.Rater}}</b> rated it {{f0 .A.Rating.Float64}}, <b>{{.B.Rater}}</b> {{f0 .B.Rating.Float64}}.</p>
-  <div class="inviteform"><form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.A.ID}}"><button class="btn">Leave {{.A.Rater}}'s out</button></form><form method="post" action="/admin/models/exclude"><input type="hidden" name="id" value="{{.B.ID}}"><button class="btn">Leave {{.B.Rater}}'s out</button></form></div></div>
+  <div class="inviteform"><form method="post" action="/admin/models/exclude">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="id" value="{{.A.ID}}"><button class="btn">Leave {{.A.Rater}}'s out</button></form><form method="post" action="/admin/models/exclude">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="id" value="{{.B.ID}}"><button class="btn">Leave {{.B.Rater}}'s out</button></form></div></div>
 </div>{{end}}</div>{{end}}
 {{else}}<p class="empty">Not checked since the server started: <b>Check the feedback</b> above.</p>{{end}}
 
@@ -93,8 +133,8 @@
 <h3>Left out of training</h3>
 <table class="users">
   <tbody>
-  {{range .Raters}}<tr><td>Every judgement of <b>{{.Rater}}</b></td><td class="note">by {{.By}}, {{date .At}}</td><td><form method="post" action="/admin/models/include"><input type="hidden" name="rater" value="{{.Rater}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
-  {{range .Excluded}}<tr><td>{{with .Photo}}<a href="/photo/{{.ID}}"><img class="mini" loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt=""></a>{{end}} <b>{{.Rater}}</b>: {{if .Rating.Valid}}{{f0 .Rating.Float64}}{{else}}{{.Verdict}}{{end}}</td><td class="note">by {{.ExcludedBy}}, {{date .ExcludedAt}}</td><td><form method="post" action="/admin/models/include"><input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
+  {{range .Raters}}<tr><td>Every judgement of <b>{{.Rater}}</b></td><td class="note">by {{.By}}, {{date .At}}</td><td><form method="post" action="/admin/models/include">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="rater" value="{{.Rater}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
+  {{range .Excluded}}<tr><td>{{with .Photo}}<a href="/photo/{{.ID}}"><img class="mini" loading="lazy" src="/t/{{.Fingerprint}}.jpg" alt=""></a>{{end}} <b>{{.Rater}}</b>: {{if .Rating.Valid}}{{f0 .Rating.Float64}}{{else}}{{.Verdict}}{{end}}</td><td class="note">by {{.ExcludedBy}}, {{date .ExcludedAt}}</td><td><form method="post" action="/admin/models/include">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn ghost">Take back</button></form></td></tr>{{end}}
   </tbody>
 </table>
 {{end}}
