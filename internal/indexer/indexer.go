@@ -696,6 +696,10 @@ func (ix *Indexer) copyResult(p store.Photo, j job) (*store.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	profiles, err := ix.store.ProfileScores(p.ID)
+	if err != nil {
+		return nil, err
+	}
 	np := p
 	np.CLIP = clip
 	np.ID = 0
@@ -710,7 +714,7 @@ func (ix *Indexer) copyResult(p store.Photo, j job) (*store.Result, error) {
 			faces[i].PersonSim = sql.NullFloat64{}
 		}
 	}
-	return &store.Result{Photo: np, Faces: faces, Tags: tags, AestheticScores: scores}, nil
+	return &store.Result{Photo: np, Faces: faces, Tags: tags, AestheticScores: scores, ProfileScores: profiles}, nil
 }
 
 // sayNamesLost says which photos, deleted and now catalogued again, came

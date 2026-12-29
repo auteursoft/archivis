@@ -47,7 +47,7 @@ Commands:
   meta         what the files say about themselves (XMP, IPTC): backfill | keywords | show
   sidecars     write names given here into XMP sidecars (off by default): write | remove
   sets         photos put together by hand: list | create | add | remove | share | rename | delete | give
-  aesthetic    models | train | use ID[=W]... | import FILE | export ID
+  aesthetic    models | train | use ID[=W]... | import FILE | export ID | profiles
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist
   stats        catalogue summary

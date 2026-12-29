@@ -56,13 +56,19 @@ func DescribeBlend(models []AestheticModel) string {
 	return strings.Join(parts, ",")
 }
 
-// ActiveAesthetics loads the catalogue's active models. Legacy models (no
-// weights) cannot score new photos and are skipped.
+// ActiveAesthetics loads the catalogue's active models: the general
+// taste's blend. Legacy models (no weights) cannot score new photos and are
+// skipped.
 func ActiveAesthetics(st *store.Store) ([]AestheticModel, error) {
 	all, err := st.AestheticModels()
 	if err != nil {
 		return nil, err
 	}
+	return blendOf(all)
+}
+
+// blendOf parses the active models among all, with their weights.
+func blendOf(all []store.AestheticModel) ([]AestheticModel, error) {
 	var out []AestheticModel
 	for _, m := range all {
 		if !m.Active || len(m.Model) == 0 {
@@ -123,16 +129,44 @@ func SyncAesthetics(st *store.Store, builtin *ml.Aesthetic) ([]AestheticModel, e
 	if err != nil {
 		return nil, err
 	}
+	scored := map[string]bool{} // models that scored photos just now
 	for _, m := range active {
 		n, err := ScoreUnscored(st, m.Aesthetic)
 		if err != nil {
 			return nil, err
 		}
+		scored[m.ID] = n > 0
 		changed = changed || n > 0
 	}
 	if changed {
 		if _, err := RefreshBlend(st, active); err != nil {
 			return nil, err
+		}
+	}
+	// the profiles, each with its own blend: photos one of its models had
+	// not scored are scored, and its scores follow
+	profiles, err := ProfileBlends(st)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range profiles {
+		fresh := added
+		for _, m := range p.Models {
+			news, done := scored[m.ID]
+			if !done {
+				n, err := ScoreUnscored(st, m.Aesthetic)
+				if err != nil {
+					return nil, err
+				}
+				news = n > 0
+				scored[m.ID] = news
+			}
+			fresh = fresh || news
+		}
+		if fresh {
+			if _, err := st.RefreshProfileScores(p.Name); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return active, nil
@@ -167,8 +201,15 @@ func activateBuiltin(st *store.Store, id string) error {
 	}
 	weights := map[string]float64{}
 	inherited := 0.0
+	var superseded []string
 	for _, m := range all {
-		if !m.Active || m.ID == id {
+		if m.ID == id {
+			continue
+		}
+		if m.Kind == "builtin" || (m.Kind == "legacy" && len(m.Model) == 0) {
+			superseded = append(superseded, m.ID)
+		}
+		if !m.Active {
 			continue
 		}
 		if m.Kind == "builtin" || (m.Kind == "legacy" && len(m.Model) == 0) {
@@ -180,7 +221,12 @@ func activateBuiltin(st *store.Store, id string) error {
 	if inherited > 0 || len(weights) == 0 {
 		weights[id] = max(inherited, 1)
 	}
-	return st.SetAestheticWeights(weights)
+	if err := st.SetAestheticWeights(weights); err != nil {
+		return err
+	}
+	// and in each profile's blend that has one of them
+	_, err = st.ReplaceProfileModel(superseded, id)
+	return err
 }
 
 // ScoreUnscored scores, from stored CLIP embeddings, every photo that model
