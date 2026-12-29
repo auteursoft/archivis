@@ -2,6 +2,20 @@
 
 As of December 29, 2026. Every pull request so far is merged. What each step means is in its issue.
 
+## Finished
+
+- **Finished** December 22: A stopped flag move settles its note when the file is back ([pull request 60](https://github.com/auteursoft/archivis/pull/60)).
+- **Finished** December 22: Documentation site, built from `docs/` ([pull request 64](https://github.com/auteursoft/archivis/pull/64)).
+- **Finished** December 22: Fixity checks, and photos with only one copy ([pull request 58](https://github.com/auteursoft/archivis/pull/58)).
+- **Finished** December 22: Restore deleted photos with what people gave them ([pull request 57](https://github.com/auteursoft/archivis/pull/57)).
+- **Finished** December 26: Read what files say about themselves: XMP, IPTC and sidecars ([pull request 59](https://github.com/auteursoft/archivis/pull/59)).
+- **Finished** December 26: Write the names given here into XMP sidecars ([pull request 90](https://github.com/auteursoft/archivis/pull/90)).
+- **Finished** December 26: Keep stars through the nightly clean-ups ([pull request 89](https://github.com/auteursoft/archivis/pull/89)).
+- **Finished** December 26: Security policy ([pull request 65](https://github.com/auteursoft/archivis/pull/65)).
+- **Finished** December 26: Sets: photos put together by hand ([pull request 43](https://github.com/auteursoft/archivis/pull/43)).
+- **Finished** December 26: Models page: what learns from feedback, and retraining from the page ([pull request 44](https://github.com/auteursoft/archivis/pull/44)).
+- **Finished** December 29: Storage page: collections and storage locations ([pull request 42](https://github.com/auteursoft/archivis/pull/42)).
+
 ## Next, in order
 
 1. [Aesthetic profiles (issue 83)](https://github.com/auteursoft/archivis/issues/83): more than one taste. Large, and nothing blocks it.
