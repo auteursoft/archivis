@@ -523,10 +523,12 @@ func TestSaveNeverReplacesAnUnconfirmedPhoto(t *testing.T) {
 	}
 }
 
-// A catalogue in which an earlier version relocated photos (their date 0,
-// where from not kept) has them noted on opening, once: they are still to
-// be confirmed.
-func TestOpenNotesPhotosRelocatedBefore(t *testing.T) {
+// A catalogue from before relocated photos were noted (every catalogue a
+// released version made) can hold photos whose files are dated 1970, a
+// date of 0. Opening it does not take them for relocated photos still to
+// be confirmed: a date says nothing of where a photo came from, and such
+// a photo would lose its flags when its file changed, and never be pruned.
+func TestOpenDoesNotTakeADateOfZeroForARelocation(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "old.db")
 	st, err := Open(file)
 	if err != nil {
@@ -546,14 +548,13 @@ func TestOpenNotesPhotosRelocatedBefore(t *testing.T) {
 		}
 		a, _ := st.Lookup("/mnt/new/a.jpg")
 		b, _ := st.Lookup("/mnt/new/b.jpg")
-		if a == nil || !a.Unconfirmed || b == nil || b.Unconfirmed {
+		if a == nil || a.Unconfirmed || b == nil || b.Unconfirmed {
 			t.Fatalf("open %d: a %+v, b %+v", i, a, b)
 		}
-		if old, _, ok := relocatedFrom(t, st, a.ID); !ok || old != "" {
-			t.Fatalf("open %d: noted %q %v", i, old, ok)
+		var n int
+		if err := st.DB.QueryRow(`SELECT COUNT(*) FROM photo_relocated`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("open %d: %d photos noted as relocated, %v", i, n, err)
 		}
-		// only as a catalogue from before is opened: not later
-		st.DB.Exec(`UPDATE photos SET mtime = 0 WHERE path = '/mnt/new/b.jpg'`)
 		st.Close()
 	}
 }

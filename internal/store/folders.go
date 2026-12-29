@@ -630,6 +630,9 @@ func (s *Store) RebuildFolders(ctx context.Context) (FolderStats, error) {
 // file there is the same; else it goes back (ReturnRelocated). One
 // relocated again before it is confirmed keeps what was noted first, and
 // one relocated back to where it was is as it was.
+// The note in photo_relocated is what says a photo is still to be
+// confirmed. Its date of 0 only makes the next index read the file: a
+// photo dated 0 with no note is a file dated 1970, and nothing more.
 func (s *Store) RelocatePrefix(old, new string) (int64, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -657,14 +660,6 @@ func (s *Store) RelocatePrefix(old, new string) (int64, error) {
 		}
 	}
 	return n, tx.Commit()
-}
-
-// noteRelocated notes, in a catalogue from before photo_relocated, the
-// photos a relocation left to be confirmed (their date 0): where from is
-// not known.
-func noteRelocated(db *sql.DB) error {
-	_, err := db.Exec(`INSERT OR IGNORE INTO photo_relocated (photo_id, old_path, old_mtime) SELECT id, '', 0 FROM photos WHERE mtime = 0`)
-	return err
 }
 
 // ConfirmRelocated notes that the file at a relocated photo's path was

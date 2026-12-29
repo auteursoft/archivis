@@ -685,3 +685,40 @@ func TestSetStorageRefusesAFolderOfCataloguedPhotos(t *testing.T) {
 		t.Fatalf("a folder beside the photos: %v", err)
 	}
 }
+
+// A folder reached through a link is checked where it leads: with a link
+// to a collection, to a storage location or to the data folder, a folder
+// named through the link is as much inside it as one named directly.
+func TestAddCollectionThroughALinkToAProtectedFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.root)
+	data := filepath.Join(base, "data")
+	for _, d := range []string{filepath.Join(data, "sub"), filepath.Join(f.root, "sub"), filepath.Join(f.cold, "sub")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"alias": f.root, "alias-cold": f.cold, "alias-data": data} {
+		if err := os.Symlink(to, filepath.Join(base, name)); err != nil {
+			t.Skipf("no links here: %v", err)
+		}
+	}
+	for dir, want := range map[string]string{
+		filepath.Join(base, "alias"):             "one inside the other",
+		filepath.Join(base, "alias", "sub"):      "one inside the other",
+		filepath.Join(base, "alias-cold"):        "storage location",
+		filepath.Join(base, "alias-cold", "sub"): "storage location",
+		filepath.Join(base, "alias-data"):        "data folder",
+		filepath.Join(base, "alias-data", "sub"): "data folder",
+	} {
+		if _, err := AddCollection(f.st, dir, data, true); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want an error with %q", dir, err, want)
+		}
+	}
+	if roots, _ := f.st.Roots(); len(roots) != 1 {
+		t.Fatalf("collections: %v", roots)
+	}
+}

@@ -620,10 +620,6 @@ func Open(path string) (*Store, error) {
 	if strings.Contains(oldDef, "camera_make, camera_model, taken_at") {
 		db.Exec(`DROP INDEX photos_burst`)
 	}
-	// before the schema makes it: a catalogue from before relocated photos
-	// were noted there
-	var noted int
-	db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'photo_relocated'`).Scan(&noted)
 	// a fixity_rot made before it kept the file it was found in (its key
 	// was the two fingerprints alone, then those and the file's date) is
 	// made anew, its rows kept with what they have
@@ -638,12 +634,6 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialising schema: %w", err)
-	}
-	if noted == 0 {
-		if err := noteRelocated(db); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("migrating catalogue: %w", err)
-		}
 	}
 	if err := migrateFlagLocations(db); err != nil {
 		db.Close()
