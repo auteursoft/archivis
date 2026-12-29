@@ -268,7 +268,7 @@ func TestHelpOnEveryPageWithTheForm(t *testing.T) {
 func TestEverySortByAMeasurementLinksToItsSection(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	anchors := guideAnchors(t, s)
-	for _, c := range sortChoices(true, true) {
+	for _, c := range sortChoices(true, true, []store.Profile{{Name: "photojournalism", Title: "Photojournalism"}}) {
 		switch c.Value {
 		case "relevance", "", "newest", "oldest":
 			if c.Anchor != "" {
