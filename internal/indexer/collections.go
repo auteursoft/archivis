@@ -108,8 +108,16 @@ func apartFromCollection(st *store.Store, dir, dataDir, except string, mustExist
 			return fmt.Errorf("%s and the storage location %s are one inside the other: indexing would catalogue moved files again", dir, l)
 		}
 	}
-	if dataDir != "" && overlap(dir, dataDir) {
-		return fmt.Errorf("%s and Archivis's data folder %s are one inside the other", dir, dataDir)
+	if dataDir != "" {
+		// as given to --data, which may be relative to where the command
+		// runs (./catalogue): dir is absolute, and is compared with where
+		// that is
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			dataDir = abs
+		}
+		if overlap(dir, dataDir) {
+			return fmt.Errorf("%s and Archivis's data folder %s are one inside the other", dir, dataDir)
+		}
 	}
 	return nil
 }

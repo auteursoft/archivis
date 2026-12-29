@@ -2145,3 +2145,55 @@ func TestApplyFlagsStoppedMoveNotAnotherDrivesFile(t *testing.T) {
 		}
 	})
 }
+
+// A photo already in slow storage that is flagged for slow storage again
+// is where it was asked to be: nothing is moved, nothing is made below
+// the location for it, and the run says it is there already.
+func TestFlagSlowAgainInSlowStorage(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaa"})
+	if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	f.flag("2024/a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.Failed) != 0 {
+		t.Fatalf("the first move: %+v", a)
+	}
+	at := f.path(f.ids["2024/a.jpg"])
+	if !store.InDir(at, f.cold) {
+		t.Fatalf("not in slow storage: %s", at)
+	}
+	before := treeOf(t, f.cold)
+	f.flag("2024/a.jpg", store.FlagSlow)
+	for _, o := range []FlagApplyOptions{{DryRun: true}, {}} {
+		a := f.apply(o)
+		if len(a.Slow) != 0 || len(a.Failed) != 0 || a.Finished != 0 {
+			t.Fatalf("flagged again (dry run %v): %+v", o.DryRun, a)
+		}
+		if got := f.path(f.ids["2024/a.jpg"]); got != at {
+			t.Fatalf("flagged again (dry run %v): catalogued at %s, was at %s", o.DryRun, got, at)
+		}
+		if after := treeOf(t, f.cold); !reflect.DeepEqual(after, before) {
+			t.Fatalf("flagged again (dry run %v): the location changed:\n%v\nwas\n%v", o.DryRun, after, before)
+		}
+		if len(a.Skipped) != 1 || a.Skipped[0].Path != at || !strings.Contains(a.Skipped[0].Why, "already in that location") {
+			t.Fatalf("flagged again (dry run %v): said %+v", o.DryRun, a.Skipped)
+		}
+	}
+}
+
+// treeOf lists every file and folder below dir.
+func treeOf(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		out = append(out, p)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

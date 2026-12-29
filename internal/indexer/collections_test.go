@@ -722,3 +722,30 @@ func TestAddCollectionThroughALinkToAProtectedFolder(t *testing.T) {
 		t.Fatalf("collections: %v", roots)
 	}
 }
+
+// The data folder may be given relative to where the command runs
+// (--data ./catalogue): a folder inside it is refused all the same, as a
+// collection and as where a collection is relocated to.
+func TestAddCollectionWithARelativeDataFolder(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.root)
+	inside := filepath.Join(base, "catalogue", "photos")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inside, "a.jpg"), []byte("aaa"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(base)
+	for _, data := range []string{"catalogue", "./catalogue", filepath.Join(".", "catalogue") + string(filepath.Separator)} {
+		if _, err := AddCollection(f.st, inside, data, true); err == nil || !strings.Contains(err.Error(), "data folder") {
+			t.Errorf("--data %s: adding a folder inside it: %v", data, err)
+		}
+		if _, err := RelocateCollection(f.st, f.root, inside, data, true); err == nil || !strings.Contains(err.Error(), "data folder") {
+			t.Errorf("--data %s: relocating a collection into it: %v", data, err)
+		}
+	}
+	if roots, _ := f.st.Roots(); len(roots) != 1 || roots[0] != f.root {
+		t.Fatalf("collections: %v", roots)
+	}
+}
