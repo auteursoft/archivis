@@ -14,11 +14,19 @@ import (
 // that opens it.
 func helpBlock(t *testing.T, what, body, id string) (marker, text string) {
 	t.Helper()
-	m := regexp.MustCompile(`(?s)<span class="help[^"]*">\s*(<span class="helpmark"[^>]*aria-describedby="` + id + `"[^>]*>.*?</span>)\s*<span class="helptext" id="` + id + `" role="tooltip">(.*?)</span>\s*</span>`).FindStringSubmatch(body)
+	// a marker that controls a named group: the text has links to follow, so
+	// it is no tooltip (which may hold nothing to press)
+	m := regexp.MustCompile(`(?s)<span class="help[^"]*">\s*(<span class="helpmark"[^>]*aria-controls="` + id + `"[^>]*>.*?</span>)\s*<span class="helptext" id="` + id + `" role="group" aria-label="([^"]+)">(.*?)</span>\s*</span>`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatalf("%s: no help %q with a marker that opens it", what, id)
 	}
-	return m[1], m[2]
+	if !strings.Contains(m[1], `aria-label="`+m[2]+`"`) {
+		t.Errorf("%s: the help %q and its marker are not named the same: %s", what, id, m[1])
+	}
+	if strings.Contains(m[1], "aria-describedby") || strings.Contains(m[1], "aria-expanded") {
+		t.Errorf("%s: the marker of %q describes itself by its text, or says without the script whether it is open: %s", what, id, m[1])
+	}
+	return m[1], m[3]
 }
 
 // guideAnchors are the ids the Scores page gives its sections.
@@ -71,7 +79,7 @@ func TestSortHelpExplainsEveryOption(t *testing.T) {
 	// the marker is beside Sort, before Advanced, and not inside Sort's label
 	sel := strings.Index(body, `name="sort"`)
 	label := sel + strings.Index(body[sel:], `</label>`)
-	at := strings.Index(body, `aria-describedby="sort-help"`)
+	at := strings.Index(body, `aria-controls="sort-help"`)
 	if adv := strings.Index(body, `<details class="advanced"`); !(label < at && at < adv) {
 		t.Errorf("the marker is at %d; Sort's label ends at %d, Advanced starts at %d", at, label, adv)
 	}
@@ -94,10 +102,10 @@ func TestSortHelpExplainsEveryOption(t *testing.T) {
 			t.Errorf("the help for %q says nothing: %q", o[1], plain)
 		}
 	}
-	if n := checkHelpLinks(t, "sort help", text, anchors); n < 4 {
+	if n := checkHelpLinks(t, "sort help", text, anchors); n < 5 {
 		t.Errorf("the sort help links to %d sections of the Scores page", n)
 	}
-	for _, want := range []string{`href="/guide#overall"`, `href="/guide#technical"`, `href="/guide#aesthetic"`, `href="/guide#focus"`} {
+	for _, want := range []string{`href="/guide#overall"`, `href="/guide#technical"`, `href="/guide#aesthetic"`, `href="/guide#focus"`, `href="/guide#colourfulness"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the sort help lacks a link %s", want)
 		}
@@ -251,6 +259,72 @@ func TestHelpOnEveryPageWithTheForm(t *testing.T) {
 			if n := strings.Count(body, `id="`+id+`"`); n != 1 {
 				t.Errorf("%s has the help %s %d times", path, id, n)
 			}
+		}
+	}
+}
+
+// Every option that sorts by a measurement links to the section of the
+// Scores page that says what is measured; the two by date need none.
+func TestEverySortByAMeasurementLinksToItsSection(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	anchors := guideAnchors(t, s)
+	for _, c := range sortChoices(true, true) {
+		switch c.Value {
+		case "relevance", "", "newest", "oldest":
+			if c.Anchor != "" {
+				t.Errorf("%q links to #%s", c.Label, c.Anchor)
+			}
+		default:
+			if !anchors[c.Anchor] {
+				t.Errorf("%q links to no section of the Scores page (%q)", c.Label, c.Anchor)
+			}
+		}
+	}
+	// colourfulness has a section of its own: the colour section is about casts
+	guide := get(t, s.Handler(), "/guide")
+	at := strings.Index(guide, `<h2 id="colourfulness">`)
+	if at < 0 {
+		t.Fatal("the Scores page has no section on colourfulness")
+	}
+	section := guide[at : at+strings.Index(guide[at+10:], "<h2")+10]
+	for _, want := range []string{"Most colourful", "vivid", "no part of the"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section on colourfulness lacks %q:\n%s", want, section)
+		}
+	}
+}
+
+// The help is a disclosure: the script says on the marker whether its text
+// is open (aria-expanded), and Escape or a second press closes it with the
+// focus left on the marker, which the stylesheet's .shut allows.
+func TestHelpIsADisclosure(t *testing.T) {
+	js, err := staticFS.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := strings.Index(string(js), "// help markers")
+	if from < 0 {
+		t.Fatal("the help script is not where it was")
+	}
+	script := string(js)[from:]
+	for _, want := range []string{`setAttribute("aria-expanded"`, `classList.add("shut")`, `mark.focus()`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the help script lacks %s", want)
+		}
+	}
+	css, err := staticFS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := newTestServer(t)
+	show := strings.Index(string(css), ".help.open .helptext { display: block; }")
+	shut := strings.Index(string(css), ".help.shut .helptext { display: none; }")
+	if show < 0 || shut < show {
+		t.Errorf("the stylesheet does not let a shut help stay shut while it has the focus (show at %d, shut at %d)", show, shut)
+	}
+	for _, page := range []string{"/", "/guide"} {
+		if body := get(t, s.Handler(), page); strings.Contains(body, `role="tooltip"`) {
+			t.Errorf("%s has a tooltip", page)
 		}
 	}
 }

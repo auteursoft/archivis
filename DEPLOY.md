@@ -1170,8 +1170,9 @@ at work is never hidden, and says how many are set.
 what every option of the menu sorts by. **Badges ?** at the end of the form
 says what the marks on photos mean: the number (the overall score) and
 *soft*, *exposure*, *cast* and *JPEG*, with what sets each off. Both open
-on hover, on a tap and on keyboard focus, and each line links to its
-section of the **Scores** page.
+on hover, on a tap and on keyboard focus; Escape, a second press or a
+click elsewhere closes them. Each line links to its section of the
+**Scores** page, where there is something measured to explain.
 
 ### Stars
 

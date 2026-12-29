@@ -44,11 +44,13 @@ input[type=search], input[type=text], input[type=number], input:not([type]), sel
 .helptext { display: none; position: absolute; top: 100%; left: 0; z-index: 20; width: min(30em, 86vw); padding: 10px 12px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); font-size: 13px; line-height: 1.45; }
 .help.badges .helptext { left: auto; right: 0; }
 .help:hover .helptext, .help:focus-within .helptext, .help.open .helptext { display: block; }
+.help.shut .helptext { display: none; }
 .helptext ul { margin: 0; padding-left: 1.1em; }
 .helptext li + li { margin-top: 4px; }
 /* Sort shows alone; the filters are under Advanced, which takes the form's width when open */
 .filters .advanced[open] { flex-basis: 100%; }
-.filters .advanced summary { font-size: 13px; user-select: none; }
+.filters .advanced summary { list-style: none; font-size: 13px; user-select: none; }
+.filters .advanced summary::-webkit-details-marker { display: none; }
 .filters .advanced summary::after { content: " ▸"; }
 .filters .advanced[open] summary::after { content: " ▾"; }
 .filters .advanced summary .set { color: var(--accent); font-weight: 600; margin-left: 4px; }

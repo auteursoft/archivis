@@ -163,8 +163,8 @@
     </select>
   </label>
   <span class="help">
-    <span class="helpmark" tabindex="0" role="button" aria-label="What the sort options mean" aria-describedby="sort-help">?</span>
-    <span class="helptext" id="sort-help" role="tooltip"><ul>
+    <span class="helpmark" tabindex="0" role="button" aria-label="What the sort options mean" aria-controls="sort-help">?</span>
+    <span class="helptext" id="sort-help" role="group" aria-label="What the sort options mean"><ul>
       {{range $choices}}<li><b>{{.Label}}</b>: {{.Help}}{{if .Anchor}} <a href="/guide#{{.Anchor}}">More</a>{{end}}</li>
       {{end}}</ul></span>
   </span>
@@ -273,8 +273,8 @@
   <button class="btn primary">Apply</button>
   <a class="btn ghost" href="{{with $p.reset}}{{.}}{{else}}{{$p.action}}{{if .Query}}?q={{q .Query}}{{end}}{{end}}">Reset</a>
   <span class="help badges">
-    <span class="helpmark" tabindex="0" role="button" aria-label="What the badges on photos mean" aria-describedby="badge-help">Badges ?</span>
-    <span class="helptext" id="badge-help" role="tooltip"><ul>
+    <span class="helpmark" tabindex="0" role="button" aria-label="What the badges on photos mean" aria-controls="badge-help">Badges ?</span>
+    <span class="helptext" id="badge-help" role="group" aria-label="What the badges on photos mean"><ul>
       {{range badgeHelp}}<li>{{.Label}} {{.Help}} <a href="/guide#{{.Anchor}}">More</a></li>
       {{end}}</ul></span>
   </span>

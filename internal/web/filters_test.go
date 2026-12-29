@@ -157,3 +157,21 @@ func TestFiltersSetCounts(t *testing.T) {
 		}
 	}
 }
+
+// Advanced draws its own arrow, so the browser's is hidden: Safari shows
+// its marker whatever the summary's display, and there would be two.
+func TestAdvancedHasOneArrow(t *testing.T) {
+	css, err := staticFS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`.filters .advanced summary::after { content: " ▸"; }`,
+		`.filters .advanced summary::-webkit-details-marker { display: none; }`,
+		`.filters .advanced summary { list-style: none;`,
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("the stylesheet lacks %s", want)
+		}
+	}
+}
