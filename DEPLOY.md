@@ -1801,7 +1801,9 @@ general taste the wrong way: `aesthetic suspects` and **Check the
 feedback** compare the judgements given for one profile with each other,
 against that profile's blend. `exclude --rater NAME --profile PROFILE`
 leaves a rater out of that profile alone, and `excluded --profile PROFILE`
-lists what is left out of it.
+lists what is left out of it. A judgement's ID belongs to the taste it was
+given for: `exclude ID --profile PROFILE` leaves one of the profile's out,
+and an ID given for another taste is refused, with the command for it.
 
 **Training a profile.** `aesthetic train --profile PROFILE` (or **Train**
 on the profile's Models page) fits a model to the judgements given for

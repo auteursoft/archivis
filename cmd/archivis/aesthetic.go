@@ -50,12 +50,13 @@ own judgements:
                                   unless they choose another when rating;
                                   --move takes there the ones they gave for
                                   the profile they rated for until now
-  --profile NAME                  models, train, use, suspects, exclude
-                                  --rater, include --rater and excluded then
-                                  work on that profile (default: the general
-                                  taste); train fits a model to the judgements
-                                  given for the profile and adds it to the
-                                  profile's blend if it predicts them better
+  --profile NAME                  models, train, use, suspects, exclude,
+                                  include and excluded then work on that
+                                  profile (default: the general taste); an ID
+                                  given for another taste is refused; train
+                                  fits a model to the judgements given for the
+                                  profile and adds it to the profile's blend
+                                  if it predicts them better
 Also on the web interface's Models page.`)
 	rater := fs.String("rater", "", "train: use only this rater's judgements (default: everyone's); exclude, include: every judgement of this rater")
 	name := fs.String("name", "", "train: name of the new model (default: the rater, or \"user\"; with --profile, the profile and the rater)")
@@ -266,11 +267,22 @@ Also on the web interface's Models page.`)
 			}
 			ids = append(ids, id)
 		}
+		// of the taste named, and of no other: an id of another taste's
+		// judgement is not what its list showed
 		var n int
 		if pos[0] == "exclude" {
-			n, err = st.ExcludeFeedback(ids, who)
+			n, err = st.ExcludeProfileFeedback(in, ids, who)
 		} else {
-			n, err = st.IncludeFeedback(ids)
+			n, err = st.IncludeProfileFeedback(in, ids)
+		}
+		var other *store.FeedbackProfileError
+		if errors.As(err, &other) {
+			// say how to do it for the taste the judgement was given for
+			hint := fmt.Sprintf("archivis aesthetic %s %d, without --profile", pos[0], other.ID)
+			if other.Profile != "" {
+				hint = fmt.Sprintf("archivis aesthetic %s %d --profile %s", pos[0], other.ID, other.Profile)
+			}
+			return fmt.Errorf("%w: nothing was changed (for that one: %s)", err, hint)
 		}
 		if errors.Is(err, store.ErrFeedbackChanged) {
 			if pos[0] == "include" {
@@ -281,7 +293,7 @@ Also on the web interface's Models page.`)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train)\n", pos[0], n)
+		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train%s)\n", pos[0], n, also)
 		return nil
 	case "excluded":
 		rs, err := st.ExcludedProfileRaters(in)
@@ -372,19 +384,14 @@ func runProfile(st *store.Store, pos []string, move bool) error {
 			return errors.New(usage)
 		}
 		rater, to := pos[1], store.ProfileKey(pos[2])
-		from, err := st.RaterProfile(rater)
+		// one change: a move that fails leaves the rater where they were,
+		// so that the same command again moves the ratings
+		from, n, err := st.AssignRater(rater, to, "archivis aesthetic profile assign", move)
 		if err != nil {
-			return err
-		}
-		if err := st.SetRaterProfile(rater, to, "archivis aesthetic profile assign"); err != nil {
 			return err
 		}
 		fmt.Printf("ratings %s gives from now on are for %s, unless they choose another profile when rating\n", rater, profileWord(to))
 		if move {
-			n, err := st.MoveFeedback(rater, from, to)
-			if err != nil {
-				return err
-			}
 			fmt.Printf("moved %d photos' judgements by %s from %s\n", n, rater, profileWord(from))
 		}
 		return nil
@@ -556,7 +563,7 @@ func printProfileFeedbackCheck(c *indexer.FeedbackCheck, also string) {
 		}
 	}
 	if len(c.Judgements) > 0 {
-		fmt.Println("\njudgements far from what the others' predict (leave one out: archivis aesthetic exclude ID):")
+		fmt.Printf("\njudgements far from what the others' predict (leave one out: archivis aesthetic exclude ID%s):\n", also)
 		for _, j := range c.Judgements {
 			fmt.Printf("  %6d  photo %-8d %-16s %s, predicted %.1f\n", j.Feedback.ID, j.Feedback.PhotoID, j.Feedback.Rater, judgementText(j.Feedback), j.Predicted)
 		}

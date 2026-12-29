@@ -130,6 +130,7 @@ details { margin-top: 8px; }
 .card:hover .flags { opacity: 0; }
 .card .flags i { font-style: normal; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: #fff; color: #7a1d14; border: 1px solid #7a1d14; }
 .aesthetic-feedback .seg { border: 0; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+.aesthetic-feedback .seg[hidden] { display: none; }
 .aesthetic-feedback legend { padding: 0; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
 .aesthetic-feedback .rating .btn { flex: 1 0 22px; max-width: 34px; padding: 3px 0; text-align: center; }
 .aesthetic-feedback .btn[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

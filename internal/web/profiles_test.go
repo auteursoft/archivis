@@ -263,9 +263,44 @@ func TestModelsProfiles(t *testing.T) {
 	if rs, _ := st.ExcludedProfileRaters(pj); len(rs) != 0 {
 		t.Fatalf("taken back: %+v", rs)
 	}
-	b.do("POST", "/admin/models/exclude", url.Values{"id": {fmt.Sprint(zed[0])}})
+	// one judgement, by its id: of the taste the form is about, and of no other
+	general, _, _ := st.LatestFeedback("")
+	for what, f := range map[string]url.Values{
+		"the profile's judgement sent as a general one": {"id": {fmt.Sprint(zed[0])}},
+		"a general judgement sent as the profile's":     {"profile": {pj}, "id": {fmt.Sprint(general[0].ID)}},
+	} {
+		if rec := b.do("POST", "/admin/models/exclude", f); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "given for") {
+			t.Fatalf("%s: %d %s", what, rec.Code, rec.Body)
+		}
+	}
+	if ex, _ := st.ExcludedProfileFeedback(pj, 10); len(ex) != 0 {
+		t.Fatalf("left out of the profile by a form about another taste: %+v", ex)
+	}
+	if ex, _ := st.ExcludedFeedback(10); len(ex) != 0 {
+		t.Fatalf("left out of the general taste by a form about the profile: %+v", ex)
+	}
+	if rec := b.do("POST", "/admin/models/exclude", url.Values{"profile": {pj}, "id": {fmt.Sprint(zed[0])}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("leaving one of the profile's out: %d %s", rec.Code, rec.Body)
+	}
 	if ex, _ := st.ExcludedProfileFeedback(pj, 10); len(ex) != 1 || ex[0].ID != zed[0] {
 		t.Fatalf("one judgement left out of the profile: %+v", ex)
+	}
+	if rec := b.do("POST", "/admin/models/include", url.Values{"id": {fmt.Sprint(zed[0])}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("taking the profile's back as a general one: %d", rec.Code)
+	}
+	if ex, _ := st.ExcludedProfileFeedback(pj, 10); len(ex) != 1 {
+		t.Fatalf("still left out of the profile: %+v", ex)
+	}
+	// taken back by the profile's own form, and left out again
+	if rec := b.do("POST", "/admin/models/include", url.Values{"profile": {pj}, "id": {fmt.Sprint(zed[0])}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("taking the profile's back: %d %s", rec.Code, rec.Body)
+	}
+	if ex, _ := st.ExcludedProfileFeedback(pj, 10); len(ex) != 0 {
+		t.Fatalf("taken back into the profile: %+v", ex)
+	}
+	b.do("POST", "/admin/models/exclude", url.Values{"profile": {pj}, "id": {fmt.Sprint(zed[0])}})
+	if ex, _ := st.ExcludedProfileFeedback(pj, 10); len(ex) != 1 {
+		t.Fatalf("left out of the profile again: %+v", ex)
 	}
 	// a profile with judgements stays; zed back to the general taste, and it can go
 	if rec := b.do("POST", "/admin/models/profile-remove", url.Values{"profile": {pj}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "judgement") {
@@ -368,5 +403,70 @@ func TestRatingScriptKeepsWhatWasSaid(t *testing.T) {
 	body := get(t, s.Handler(), fmt.Sprintf("/photo/%d", id))
 	if !regexp.MustCompile(`<p class="note fb-status" role="status"><span class="fb-said">[^<]*</span>Your judgements train`).MatchString(body) {
 		t.Error("the photo page's status line is not a place for what was said, then the rest")
+	}
+}
+
+// Sending a rater's ratings to a profile with the ones they gave before is
+// one change: if the move fails the rater is not assigned either, and the
+// same form sent again moves them.
+func TestRaterMoveIsOneChange(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	st := cat.Store
+	ids := starPhotos(t, cat, 2)
+	if _, err := st.AddProfile("Photojournalism", "root"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, err := st.AddFeedback(rating(id, "zed", "", 7)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.DB.Exec(`CREATE TRIGGER no_move BEFORE UPDATE OF profile ON aesthetic_feedback BEGIN SELECT RAISE(ABORT, 'the move failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	b := &browser{t: t, h: s.Handler()}
+	form := url.Values{"rater": {"zed"}, "to": {"photojournalism"}, "move": {"1"}}
+	if rec := b.do("POST", "/admin/models/rater-profile", form); rec.Code == http.StatusSeeOther || !strings.Contains(rec.Body.String(), "the move failed") {
+		t.Fatalf("a failed move: %d %s", rec.Code, rec.Body)
+	}
+	if def, _ := st.RaterProfile("zed"); def != "" {
+		t.Fatalf("after a failed move zed rates for %q", def)
+	}
+	if _, err := st.DB.Exec(`DROP TRIGGER no_move`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := b.do("POST", "/admin/models/rater-profile", form); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the same form again: %d %s", rec.Code, rec.Body)
+	}
+	if def, _ := st.RaterProfile("zed"); def != "photojournalism" {
+		t.Fatalf("zed rates for %q", def)
+	}
+	var moved int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM aesthetic_feedback WHERE rater = 'zed' AND profile = 'photojournalism'`).Scan(&moved); err != nil || moved != 2 {
+		t.Fatalf("%d of zed's judgements moved (%v)", moved, err)
+	}
+}
+
+// A profile that has no score for the photo offers no verdict on one: the
+// buttons are hidden, and stay hidden under the form's own layout.
+func TestVerdictHiddenWithoutAScore(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	id := starPhotos(t, cat, 1)[0] // no aesthetic score
+	if _, err := cat.Store.AddProfile("Photojournalism", "root"); err != nil {
+		t.Fatal(err)
+	}
+	body := get(t, s.Handler(), fmt.Sprintf("/photo/%d", id))
+	mustContain(t, "the photo page", body, `<fieldset class="seg fb-verdict" hidden>`)
+	css, err := staticFS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flex := strings.Index(string(css), ".aesthetic-feedback .seg { ")
+	hidden := strings.Index(string(css), ".aesthetic-feedback .seg[hidden] { display: none; }")
+	if flex < 0 || !strings.Contains(string(css)[flex:flex+120], "display: flex") {
+		t.Fatal("the form's layout rule is not where it was")
+	}
+	if hidden < flex {
+		t.Errorf("the form's layout shows a hidden part: no rule hides .seg[hidden] after it (%d, %d)", flex, hidden)
 	}
 }

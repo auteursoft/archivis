@@ -395,6 +395,53 @@ func (s *Store) RaterProfiles() ([]RaterProfile, error) {
 	return out, rows.Err()
 }
 
+// AssignRater sends what rater rates from now on to the profile to ("":
+// the general taste), as decided by by, and with move also takes there the
+// judgements they gave for the profile they rated for until now (from),
+// those left out of training left out still. It is one change: if the
+// move fails the rater is not assigned either, so that trying again finds
+// the same from and moves them. It returns from and how many photos'
+// judgements were moved.
+func (s *Store) AssignRater(rater, to, by string, move bool) (from string, moved int, err error) {
+	if strings.TrimSpace(rater) == "" {
+		return "", 0, errors.New("whose ratings? A rater's name is needed")
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return "", 0, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`SELECT profile FROM rater_profiles WHERE rater = ?`, rater).Scan(&from); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", 0, err
+	}
+	if to == "" {
+		if _, err := tx.Exec(`DELETE FROM rater_profiles WHERE rater = ?`, rater); err != nil {
+			return from, 0, err
+		}
+	} else {
+		res, err := tx.Exec(`INSERT OR REPLACE INTO rater_profiles (rater, profile, by, at)
+			SELECT ?, name, ?, ? FROM aesthetic_profiles WHERE name = ?`, rater, by, time.Now().Unix(), to)
+		if err != nil {
+			return from, 0, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return from, 0, fmt.Errorf("%w %q", ErrNoProfile, to)
+		}
+	}
+	if move && from != to {
+		if err := tx.QueryRow(`SELECT COUNT(DISTINCT photo_id) FROM aesthetic_feedback WHERE rater = ? AND profile = ?`, rater, from).Scan(&moved); err != nil {
+			return from, 0, err
+		}
+		if _, err := tx.Exec(`UPDATE aesthetic_feedback SET profile = ? WHERE rater = ? AND profile = ?`, to, rater, from); err != nil {
+			return from, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return from, 0, err
+	}
+	return from, moved, nil
+}
+
 // MoveFeedback gives every judgement rater gave for the profile from to
 // the profile to instead ("": the general taste), those left out of
 // training left out still. It returns how many photos' judgements moved.

@@ -480,19 +480,12 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		// gave for the profile they rated for until now
 		name := strings.TrimSpace(r.PostFormValue("rater"))
 		to := store.ProfileKey(strings.TrimSpace(r.PostFormValue("to")))
-		from, e := st.RaterProfile(name)
+		// one change: a move that fails leaves the rater where they were,
+		// so that the same form again moves the ratings
+		from, moved, e := st.AssignRater(name, to, who, r.PostFormValue("move") == "1")
 		if e != nil {
 			err = e
 			break
-		}
-		if err = st.SetRaterProfile(name, to, who); err != nil {
-			break
-		}
-		moved := 0
-		if r.PostFormValue("move") == "1" {
-			if moved, err = st.MoveFeedback(name, from, to); err != nil {
-				break
-			}
 		}
 		log.Printf("%s: %s's ratings go to the profile %q from now on (%d photos' judgements moved from %q)", who, name, to, moved, from)
 		done = "assigned"
@@ -635,7 +628,8 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			if raterName != "" {
 				err = st.ExcludeProfileRater(in, raterName, who)
 			} else {
-				_, err = st.ExcludeFeedback(ids, who)
+				// of the taste the form is about, and of no other
+				_, err = st.ExcludeProfileFeedback(in, ids, who)
 			}
 			done = "excluded"
 			if errors.Is(err, store.ErrFeedbackChanged) {
@@ -648,7 +642,7 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			if raterName != "" {
 				err = st.IncludeProfileRater(in, raterName)
 			} else {
-				_, err = st.IncludeFeedback(ids)
+				_, err = st.IncludeProfileFeedback(in, ids)
 			}
 			done = "included"
 			if errors.Is(err, store.ErrFeedbackChanged) {
