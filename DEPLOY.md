@@ -1787,9 +1787,10 @@ against that profile's blend. `exclude --rater NAME --profile PROFILE`
 leaves a rater out of that profile alone, and `excluded --profile PROFILE`
 lists what is left out of it. A judgement's ID belongs to the taste it was
 given for: `exclude ID --profile PROFILE` leaves one of the profile's out,
-and an ID given for another taste is refused, with the command for it. `aesthetic train` fits the general taste's
-model, from the judgements given for the general taste: judgements given
-for a profile no longer pull it.
+and an ID given for another taste is refused, with the command for it.
+`aesthetic train` fits the general taste's model, from the judgements
+given for the general taste: judgements given for a profile no longer pull
+it.
 
 `profile add` waits for a running index, as `use` does. `profile remove
 NAME` removes a profile no judgement was given for; one with judgements

@@ -295,7 +295,13 @@ Also on the web interface's Models page.`)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train%s)\n", pos[0], n, also)
+		if in != "" {
+			// no model is trained from a profile's judgements: they are
+			// compared with each other (aesthetic suspects --profile)
+			fmt.Printf("%sd %d judgements given for the profile %s\n", pos[0], n, in)
+			return nil
+		}
+		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train)\n", pos[0], n)
 		return nil
 	case "excluded":
 		rs, err := st.ExcludedProfileRaters(in)
