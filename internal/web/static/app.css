@@ -47,6 +47,14 @@ input[type=search], input[type=text], input[type=number], input:not([type]), sel
 .help.shut .helptext { display: none; }
 .helptext ul { margin: 0; padding-left: 1.1em; }
 .helptext li + li { margin-top: 4px; }
+/* on a narrow screen the text takes the form's width under its marker's line: beside the marker
+   it would run off the screen */
+@media (max-width: 800px) {
+  .filters { position: relative; }
+  .help { position: static; display: block; }
+  .helpmark { vertical-align: top; }
+  .helptext, .help.badges .helptext { top: auto; left: 12px; right: 12px; width: auto; }
+}
 /* Sort shows alone; the filters are under Advanced, which takes the form's width when open */
 .filters .advanced[open] { flex-basis: 100%; }
 .filters .advanced summary { list-style: none; font-size: 13px; user-select: none; }
