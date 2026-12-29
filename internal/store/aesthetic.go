@@ -351,14 +351,22 @@ func (s *Store) AddFeedback(f Feedback) (int64, error) {
 	if f.CreatedAt == 0 {
 		f.CreatedAt = time.Now().Unix()
 	}
+	// One transaction: that the profile exists and the saving are one step,
+	// so a profile removed at the same moment either has this judgement
+	// (and stays, RemoveProfile refusing) or refuses it.
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	if f.Profile != "" {
-		if p, err := s.Profile(f.Profile); err != nil {
+		if ok, err := hasProfile(tx, f.Profile); err != nil {
 			return 0, err
-		} else if p == nil {
+		} else if !ok {
 			return 0, fmt.Errorf("%w %q", ErrNoProfile, f.Profile)
 		}
 	}
-	res, err := s.DB.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at, profile)
+	res, err := tx.Exec(`INSERT INTO aesthetic_feedback (photo_id, rater, rating, verdict, shown, models, created_at, profile)
 		SELECT id, ?, ?, ?, ?, ?, ?, ? FROM photos WHERE id = ?`,
 		f.Rater, f.Rating, nullStr(f.Verdict), f.Shown, nullStr(f.Models), f.CreatedAt, f.Profile, f.PhotoID)
 	if err != nil {
@@ -367,7 +375,11 @@ func (s *Store) AddFeedback(f Feedback) (int64, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrNoPhoto
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // ErrNoPhoto is returned when a photo id does not exist.

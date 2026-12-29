@@ -2,6 +2,8 @@ package main
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -95,6 +97,37 @@ func TestAestheticProfiles(t *testing.T) {
 	if out := mustAesthetic(t, g, "excluded", "--profile", "photojournalism"); !strings.Contains(out, "nothing is left out") {
 		t.Fatalf("after taking back:\n%s", out)
 	}
+	// one judgement by its id: of the taste named, and of no other
+	var zedID, annID string
+	withStore(t, g, func(st *store.Store) {
+		// (the fixture's photos have no embedding, so they are looked up as stored)
+		var z, a int64
+		if err := st.DB.QueryRow(`SELECT id FROM aesthetic_feedback WHERE rater = 'zed' AND profile = 'photojournalism'`).Scan(&z); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DB.QueryRow(`SELECT id FROM aesthetic_feedback WHERE rater = 'ann' AND profile = ''`).Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		zedID, annID = fmt.Sprint(z), fmt.Sprint(a)
+	})
+	if _, err := aesthetic(t, g, "exclude", zedID); !errors.Is(err, store.ErrFeedbackProfile) || !strings.Contains(err.Error(), "--profile photojournalism") {
+		t.Fatalf("the profile's judgement left out without --profile: %v", err)
+	}
+	if _, err := aesthetic(t, g, "exclude", annID, "--profile", "photojournalism"); !errors.Is(err, store.ErrFeedbackProfile) || !strings.Contains(err.Error(), "without --profile") {
+		t.Fatalf("a general judgement left out with --profile: %v", err)
+	}
+	if out := mustAesthetic(t, g, "excluded", "--profile", "photojournalism") + mustAesthetic(t, g, "excluded"); strings.Count(out, "nothing is left out") != 2 {
+		t.Fatalf("something was left out by an id of another taste:\n%s", out)
+	}
+	if out := mustAesthetic(t, g, "exclude", zedID, "--profile", "photojournalism"); !strings.Contains(out, "excluded 1 judgements") || !strings.Contains(out, "archivis aesthetic train --profile photojournalism") {
+		t.Fatalf("exclude ID --profile:\n%s", out)
+	}
+	if _, err := aesthetic(t, g, "include", zedID); !errors.Is(err, store.ErrFeedbackProfile) {
+		t.Fatalf("the profile's judgement taken back without --profile: %v", err)
+	}
+	if out := mustAesthetic(t, g, "include", zedID, "--profile", "photojournalism"); !strings.Contains(out, "included 1 judgements") {
+		t.Fatalf("include ID --profile:\n%s", out)
+	}
 	// its own blend
 	var eight *ml.Aesthetic
 	withStore(t, g, func(st *store.Store) {
@@ -175,4 +208,46 @@ func TestProfileAddWaitsForIndex(t *testing.T) {
 			t.Fatalf("profiles: %+v", ps)
 		}
 	})
+}
+
+// profile assign --move is one change: if the move fails the rater is not
+// assigned either, and the same command again moves the ratings.
+func TestProfileAssignMoveIsOneChange(t *testing.T) {
+	g, _, ids := flagsCatalogue(t)
+	withStore(t, g, func(st *store.Store) {
+		if _, err := st.AddFeedback(store.Feedback{PhotoID: ids["a.jpg"], Rater: "zed", Rating: sql.NullFloat64{Float64: 7, Valid: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB.Exec(`CREATE TRIGGER no_move BEFORE UPDATE OF profile ON aesthetic_feedback BEGIN SELECT RAISE(ABORT, 'the move failed'); END`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	mustAesthetic(t, g, "profile", "add", "Photojournalism")
+	if out, err := aesthetic(t, g, "profile", "assign", "zed", "photojournalism", "--move"); err == nil || !strings.Contains(err.Error(), "the move failed") || strings.Contains(out, "from now on") {
+		t.Fatalf("a failed move: %v\n%s", err, out)
+	}
+	withStore(t, g, func(st *store.Store) {
+		if def, _ := st.RaterProfile("zed"); def != "" {
+			t.Fatalf("after a failed move zed rates for %q", def)
+		}
+		if _, err := st.DB.Exec(`DROP TRIGGER no_move`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out := mustAesthetic(t, g, "profile", "assign", "zed", "photojournalism", "--move"); !strings.Contains(out, "from now on") || !strings.Contains(out, "moved 1 photos' judgements by zed from the general taste") {
+		t.Fatalf("the same command again:\n%s", out)
+	}
+}
+
+// What suspects prints to leave a judgement out names the profile checked.
+func TestSuspectsHintNamesTheProfile(t *testing.T) {
+	c := &indexer.FeedbackCheck{Samples: 30, Judgements: []indexer.SuspectJudgement{{Feedback: store.Feedback{ID: 7, PhotoID: 3, Rater: "zed", Rating: sql.NullFloat64{Float64: 9, Valid: true}}, Predicted: 2}}}
+	out, _ := stdout(t, func() error { printProfileFeedbackCheck(c, " --profile photojournalism"); return nil })
+	if !strings.Contains(out, "archivis aesthetic exclude ID --profile photojournalism") {
+		t.Errorf("the profile's check:\n%s", out)
+	}
+	out, _ = stdout(t, func() error { printFeedbackCheck(c); return nil })
+	if !strings.Contains(out, "archivis aesthetic exclude ID)") || strings.Contains(out, "--profile") {
+		t.Errorf("the general check:\n%s", out)
+	}
 }

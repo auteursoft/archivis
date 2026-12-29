@@ -17,6 +17,32 @@ import (
 // longer left out: its rater has judged the photo again since.
 var ErrFeedbackChanged = errors.New("judged again since")
 
+// ErrFeedbackProfile is returned when a judgement to leave out of a
+// taste's training, or to take back into it, was given for another taste.
+var ErrFeedbackProfile = errors.New("given for another taste")
+
+// FeedbackProfileError is an ErrFeedbackProfile: the judgement ID was given
+// for Profile, not for In, the taste whose training was to change.
+type FeedbackProfileError struct {
+	ID          int64
+	Profile, In string
+}
+
+func (e *FeedbackProfileError) Error() string {
+	return fmt.Sprintf("%v: judgement %d was given for %s, not %s", ErrFeedbackProfile, e.ID, tasteWord(e.Profile), tasteWord(e.In))
+}
+
+// Is makes errors.Is(err, ErrFeedbackProfile) hold.
+func (e *FeedbackProfileError) Is(target error) bool { return target == ErrFeedbackProfile }
+
+// tasteWord names a profile in an error ("": the general taste).
+func tasteWord(profile string) string {
+	if profile == "" {
+		return "the general taste"
+	}
+	return "the profile " + profile
+}
+
 // feedbackCounts returns the judgement that counts for a rater and photo
 // in a profile now (as LatestProfileFeedback takes it); 0 when every one
 // is left out.
@@ -39,7 +65,17 @@ func feedbackCounts(tx *sql.Tx, photo int64, rater, profile string) (int64, erro
 // old: if the rater has judged the photo again since, the new judgement is
 // not the one that was looked at. Then nothing is left out, of any id, and
 // the error is an ErrFeedbackChanged.
+//
+// They are the general taste's judgements: see ExcludeProfileFeedback.
 func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
+	return s.ExcludeProfileFeedback("", ids, by)
+}
+
+// ExcludeProfileFeedback is ExcludeFeedback for the judgements given for a
+// profile ("": the general taste). An id of a judgement given for another
+// taste is not what was looked at either: then nothing is left out, of
+// any id, and the error is an ErrFeedbackProfile.
+func (s *Store) ExcludeProfileFeedback(in string, ids []int64, by string) (int, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -56,6 +92,9 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 		}
 		if err != nil {
 			return 0, err
+		}
+		if profile != in {
+			return 0, &FeedbackProfileError{ID: id, Profile: profile, In: in}
 		}
 		counts, err := feedbackCounts(tx, photo, rater, profile)
 		if err != nil {
@@ -83,7 +122,16 @@ func (s *Store) ExcludeFeedback(ids []int64, by string) (int, error) {
 // leftOutSQL), and taking the old ones back would let an old rating count
 // before a newer verdict. Then nothing is taken back, of any id, and the
 // error is an ErrFeedbackChanged.
+//
+// They are the general taste's judgements: see IncludeProfileFeedback.
 func (s *Store) IncludeFeedback(ids []int64) (int, error) {
+	return s.IncludeProfileFeedback("", ids)
+}
+
+// IncludeProfileFeedback is IncludeFeedback for the judgements given for a
+// profile ("": the general taste). An id of a judgement given for another
+// taste takes nothing back, of any id: the error is an ErrFeedbackProfile.
+func (s *Store) IncludeProfileFeedback(in string, ids []int64) (int, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -99,6 +147,9 @@ func (s *Store) IncludeFeedback(ids []int64) (int, error) {
 		}
 		if err != nil {
 			return 0, err
+		}
+		if profile != in {
+			return 0, &FeedbackProfileError{ID: id, Profile: profile, In: in}
 		}
 		counts, err := feedbackCounts(tx, photo, rater, profile)
 		if err != nil {

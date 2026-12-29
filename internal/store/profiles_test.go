@@ -3,8 +3,10 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -261,7 +263,21 @@ func TestExclusionsArePerProfile(t *testing.T) {
 		}
 		return len(fb)
 	}
-	if n, err := st.ExcludeFeedback([]int64{p}, "root"); err != nil || n != 1 {
+	// an id is left out of the taste named, and of no other: one given for
+	// another taste is refused, and nothing of the list is left out
+	if n, err := st.ExcludeFeedback([]int64{p}, "root"); !errors.Is(err, ErrFeedbackProfile) || n != 0 {
+		t.Fatalf("a profile's judgement left out as a general one: %d %v", n, err)
+	}
+	if n, err := st.ExcludeProfileFeedback(pj, []int64{g}, "root"); !errors.Is(err, ErrFeedbackProfile) || n != 0 {
+		t.Fatalf("a general judgement left out as the profile's: %d %v", n, err)
+	}
+	if n, err := st.ExcludeProfileFeedback(pj, []int64{p, g}, "root"); !errors.Is(err, ErrFeedbackProfile) || n != 0 || count(pj) != 1 || count("") != 1 {
+		t.Fatalf("a list with another taste's judgement: %d %v; general %d, profile %d", n, err, count(""), count(pj))
+	}
+	if _, err := st.ExcludeProfileFeedback("fashion", []int64{p}, "root"); !errors.Is(err, ErrFeedbackProfile) {
+		t.Fatalf("left out of a profile there is none of: %v", err)
+	}
+	if n, err := st.ExcludeProfileFeedback(pj, []int64{p}, "root"); err != nil || n != 1 {
 		t.Fatalf("left out %d: %v", n, err)
 	}
 	if count("") != 1 || count(pj) != 0 {
@@ -279,18 +295,21 @@ func TestExclusionsArePerProfile(t *testing.T) {
 	if sum, _ := st.FeedbackSummary(); sum.Excluded != 0 {
 		t.Fatalf("the general summary: %+v", sum)
 	}
-	if n, err := st.IncludeFeedback([]int64{p}); err != nil || n != 1 || count(pj) != 1 {
+	if n, err := st.IncludeFeedback([]int64{p}); !errors.Is(err, ErrFeedbackProfile) || n != 0 || count(pj) != 0 {
+		t.Fatalf("a profile's judgement taken back as a general one: %d %v", n, err)
+	}
+	if n, err := st.IncludeProfileFeedback(pj, []int64{p}); err != nil || n != 1 || count(pj) != 1 {
 		t.Fatalf("taken back %d (%v), %d in the profile", n, err, count(pj))
 	}
 	// a judgement is stale only once its rater judged the photo again for the same profile
 	add(ps[0].ID, "ann", 4)
-	if n, err := st.ExcludeFeedback([]int64{p}, "root"); err != nil || n != 1 {
+	if n, err := st.ExcludeProfileFeedback(pj, []int64{p}, "root"); err != nil || n != 1 {
 		t.Fatalf("a general judgement since made the profile's stale: %d %v", n, err)
 	}
 	if _, err := st.ExcludeFeedback([]int64{g}, "root"); !errors.Is(err, ErrFeedbackChanged) {
 		t.Fatalf("a general judgement replaced since: %v", err)
 	}
-	st.IncludeFeedback([]int64{p})
+	st.IncludeProfileFeedback(pj, []int64{p})
 	// a rater whole
 	if _, err := st.AddFeedback(rated(ps[1].ID, "pat", pj, 6)); err != nil {
 		t.Fatal(err)
@@ -519,5 +538,106 @@ func TestRestoreKeepsAJudgementsProfile(t *testing.T) {
 	by, err := st.PhotoFeedbacks(again.Photo.ID, "ann")
 	if err != nil || len(by) != 2 || by[pj].Rating.Float64 != 8 || by[""].Rating.Float64 != 4 {
 		t.Fatalf("back with the photo: %+v %v", by, err)
+	}
+}
+
+// AssignRater says where a rater's ratings go from now on and, if asked,
+// moves there the ones they gave until now, as one change: if the move
+// fails the rater is not assigned either, so trying again moves them.
+func TestAssignRaterIsOneChange(t *testing.T) {
+	st, ps, add := feedbackFixture(t, 3)
+	pj := mustProfile(t, st, "Photojournalism").Name
+	add(ps[0].ID, "pat", 2)
+	add(ps[1].ID, "pat", 8)
+	add(ps[2].ID, "ann", 5)
+	in := func(profile string) int {
+		t.Helper()
+		fb, _, err := st.LatestProfileFeedback(profile, "pat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(fb)
+	}
+	if _, _, err := st.AssignRater("pat", "fashion", "root", true); !errors.Is(err, ErrNoProfile) {
+		t.Fatalf("a profile never added: %v", err)
+	}
+	if _, _, err := st.AssignRater(" ", pj, "root", false); err == nil {
+		t.Fatal("no rater named")
+	}
+	// the move fails (as a full disk would make it): nothing changes
+	if _, err := st.DB.Exec(`CREATE TRIGGER no_move BEFORE UPDATE OF profile ON aesthetic_feedback BEGIN SELECT RAISE(ABORT, 'the move failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AssignRater("pat", pj, "root", true); err == nil || !strings.Contains(err.Error(), "the move failed") {
+		t.Fatalf("the failed move: %v", err)
+	}
+	if def, _ := st.RaterProfile("pat"); def != "" || in("") != 2 || in(pj) != 0 {
+		t.Fatalf("after a failed move pat rates for %q, with %d general and %d profile judgements", def, in(""), in(pj))
+	}
+	if _, err := st.DB.Exec(`DROP TRIGGER no_move`); err != nil {
+		t.Fatal(err)
+	}
+	// trying again moves them
+	from, n, err := st.AssignRater("pat", pj, "root", true)
+	if err != nil || from != "" || n != 2 {
+		t.Fatalf("assigned from %q, moved %d: %v", from, n, err)
+	}
+	if def, _ := st.RaterProfile("pat"); def != pj || in("") != 0 || in(pj) != 2 {
+		t.Fatalf("pat rates for %q, with %d general and %d profile judgements", def, in(""), in(pj))
+	}
+	if all, _ := st.RaterProfiles(); len(all) != 1 || all[0].By != "root" {
+		t.Fatalf("listed: %+v", all)
+	}
+	// the same again: nothing to move; without the move, only the assignment
+	if from, n, err := st.AssignRater("pat", pj, "root", true); err != nil || from != pj || n != 0 {
+		t.Fatalf("assigned twice: from %q, moved %d, %v", from, n, err)
+	}
+	if from, n, err := st.AssignRater("pat", "", "root", false); err != nil || from != pj || n != 0 || in(pj) != 2 {
+		t.Fatalf("back to general without the move: from %q, moved %d, %v", from, n, err)
+	}
+	if def, _ := st.RaterProfile("pat"); def != "" {
+		t.Fatalf("pat still rates for %q", def)
+	}
+	// ann's stay where they are throughout
+	if fb, _, _ := st.LatestProfileFeedback("", "ann"); len(fb) != 1 {
+		t.Fatalf("ann's: %+v", fb)
+	}
+}
+
+// A judgement is never saved for a profile that is being removed at the
+// same moment: either it is saved and the profile stays (it has a
+// judgement), or the profile goes and the judgement is refused.
+func TestJudgementAndRemovalDoNotCross(t *testing.T) {
+	st, ps, _ := feedbackFixture(t, 1)
+	for i := 0; i < 150; i++ {
+		name := mustProfile(t, st, fmt.Sprintf("Round %d", i)).Name
+		start := make(chan struct{})
+		done := make(chan error, 2)
+		go func() {
+			<-start
+			_, err := st.AddFeedback(rated(ps[0].ID, "ann", name, 5))
+			done <- err
+		}()
+		go func() {
+			<-start
+			err := st.RemoveProfile(name)
+			if errors.Is(err, ErrProfileInUse) {
+				err = nil
+			}
+			done <- err
+		}()
+		close(start)
+		for k := 0; k < 2; k++ {
+			if err := <-done; err != nil && !errors.Is(err, ErrNoProfile) {
+				t.Fatalf("round %d: %v", i, err)
+			}
+		}
+	}
+	var orphans int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM aesthetic_feedback WHERE profile != '' AND profile NOT IN (SELECT name FROM aesthetic_profiles)`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("%d judgements were saved for a profile removed at the same moment", orphans)
 	}
 }
