@@ -74,7 +74,7 @@ func capabilities(t *testing.T, browser string, kind sessionKind) map[string]any
 		}
 		return map[string]any{"browserName": "chrome", "goog:chromeOptions": opts}
 	case "firefox":
-		opts := map[string]any{"args": []string{"-headless", "--width=1280", "--height=900"}}
+		opts := map[string]any{"args": []string{"-headless"}}
 		if kind == noScripts {
 			opts["prefs"] = map[string]any{"javascript.enabled": false}
 		}
@@ -104,8 +104,8 @@ func openBrowser(t *testing.T, kind sessionKind) *browserPage {
 	t.Cleanup(srv.Close)
 	w := newSession(t, startDriver(t, browser), caps)
 	t.Logf("browser: %s %s", w.Browser, w.Version)
-	if kind == desktop && browser == "safari" {
-		// Safari opens the window as it last was; the others were told a size
+	if browser != "chrome" {
+		// Chrome was told a size as it started
 		if err := w.resize(1280, 900); err != nil {
 			t.Logf("could not size the window: %v", err)
 		}
@@ -483,6 +483,69 @@ func TestBrowserHelpWithoutScripts(t *testing.T) {
 	}
 }
 
+// within checks where a help's open text lies on a narrow screen: all of it
+// within the screen's width, right under its marker's line, and the page no
+// wider than the screen for it.
+func (p *browserPage) within(h *helpIn) {
+	p.t.Helper()
+	v, err := p.w.script("return [window.innerWidth, document.documentElement.scrollWidth]")
+	p.must(err)
+	var widths []float64
+	if err := json.Unmarshal(v, &widths); err != nil || len(widths) != 2 {
+		p.t.Fatalf("the screen's width: %s (%v)", v, err)
+	}
+	screen, page := widths[0], widths[1]
+	if screen > 800 {
+		p.t.Fatalf("this screen is not narrow: %.0f wide", screen)
+	}
+	x, err := p.w.rect(h.text)
+	p.must(err)
+	m, err := p.w.rect(h.mark)
+	p.must(err)
+	if x.X < 0 || x.X+x.Width > screen+0.5 {
+		p.t.Errorf("%s: the text runs from %.0f to %.0f on a screen %.0f wide", h.name, x.X, x.X+x.Width, screen)
+	}
+	if page > screen+0.5 {
+		p.t.Errorf("%s: with the text open the page is %.0f wide on a screen %.0f wide", h.name, page, screen)
+	}
+	if gap := x.Y - (m.Y + m.Height); gap < -2 || gap > 12 {
+		p.t.Errorf("%s: the text starts %.0f below its marker's foot (marker %.0f to %.0f, text from %.0f)", h.name, gap, m.Y, m.Y+m.Height, x.Y)
+	}
+	if x.Width < 200 {
+		p.t.Errorf("%s: the text is %.0f wide: too narrow to read", h.name, x.Width)
+	}
+}
+
+// In a narrow window (every browser lays the page out as it would on a
+// narrow screen) the text takes the form's width under its marker: beside
+// the marker it would run off a phone's screen. The pointer can still go
+// from the marker onto the text and to its links.
+func TestBrowserHelpNarrowWindow(t *testing.T) {
+	p := openBrowser(t, desktop)
+	p.must(p.w.resize(600, 900))
+	for _, id := range []string{"sort-help", "badge-help"} {
+		h := p.load(id)
+		form, err := p.w.find("form.filters")
+		p.must(err)
+		p.must(p.w.click(h.mark, 0, 0))
+		p.expect(h, "a click on the marker in a narrow window", true)
+		p.within(h)
+		f, err := p.w.rect(form)
+		p.must(err)
+		x, err := p.w.rect(h.text)
+		p.must(err)
+		if x.X < f.X || x.X-f.X > 20 || f.X+f.Width-(x.X+x.Width) > 20 || x.X+x.Width > f.X+f.Width {
+			t.Errorf("%s: the text runs from %.0f to %.0f in a form from %.0f to %.0f: it does not take the form's width", id, x.X, x.X+x.Width, f.X, f.X+f.Width)
+		}
+		p.must(p.w.click(p.outside(), 0, 0))
+		p.expect(h, "a click elsewhere", false)
+		p.must(p.w.hover(h.mark, 0, 0))
+		p.expect(h, "the pointer on the marker", true)
+		p.reach(h, h.links[0])
+		p.expect(h, "the pointer moved onto a link of the text", true)
+	}
+}
+
 // On a phone's screen, with a finger (as Chrome emulates both): a tap on
 // the marker opens the text, all of it within the screen's width; a second
 // tap closes it, and so does a tap elsewhere; a link in it can be tapped.
@@ -490,23 +553,10 @@ func TestBrowserHelpTouch(t *testing.T) {
 	p := openBrowser(t, phone)
 	for _, id := range []string{"sort-help", "badge-help"} {
 		h := p.load(id)
-		v, err := p.w.script("return [window.innerWidth, document.documentElement.scrollWidth]")
-		p.must(err)
-		var widths []float64
-		if err := json.Unmarshal(v, &widths); err != nil || len(widths) != 2 {
-			t.Fatalf("the screen's width: %s (%v)", v, err)
-		}
-		if widths[0] > 500 {
-			t.Fatalf("this is no phone's screen: %v wide", widths[0])
-		}
 		out := p.outside()
 		p.must(p.w.tap(h.mark, 0, 0))
 		p.expect(h, "a tap on the marker", true)
-		r, err := p.w.rect(h.text)
-		p.must(err)
-		if r.X < 0 || r.X+r.Width > widths[0]+0.5 {
-			t.Errorf("%s: the text runs from %.0f to %.0f on a screen %.0f wide", id, r.X, r.X+r.Width, widths[0])
-		}
+		p.within(h)
 		p.must(p.w.tap(h.mark, 0, 0))
 		p.expect(h, "a second tap on the marker", false)
 		p.must(p.w.tap(h.mark, 0, 0))

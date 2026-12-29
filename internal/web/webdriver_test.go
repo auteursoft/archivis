@@ -271,13 +271,14 @@ func (w *webdriver) resize(width, height int) error {
 	return err
 }
 
-// actions performs input sources' actions, then lets go of everything.
+// actions performs input sources' actions. The sources stay as they are
+// left for the next call: the mouse where it was moved to, so that its next
+// move starts from there, as a hand's does. (Letting go of everything
+// between calls would put it back in the window's corner, and the way from
+// there to the next place crosses the page.) Every key and button pressed
+// here is let go in the same call.
 func (w *webdriver) actions(sources ...map[string]any) error {
 	_, err := w.call(http.MethodPost, w.in("/actions"), map[string]any{"actions": sources})
-	if err != nil {
-		return err
-	}
-	_, err = w.call(http.MethodDelete, w.in("/actions"), nil)
 	return err
 }
 

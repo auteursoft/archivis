@@ -33,7 +33,6 @@ func TestWebDriverClient(t *testing.T) {
 		"GET /session/s1/element/e1/computedrole":            `{"value":"button"}`,
 		"GET /session/s1/element/e1/rect":                    `{"value":{"x":10.5,"y":20,"width":300,"height":40}}`,
 		"POST /session/s1/actions":                           `{"value":null}`,
-		"DELETE /session/s1/actions":                         `{"value":null}`,
 		"POST /session/s1/execute/sync":                      `{"value":[390,390]}`,
 		"DELETE /session/s1":                                 `{"value":null}`,
 	}
@@ -122,10 +121,10 @@ func TestWebDriverClient(t *testing.T) {
 
 	// Option-Tab: Option goes down first and comes up last
 	check(w.press(keyTab, keyAlt))
-	if n := len(got); got[n-1].method != http.MethodDelete || got[n-1].path != "/session/s1/actions" || got[n-2].path != "/session/s1/actions" {
-		t.Fatalf("actions are performed, then let go: %+v", got[n-2:])
+	if last().method != http.MethodPost || last().path != "/session/s1/actions" {
+		t.Fatalf("actions are performed, and the sources left where they are: %+v", last())
 	}
-	src := got[len(got)-2].body["actions"].([]any)[0].(map[string]any)
+	src := last().body["actions"].([]any)[0].(map[string]any)
 	var keys []string
 	for _, a := range src["actions"].([]any) {
 		m := a.(map[string]any)
@@ -136,7 +135,7 @@ func TestWebDriverClient(t *testing.T) {
 	}
 	// a click: onto the element, down, up, with a mouse
 	check(w.click(e, 3, -4))
-	src = got[len(got)-2].body["actions"].([]any)[0].(map[string]any)
+	src = last().body["actions"].([]any)[0].(map[string]any)
 	acts := src["actions"].([]any)
 	move := acts[0].(map[string]any)
 	if src["type"] != "pointer" || src["parameters"].(map[string]any)["pointerType"] != "mouse" || len(acts) != 4 ||
@@ -145,7 +144,7 @@ func TestWebDriverClient(t *testing.T) {
 		t.Errorf("a click was sent as %v", src)
 	}
 	check(w.tap(e, 0, 0))
-	if src = got[len(got)-2].body["actions"].([]any)[0].(map[string]any); src["parameters"].(map[string]any)["pointerType"] != "touch" {
+	if src = last().body["actions"].([]any)[0].(map[string]any); src["parameters"].(map[string]any)["pointerType"] != "touch" {
 		t.Errorf("a tap was sent as %v", src)
 	}
 	w.quit()
