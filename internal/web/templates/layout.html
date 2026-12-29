@@ -69,7 +69,7 @@
     <span class="badge {{scoreClass .Overall}}">{{f0 .Overall}}</span>
     {{if .Score}}<span class="sim">{{f3 .Score}}</span>{{end}}
     {{if .Stack}}<span class="count" title="{{.Stack}} alike shots">{{.Stack}}</span>{{end}}
-    <span class="flags">{{if lt .FocusScore 0.3}}<i title="out of focus or blurred">soft</i>{{end}}{{if lt .ExposureScore 0.5}}<i title="badly over- or under-exposed">exposure</i>{{end}}{{if and (lt .ColorScore 0.1) (not .Monochrome)}}<i title="strong colour cast">cast</i>{{end}}{{if gt .Blockiness 1.5}}<i title="heavy JPEG compression">JPEG</i>{{end}}</span>
+    <span class="flags">{{range warnings .Photo}}<i title="{{.Title}}">{{.Label}}</i>{{end}}</span>
     <span class="meta">
       <b class="{{unitClass .FocusScore}}">focus {{pct .FocusScore}}</b>
       <b class="{{unitClass .ExposureScore}}">exp {{pct .ExposureScore}}</b>
@@ -154,20 +154,20 @@
   {{with $p.iphone}}<input type="hidden" name="iphone" value="{{.}}">{{end}}
   {{with $p.asort}}<input type="hidden" name="asort" value="{{.}}">{{end}}
   {{with $p.lf}}<input type="hidden" name="lf" value="{{.}}">{{end}}
+  {{/* the menu and its help are one list (sortChoices): Best match on a search, the albums' own order on the album list */}}
+  {{$sort := index $p "sort"}}{{$choices := sortChoices (ne $.Query "") (ne (index $p "albumlist") "")}}
   <label>Sort
     <select name="sort">
-      {{$sort := index $p "sort"}}{{if $.Query}}<option value="relevance" {{if or (eq $sort "") (eq $sort "relevance")}}selected{{end}}>Best match</option>{{end}}{{if $p.albumlist}}<option value="" {{if eq $sort ""}}selected{{end}}>Albums in their order</option>{{end}}
-      <option value="overall" {{if eq $p.sort "overall"}}selected{{end}}>Best overall</option>
-      <option value="technical" {{if eq $p.sort "technical"}}selected{{end}}>Best technical</option>
-      <option value="aesthetic" {{if eq $p.sort "aesthetic"}}selected{{end}}>Most aesthetic</option>
-      <option value="sharpness" {{if eq $p.sort "sharpness"}}selected{{end}}>Sharpest</option>
-      <option value="colorful" {{if eq $p.sort "colorful"}}selected{{end}}>Most colourful</option>
-      <option value="newest" {{if eq $p.sort "newest"}}selected{{end}}>Newest</option>
-      <option value="oldest" {{if eq $p.sort "oldest"}}selected{{end}}>Oldest</option>
-      <option value="faces" {{if eq $p.sort "faces"}}selected{{end}}>Most faces</option>
-      <option value="worst" {{if eq $p.sort "worst"}}selected{{end}}>Worst first (cull)</option>
+      {{range $choices}}<option value="{{.Value}}" {{if or (eq $sort .Value) (and (eq .Value "relevance") (eq $sort ""))}}selected{{end}}>{{.Label}}</option>
+      {{end}}
     </select>
   </label>
+  <span class="help">
+    <span class="helpmark" tabindex="0" role="button" aria-label="What the sort options mean" aria-describedby="sort-help">?</span>
+    <span class="helptext" id="sort-help" role="tooltip"><ul>
+      {{range $choices}}<li><b>{{.Label}}</b>: {{.Help}}{{if .Anchor}} <a href="/guide#{{.Anchor}}">More</a>{{end}}</li>
+      {{end}}</ul></span>
+  </span>
   {{/* every filter is under Advanced: open by itself while one is set, so a filter at work is never hidden */}}
   {{$set := filtersSet $p}}
   <details class="advanced"{{if $set}} open{{end}}>
@@ -272,5 +272,11 @@
   </details>
   <button class="btn primary">Apply</button>
   <a class="btn ghost" href="{{with $p.reset}}{{.}}{{else}}{{$p.action}}{{if .Query}}?q={{q .Query}}{{end}}{{end}}">Reset</a>
+  <span class="help badges">
+    <span class="helpmark" tabindex="0" role="button" aria-label="What the badges on photos mean" aria-describedby="badge-help">Badges ?</span>
+    <span class="helptext" id="badge-help" role="tooltip"><ul>
+      {{range badgeHelp}}<li>{{.Label}} {{.Help}} <a href="/guide#{{.Anchor}}">More</a></li>
+      {{end}}</ul></span>
+  </span>
 </form>
 {{end}}

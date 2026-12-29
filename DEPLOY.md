@@ -1166,6 +1166,13 @@ Duplicates and set pages the form shows **Sort** alone. The filters are
 under **Advanced**. It opens by itself while any filter is set, so a filter
 at work is never hidden, and says how many are set.
 
+**Help where the words appear.** The **?** beside Sort says in a line each
+what every option of the menu sorts by. **Badges ?** at the end of the form
+says what the marks on photos mean: the number (the overall score) and
+*soft*, *exposure*, *cast* and *JPEG*, with what sets each off. Both open
+on hover, on a tap and on keyboard focus, and each line links to its
+section of the **Scores** page.
+
 ### Stars
 
 Star a photo you like with the star on its card, or beside its path on the
