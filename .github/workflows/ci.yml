@@ -303,10 +303,11 @@ jobs:
         shell: bash
         run: |
           # which browser ran, and the failure lines, as annotations
-          # (readable through the API)
-          ran=$(grep -m1 -E '_test\.go:[0-9]+: browser: ' test.log | sed 's/.*: browser: //')
+          # (readable through the API). A grep that finds nothing is no
+          # failure of this step: a run with nothing to report is the aim.
+          ran=$(grep -m1 -E '_test\.go:[0-9]+: browser: ' test.log | sed 's/.*: browser: //' || true)
           echo "::notice title=browsers (${{ matrix.browser }})::ran in ${ran:-no browser}"
-          msg=$(grep -E -- '--- (FAIL|SKIP)|_test\.go:[0-9]+:|^FAIL|panic:' test.log | grep -v ': browser: ' | head -60 | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          msg=$(grep -E -- '--- (FAIL|SKIP)|_test\.go:[0-9]+:|^FAIL|panic:' test.log | grep -v ': browser: ' | head -60 | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' || true)
           if [ -n "$msg" ]; then echo "::warning title=browsers (${{ matrix.browser }})::${msg}"; fi
 
   install:

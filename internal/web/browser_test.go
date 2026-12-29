@@ -320,6 +320,7 @@ func TestBrowserHelpKeyboard(t *testing.T) {
 		// through it and out
 		p.must(p.w.press(keyEnter))
 		p.expect(h, "Enter again", true)
+		// the focus is on the marker: one Tab for each link ends on the last
 		for range h.links {
 			p.tab()
 		}
