@@ -318,7 +318,14 @@ func (s *Server) removeCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	if _, err := s.cat.Store.RemoveRoot(dir); err != nil {
+	// the collection was found above, before the wait for the lock: it
+	// may have been relocated or removed since. Then nothing was removed
+	// (relocated, it is still indexed where it is), and the page says so
+	removed, err := s.cat.Store.RemoveRoot(dir)
+	if err == nil && !removed {
+		err = fmt.Errorf("%s is no longer a collection (it was moved or removed just now): nothing was changed", dir)
+	}
+	if err != nil {
 		s.storageFail(w, r, nil, err)
 		return
 	}

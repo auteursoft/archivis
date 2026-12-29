@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -524,5 +525,31 @@ func TestStorageNameThatChangedNothing(t *testing.T) {
 	}
 	if names, _ := cat.Store.AlbumNames(); names[root] != "Big drive" {
 		t.Fatalf("names: %v", names)
+	}
+}
+
+// The page finds the collection before it waits for the index lock. One
+// moved (or removed) by then is not reported as removed: the removal
+// changed nothing, and moved, its photos are still indexed where it is.
+func TestStorageRemoveThatChangedNothing(t *testing.T) {
+	s, cat, _ := newTestServer(t)
+	root, _ := storageFolders(t, cat)
+	local := &browser{t: t, h: s.Handler(), remote: "127.0.0.1:5555", host: "localhost:8088"}
+	if _, err := cat.Store.DB.Exec(`CREATE TRIGGER passed_over BEFORE DELETE ON roots BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	rec := local.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {root}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a removal that changed nothing: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	mustContain(t, "what the page says", rec.Body.String(), "no longer a collection")
+	if _, err := cat.Store.DB.Exec(`DROP TRIGGER passed_over`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := local.do("POST", "/admin/storage/collection/remove", url.Values{"dir": {root}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("removing it: %d", rec.Code)
+	}
+	if roots, _ := cat.Store.Roots(); slices.Contains(roots, root) {
+		t.Fatalf("still a collection: %v", roots)
 	}
 }
