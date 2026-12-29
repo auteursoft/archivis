@@ -532,18 +532,19 @@ func TestSetFlagDir(t *testing.T) {
 	if err := FlagDirProblem(st, store.FlagLocation{Dir: other.Dir, Token: loc.Token, SystemDisk: true}); err == nil || !strings.Contains(err.Error(), "not the one left") {
 		t.Fatalf("another location's marker: %v", err)
 	}
+	// set again with its marker there: the same storage, unchanged, and
+	// it keeps its marker
 	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
 		t.Fatal(err)
 	}
-	// set again, it is the same storage, and keeps its marker
 	if again := st.FlagLocation(store.FlagSlow); again != loc || FlagDirProblem(st, again) != nil {
 		t.Fatalf("set again: %+v, was %+v; %v", again, loc, FlagDirProblem(st, again))
 	}
 	if ms, _ := filepath.Glob(filepath.Join(got, ".archivis-*")); len(ms) != 1 {
 		t.Fatalf("setting it again left files there: %v", ms)
 	}
-	// a marker the catalogue doesn't know (from another catalogue, or the
-	// other location's) is replaced
+	// a marker the catalogue doesn't know (from another catalogue, or a
+	// copy of the other location's) is replaced
 	for _, token := range []string{strings.Repeat("0", 32), other.Token} {
 		os.WriteFile(filepath.Join(got, StorageMarker), []byte(markerText+"token: "+token+"\n"), 0o644)
 		if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
@@ -552,6 +553,19 @@ func TestSetFlagDir(t *testing.T) {
 		if now := st.FlagLocation(store.FlagSlow); now.Token == token || now.Token == loc.Token || FlagDirProblem(st, now) != nil {
 			t.Fatalf("an unknown marker kept: %+v; %v", now, FlagDirProblem(st, now))
 		}
+	}
+	// set again without it (another drive at that mount point): a new
+	// marker, and the old one no longer checks out
+	was := st.FlagLocation(store.FlagSlow)
+	os.Remove(filepath.Join(got, StorageMarker))
+	if _, err := SetFlagDir(st, store.FlagSlow, got, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := st.FlagLocation(store.FlagSlow); again.Token == was.Token || FlagDirProblem(st, again) != nil || FlagDirProblem(st, was) == nil {
+		t.Fatalf("set again: %+v %v %v", again, FlagDirProblem(st, again), FlagDirProblem(st, was))
+	}
+	if ls, _ := st.StorageLocations(store.FlagSlow); len(ls) != 1 {
+		t.Fatalf("one folder, one location: %+v", ls)
 	}
 }
 
@@ -1969,7 +1983,7 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 		}
 		goes(t, f) // the same storage, though its marker is new
 	})
-	for _, table := range []string{"meta", "flag_moving"} {
+	for _, table := range []string{"storage_locations", "flag_moving"} {
 		t.Run("the same location set again, after a try that failed to save to "+table, func(t *testing.T) {
 			f, left := setup(t)
 			os.Remove(left)
@@ -1979,7 +1993,7 @@ func TestApplyFlagsStoppedMoveKnownGone(t *testing.T) {
 				}
 			}
 			_, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true)
-			if table == "meta" && err == nil {
+			if table == "storage_locations" && err == nil {
 				t.Fatal("the save did not fail: the test tests nothing")
 			}
 			f.st.DB.Exec(`DROP TRIGGER full_INSERT`)
@@ -2130,4 +2144,120 @@ func TestApplyFlagsStoppedMoveNotAnotherDrivesFile(t *testing.T) {
 			t.Fatalf("not moved to the new drive: %+v", a)
 		}
 	})
+}
+
+// A photo already in slow storage that is flagged for slow storage again
+// is where it was asked to be: nothing is moved, nothing is made below
+// the location for it, and the run says it is there already and clears
+// its flags, which are done (a dry run only says so).
+func TestFlagSlowAgainInSlowStorage(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaa"})
+	if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	f.flag("2024/a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.Failed) != 0 {
+		t.Fatalf("the first move: %+v", a)
+	}
+	id := f.ids["2024/a.jpg"]
+	at := f.path(id)
+	if !store.InDir(at, f.cold) {
+		t.Fatalf("not in slow storage: %s", at)
+	}
+	before := treeOf(t, f.cold)
+	_, logged, err := f.st.FlagMoves(10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.flag("2024/a.jpg", store.FlagSlow)
+	for _, o := range []FlagApplyOptions{{DryRun: true}, {}} {
+		a := f.apply(o)
+		if len(a.Slow) != 0 || len(a.Failed) != 0 || a.Finished != 0 {
+			t.Fatalf("flagged again (dry run %v): %+v", o.DryRun, a)
+		}
+		if got := f.path(id); got != at {
+			t.Fatalf("flagged again (dry run %v): catalogued at %s, was at %s", o.DryRun, got, at)
+		}
+		if after := treeOf(t, f.cold); !reflect.DeepEqual(after, before) {
+			t.Fatalf("flagged again (dry run %v): the location changed:\n%v\nwas\n%v", o.DryRun, after, before)
+		}
+		// it is where its flag says: the decision is done, not left
+		// waiting for every run to come
+		if len(a.Skipped) != 0 || len(a.Done) != 1 || a.Done[0] != at {
+			t.Fatalf("flagged again (dry run %v): left %+v, done %v", o.DryRun, a.Skipped, a.Done)
+		}
+		if a.Nothing() {
+			t.Fatalf("flagged again (dry run %v): nothing to say", o.DryRun)
+		}
+		still, err := f.st.StillDecided(id, store.FlagSlow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if still != o.DryRun {
+			t.Fatalf("flagged again (dry run %v): still decided: %v", o.DryRun, still)
+		}
+	}
+	if _, n, err := f.st.FlagMoves(10, 0); err != nil || n != logged {
+		t.Fatalf("%d moves logged, were %d (%v): nothing was moved", n, logged, err)
+	}
+	if a := f.apply(FlagApplyOptions{}); !a.Nothing() {
+		t.Fatalf("the next run: %+v", a)
+	}
+}
+
+// A photo in slow storage whose flag changed before the run got to it
+// keeps its flags, and so does one with a move cut short still noted.
+func TestFlagSlowAgainInSlowStorageKeepsOtherFlags(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"2024/a.jpg": "aaa"})
+	if _, err := SetFlagDir(f.st, store.FlagSlow, f.cold, true); err != nil {
+		t.Fatal(err)
+	}
+	f.flag("2024/a.jpg", store.FlagSlow)
+	if a := f.apply(FlagApplyOptions{}); len(a.Slow) != 1 || len(a.Failed) != 0 {
+		t.Fatalf("the first move: %+v", a)
+	}
+	id := f.ids["2024/a.jpg"]
+	at := f.path(id)
+	f.flag("2024/a.jpg", store.FlagKeep)
+	if a := f.apply(FlagApplyOptions{}); !a.Nothing() {
+		t.Fatalf("flagged keep: %+v", a)
+	}
+	if still, err := f.st.StillDecided(id, store.FlagKeep); err != nil || !still {
+		t.Fatalf("flagged keep: still decided %v (%v)", still, err)
+	}
+	// the store's own check: only a photo still decided for slow storage,
+	// still at that path
+	if err := f.st.SlowAlready(id, at); err != store.ErrNotDecided {
+		t.Fatalf("flagged keep: %v, want ErrNotDecided", err)
+	}
+	f.flag("2024/a.jpg", store.FlagSlow)
+	if err := f.st.SlowAlready(id, at+".elsewhere"); err == nil {
+		t.Fatal("a photo catalogued somewhere else was taken for done")
+	}
+	if still, err := f.st.StillDecided(id, store.FlagSlow); err != nil || !still {
+		t.Fatalf("after the refusals: still decided %v (%v)", still, err)
+	}
+	if err := f.st.SlowAlready(id, at); err != nil {
+		t.Fatal(err)
+	}
+	if still, err := f.st.StillDecided(id, store.FlagSlow); err != nil || still {
+		t.Fatalf("done: still decided %v (%v)", still, err)
+	}
+}
+
+// treeOf lists every file and folder below dir.
+func treeOf(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		out = append(out, p)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

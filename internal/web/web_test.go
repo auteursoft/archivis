@@ -39,7 +39,7 @@ func newTestServer(t *testing.T) (*Server, *catalog.Catalog, int64) {
 		t.Fatal(err)
 	}
 	s := New(cat)
-	t.Cleanup(s.background.Wait) // runs before cat.Close
+	t.Cleanup(s.stopBackground) // runs before cat.Close
 	return s, cat, id
 }
 

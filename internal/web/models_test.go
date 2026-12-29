@@ -833,6 +833,29 @@ func TestModelsSuspectsFollowEveryChange(t *testing.T) {
 	listed("the name taken off", false)
 }
 
+// A model job is background work like any other: none starts once the
+// server is shutting down, when the catalogue is about to close.
+func TestModelsNoJobWhileShuttingDown(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.stopBackground()
+	ran := make(chan struct{}, 1)
+	err := s.startModelJob("a late job", false, func() ([]string, error) { ran <- struct{}{}; return nil, nil })
+	if err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("a job taken while shutting down: %v", err)
+	}
+	select {
+	case <-ran:
+		t.Fatal("the job ran while shutting down")
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.mmu.Lock()
+	job := s.modelJob
+	s.mmu.Unlock()
+	if job != nil && job.Running {
+		t.Fatalf("a job that never ran is shown as under way: %+v", job)
+	}
+}
+
 // The categories file is in the data folder, which --data can put anywhere:
 // the page names the file where it is, not under ~/.archivis.
 func TestModelsPageNamesTheCategoriesFileWhereItIs(t *testing.T) {

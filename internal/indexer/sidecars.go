@@ -336,6 +336,12 @@ func writeSidecar(st *store.Store, c store.SidecarPhoto, f *folder, dry bool, re
 		note(&res.Skipped, "it is inside a photo app's library, which only the app may change")
 		return nil
 	}
+	// the file at a relocated photo's path may be another picture, and the
+	// photo may go back to where it was, with what was written for it
+	if c.Unconfirmed {
+		note(&res.Skipped, "its collection was relocated, and no index has yet confirmed that the file there is this photo: left alone until one has")
+		return nil
+	}
 	ori, known, err := imageio.ReadOrientation(c.Path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

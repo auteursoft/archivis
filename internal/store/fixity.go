@@ -80,6 +80,29 @@ func noteRot(tx *sql.Tx, got, fingerprint string, at int64, id int64, path strin
 	return err
 }
 
+// NoteRot remembers that the content got (a whole-content fingerprint) was
+// found in the file at path, dated mtime, in place of fingerprint, what its
+// photo was catalogued with: found otherwise than by a check, as when a
+// relocated collection's file is not the photo relocated there. That file
+// has no record yet, so it is marked by its name and date alone: the photo
+// it is catalogued as, with got, is a failure until it is accepted, or a
+// check finds fingerprint in it again. Nothing is noted of a got that is
+// not of whole content.
+func (s *Store) NoteRot(got, fingerprint, path string, mtime int64) error {
+	if len(got) != 32 || got == fingerprint || fingerprint == "" {
+		return nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := noteRot(tx, got, fingerprint, time.Now().Unix(), 0, path, mtime); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // A failed check that found other content, of a photo with no marker that
 // is its own: none made for its record, and none from before records were
 // kept (which stands for any file). Another photo's marker for the same

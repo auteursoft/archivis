@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -274,4 +275,49 @@ func TestUsageNamesEverySetsSubcommand(t *testing.T) {
 			t.Errorf("sets %s is not on the usage's line for sets: %q", m[1], line)
 		}
 	}
+}
+
+// No test here runs a command on the data folder of whoever runs the
+// tests: a command's --data defaults to $ARCHIVIS_DATA, else ~/.archivis,
+// and both lead to a folder made for this run (see TestMain).
+func TestCommandsDefaultToAFolderMadeForTheTests(t *testing.T) {
+	if testData == "" {
+		t.Fatal("no folder was made for the tests' commands")
+	}
+	for _, env := range []string{os.Getenv("ARCHIVIS_DATA"), ""} {
+		t.Setenv("ARCHIVIS_DATA", env)
+		if d := defaultData(); !strings.HasPrefix(d, testData+string(filepath.Separator)) {
+			t.Errorf("with ARCHIVIS_DATA=%q a command's data folder is %s, outside %s", env, d, testData)
+		}
+	}
+}
+
+// testData is the folder made for this run's commands.
+var testData string
+
+// TestMain keeps every test of this package away from the data folder of
+// whoever runs them. A command's --data defaults to $ARCHIVIS_DATA, else
+// ~/.archivis, and registering its flags sets that default: a test that
+// did not name its own folder in the environment would run its command
+// on a real catalogue. Here both lead into a folder made for this run
+// (tests still set their own; this is for one that forgets).
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "archivis-cmd-tests")
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "no folder for the tests' commands:", err)
+		os.Exit(1)
+	}
+	testData = dir
+	home := filepath.Join(dir, "home")
+	os.MkdirAll(home, 0o755)
+	os.Setenv("ARCHIVIS_DATA", filepath.Join(dir, "data"))
+	os.Unsetenv("PHOTODEX_DATA")
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home) // the home folder on Windows
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }

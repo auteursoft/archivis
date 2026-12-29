@@ -26,6 +26,7 @@ type browser struct {
 	h      http.Handler
 	cookie *http.Cookie
 	remote string
+	host   string // the name the server is asked by ("" for photos.example)
 	hdr    map[string]string
 }
 
@@ -39,11 +40,14 @@ func (b *browser) do(method, path string, form url.Values) *httptest.ResponseRec
 		req = httptest.NewRequest(method, path, nil)
 	}
 	req.Host = "photos.example"
+	if b.host != "" {
+		req.Host = b.host
+	}
 	if b.remote != "" {
 		req.RemoteAddr = b.remote
 	}
 	if method == http.MethodPost {
-		req.Header.Set("Origin", "http://photos.example")
+		req.Header.Set("Origin", "http://"+req.Host)
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 	} else {
 		req.Header.Set("Sec-Fetch-Dest", "document")

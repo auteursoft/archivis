@@ -94,6 +94,9 @@ type MetaBackfill struct {
 	Changed int    // files changed since they were catalogued (the next index reads them)
 	Left    int    // photos still unread afterwards: those, and any the run stopped before
 	First   string // the first photo not read, and why ("" for none)
+
+	// relocated photos no index has confirmed yet (the next index reads them)
+	Unconfirmed int
 }
 
 func (b MetaBackfill) String() string {
@@ -106,6 +109,9 @@ func (b MetaBackfill) String() string {
 	}
 	if b.Changed > 0 {
 		s += fmt.Sprintf("; %d files changed since they were catalogued (the next index reads them)", b.Changed)
+	}
+	if b.Unconfirmed > 0 {
+		s += fmt.Sprintf("; %d relocated and not yet confirmed (the next index reads them)", b.Unconfirmed)
 	}
 	if b.Left > 0 {
 		s += fmt.Sprintf("; %d left", b.Left)
@@ -146,6 +152,18 @@ func backfillMeta(ctx context.Context, st *store.Store, deadline time.Time, b *M
 				return ctx.Err()
 			}
 			after = p.ID
+			// the file at a relocated photo's path may be another picture
+			// (its date alone, 0 until confirmed, does not keep it out: a
+			// file can be dated 1970)
+			if k, err := st.Lookup(p.Path); err != nil {
+				return err
+			} else if k != nil && k.Unconfirmed {
+				b.Unconfirmed++
+				if b.First == "" {
+					b.First = p.Path + ": its collection was relocated, and no index has yet confirmed that the file there is this photo (the next index reads it)"
+				}
+				continue
+			}
 			m, err := ReadFileMeta(p.Path)
 			if err == nil {
 				// only while the file is (still, once read) the one

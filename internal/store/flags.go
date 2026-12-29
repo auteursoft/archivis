@@ -536,6 +536,36 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 	return tx.Commit()
 }
 
+// SlowAlready records that the photo, decided for slow storage, is in it
+// already, catalogued at path: there is nothing to move, so the flags on
+// it are cleared as after a move (they are done). No move is logged, for
+// none was made, and a note of a move cut short is not touched. Only if
+// the photo is still at path and still decided for slow storage:
+// ErrNotDecided if a decider changed their flag meanwhile.
+func (s *Store) SlowAlready(id int64, path string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ok, err := decidedIn(tx, id, FlagSlow); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotDecided
+	}
+	var at bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM photos WHERE id = ? AND path = ?)`, id, path).Scan(&at); err != nil {
+		return err
+	}
+	if !at {
+		return fmt.Errorf("photo %d is no longer catalogued at %s", id, path)
+	}
+	if _, err := tx.Exec(`DELETE FROM flags WHERE photo_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // MovedToSlowFrom is where the photo now at path was catalogued when it was
 // moved there, to slow storage (the latest such move recorded), or "" if
 // no move to path is recorded.
@@ -632,60 +662,6 @@ func (s *Store) FlagMoves(limit, offset int) ([]FlagMove, int, error) {
 		out = append(out, m)
 	}
 	return out, total, rows.Err()
-}
-
-// The locations files are moved to, set by the operator (archivis flags
-// set-cold / set-delete).
-
-// FlagLocation is where a flag's files are moved to.
-type FlagLocation struct {
-	Dir string // an absolute folder, symlinks resolved; "" when not set
-	// Token is the random text the location's marker file must hold: a
-	// folder with a marker from elsewhere, or with none (a drive not
-	// mounted), is not the location that was set.
-	Token string
-	// SystemDisk: the operator said the folder is on the disk the system
-	// (or the catalogue, or the home folder) is on. Otherwise finding it
-	// there means its drive is not mounted.
-	SystemDisk bool
-}
-
-var flagDirKeys = map[int]string{FlagSlow: "flags_cold", FlagDelete: "flags_delete"}
-
-// FlagLocation is the location for a flag (FlagSlow: slow storage;
-// FlagDelete: the delete location).
-func (s *Store) FlagLocation(flag int) FlagLocation {
-	k, ok := flagDirKeys[flag]
-	if !ok {
-		return FlagLocation{}
-	}
-	return FlagLocation{Dir: s.GetMeta(k + "_dir"), Token: s.GetMeta(k + "_token"), SystemDisk: s.GetMeta(k+"_system") == "1"}
-}
-
-// FlagDir is the folder of a flag's location, or "".
-func (s *Store) FlagDir(flag int) string { return s.FlagLocation(flag).Dir }
-
-// SetFlagLocation sets a flag's location (the zero value unsets it).
-func (s *Store) SetFlagLocation(flag int, l FlagLocation) error {
-	k, ok := flagDirKeys[flag]
-	if !ok {
-		return fmt.Errorf("flag %d has no location", flag)
-	}
-	system := ""
-	if l.SystemDisk {
-		system = "1"
-	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for key, v := range map[string]string{k + "_dir": l.Dir, k + "_token": l.Token, k + "_system": system} {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, key, v); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // File is the path of the catalogue's database file ("" if unknown).
