@@ -88,7 +88,7 @@ func TestFiltersOpenWhenAFilterIsSet(t *testing.T) {
 		{"year_to=2021", "Advanced 1 set"},
 		{"year=2020", "Advanced 1 set"}, // an older link's single year shows in Years
 		{"source=memes", "Advanced 1 set"},
-		{"min_overall=70&min_exposure=0.5&max_cast=3&max_jpeg=1.5&min_aesthetic=6&faces=1&person=1&tag=x&starred=1&flag=keep&mono=only&source=all&copies=one&year_from=2020&camera=a&path=b&words=c&keyword=d", "Advanced 18 set"},
+		{"min_overall=70&min_focus=0.7&min_exposure=0.5&max_cast=3&max_jpeg=1.5&min_aesthetic=6&faces=1&person=1&tag=x&starred=1&flag=keep&mono=only&source=all&copies=one&year_from=2020&camera=a&path=b&words=c&keyword=d", "Advanced 19 set"}, // every one
 		{"camera=+", "Advanced"}, // blank
 	} {
 		open, summary, _, _ := advanced(t, c.query, get(t, h, "/?"+c.query))
