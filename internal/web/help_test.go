@@ -115,7 +115,7 @@ func TestSortHelpExplainsEveryOption(t *testing.T) {
 // The menu and its help are one list: the options as before, and Best
 // match first on a search.
 func TestSortChoices(t *testing.T) {
-	plain := sortChoices(false, false)
+	plain := sortChoices(false, false, nil)
 	var values []string
 	for _, c := range plain {
 		values = append(values, c.Value)
@@ -126,10 +126,10 @@ func TestSortChoices(t *testing.T) {
 	if got := strings.Join(values, " "); got != "overall technical aesthetic sharpness colorful newest oldest faces worst" {
 		t.Fatalf("the options: %s", got)
 	}
-	if search := sortChoices(true, false); len(search) != 10 || search[0].Value != "relevance" || search[0].Label != "Best match" {
+	if search := sortChoices(true, false, nil); len(search) != 10 || search[0].Value != "relevance" || search[0].Label != "Best match" {
 		t.Fatalf("on a search: %+v", search)
 	}
-	if list := sortChoices(false, true); len(list) != 10 || list[0].Value != "" || list[0].Label != "Albums in their order" {
+	if list := sortChoices(false, true, nil); len(list) != 10 || list[0].Value != "" || list[0].Label != "Albums in their order" {
 		t.Fatalf("on the album list: %+v", list)
 	}
 }

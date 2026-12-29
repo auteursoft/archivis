@@ -34,8 +34,9 @@ var sortList = []sortChoice{
 }
 
 // sortChoices is the Sort menu of a page: on a search, Best match comes
-// first; on the album list, the albums' own order.
-func sortChoices(search, albumList bool) []sortChoice {
+// first; on the album list, the albums' own order. Each aesthetic profile
+// has a sort of its own, after the general taste's Most aesthetic.
+func sortChoices(search, albumList bool, profiles []store.Profile) []sortChoice {
 	var out []sortChoice
 	if search {
 		out = append(out, sortChoice{"relevance", "Best match", "closest to what you searched for.", ""})
@@ -43,7 +44,17 @@ func sortChoices(search, albumList bool) []sortChoice {
 	if albumList {
 		out = append(out, sortChoice{"", "Albums in their order", "the albums as \"Albums by\" orders them; any other choice shows the albums that hold matching photos, by their best match.", ""})
 	}
-	return append(out, sortList...)
+	for _, c := range sortList {
+		out = append(out, c)
+		if c.Value != "aesthetic" {
+			continue
+		}
+		for _, p := range profiles {
+			out = append(out, sortChoice{store.ProfileSort(p.Name), "Most aesthetic (" + p.Title + ")",
+				"how appealing the photo is by the " + p.Title + " profile, a taste of its own beside the general one: its predicted rating out of 10.", "aesthetic"})
+		}
+	}
+	return out
 }
 
 // The limits past which a card carries a warning badge, and from which its

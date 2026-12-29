@@ -279,16 +279,61 @@ func sampleFolds(samples []Sample, folds int, seed int64) ([]int, int) {
 	return fold, n
 }
 
+// TrainProfile fits a model for a profile ("": the general taste) as
+// TrainAesthetic does: to the judgements given for that profile (rater:
+// only that rater's; "": everyone's) that are not left out of training,
+// starting from the profile's own blend and compared with it on
+// judgements held out from fitting. Nothing is stored. Unless opt names
+// it, the model is called after the profile, and the rater if one is
+// given ("photojournalism", "photojournalism-pat"); for the general
+// taste, after the rater, or "user".
+func TrainProfile(st *store.Store, profile, rater string, opt TrainOptions) (*TrainResult, error) {
+	blend, err := ProfileAesthetics(st, profile) // also: is there such a profile
+	if err != nil {
+		return nil, err
+	}
+	fb, embs, err := st.LatestProfileFeedback(profile, rater)
+	if err != nil {
+		return nil, err
+	}
+	if opt.Name == "" {
+		opt.Name = rater
+		if profile != "" {
+			opt.Name = strings.TrimSuffix(profile+"-"+ModelName(rater), "-")
+		}
+	}
+	return TrainAesthetic(FeedbackSamples(fb, embs), blend, opt)
+}
+
 // SaveTrained registers a trained model (inactive) with its evaluation; with
 // activate it also joins the blend with the proposed weights, scores every
 // photo from its stored embedding and updates the blended scores.
 func SaveTrained(st *store.Store, res *TrainResult, activate bool) error {
-	metrics, _ := json.Marshal(map[string]any{
+	return SaveTrainedFor(st, "", res, activate)
+}
+
+// SaveTrainedFor is SaveTrained for a model trained for a profile ("":
+// the general taste): with activate it joins that profile's blend, and
+// that profile's score of every photo is worked out again. The general
+// blend and scores, and the other profiles', stay as they are.
+func SaveTrainedFor(st *store.Store, profile string, res *TrainResult, activate bool) error {
+	m := map[string]any{
 		"samples": res.Samples, "ratings": res.Ratings, "lambda": res.Lambda,
 		"prior_rmse": round3(res.PriorRMSE), "rmse": round3(res.RMSE),
 		"prior_spearman": round3(res.PriorRho), "spearman": round3(res.Rho),
 		"mix": res.Mix, "blend_rmse": round3(res.BlendRMSE),
-	})
+	}
+	if profile != "" {
+		p, err := st.Profile(profile)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return fmt.Errorf("%w %q", store.ErrNoProfile, profile)
+		}
+		m["profile"] = profile // whose judgements it was fitted to
+	}
+	metrics, _ := json.Marshal(m)
 	if _, err := st.AddAestheticModel(store.AestheticModel{ID: res.Model.ID, Name: res.Model.Name, Kind: "user",
 		Parent: res.Parent, Model: res.Model.JSON(), Metrics: string(metrics)}); err != nil {
 		return err
@@ -296,7 +341,7 @@ func SaveTrained(st *store.Store, res *TrainResult, activate bool) error {
 	if !activate {
 		return nil
 	}
-	return Activate(st, res.Weights)
+	return ActivateProfile(st, profile, res.Weights)
 }
 
 // Activate sets the blend weights, scores photos that a newly active model
@@ -467,9 +512,14 @@ func MetricsNote(js string) string {
 		Samples   int      `json:"samples"`
 		PriorRMSE *float64 `json:"prior_rmse"`
 		RMSE      *float64 `json:"rmse"`
+		Profile   string   `json:"profile"`
 	}
 	if js == "" || json.Unmarshal([]byte(js), &m) != nil || m.PriorRMSE == nil || m.RMSE == nil {
 		return ""
 	}
-	return fmt.Sprintf("trained on %d judgements; held-out error %.2f -> %.2f", m.Samples, *m.PriorRMSE, *m.RMSE)
+	in := ""
+	if m.Profile != "" {
+		in = " given for the profile " + m.Profile
+	}
+	return fmt.Sprintf("trained on %d judgements%s; held-out error %.2f -> %.2f", m.Samples, in, *m.PriorRMSE, *m.RMSE)
 }

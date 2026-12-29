@@ -497,26 +497,21 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 		log.Printf("%s: %s's ratings go to the profile %q from now on (%d photos' judgements moved from %q)", who, name, to, moved, from)
 		done = "assigned"
 	case "evaluate", "train":
-		if in != "" {
-			err = errors.New("Evaluate and Train fit the general taste's model")
-			break
-		}
+		// for the profile the form is about: its own judgements, from its
+		// own blend, into its own blend
 		train := r.PathValue("action") == "train"
 		force := r.PostFormValue("force") == "1"
 		kind := "Evaluating a new aesthetic model"
 		if train {
 			kind = "Training an aesthetic model"
 		}
+		blend, scores := "the blend", "every photo's aesthetic score was"
+		if in != "" {
+			kind += " for " + title
+			blend, scores = title+"'s blend", "the profile's score of every photo was"
+		}
 		err = s.startModelJob(kind, train, func() ([]string, error) {
-			fb, embs, err := st.LatestFeedback("")
-			if err != nil {
-				return nil, err
-			}
-			active, err := indexer.ActiveAesthetics(st)
-			if err != nil {
-				return nil, err
-			}
-			res, err := indexer.TrainAesthetic(indexer.FeedbackSamples(fb, embs), active, indexer.TrainOptions{Name: "user"})
+			res, err := indexer.TrainProfile(st, in, "", indexer.TrainOptions{})
 			if err != nil {
 				return nil, err
 			}
@@ -524,21 +519,21 @@ func (s *Server) modelsAction(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case !train:
 				if res.Better {
-					lines = append(lines, "It would join the blend: Train saves it.")
+					lines = append(lines, "It would join "+blend+": Train saves it.")
 				} else {
 					lines = append(lines, "It is not clearly better yet: more judgements help.")
 				}
 			case res.Better || force:
-				if err := indexer.SaveTrained(st, res, true); err != nil {
+				if err := indexer.SaveTrainedFor(st, in, res, true); err != nil {
 					return lines, err
 				}
-				lines = append(lines, fmt.Sprintf("Saved as %s and added to the blend; every photo's aesthetic score was worked out again.", res.Model.ID))
-				log.Printf("%s trained the aesthetic model %s and added it to the blend", who, res.Model.ID)
+				lines = append(lines, fmt.Sprintf("Saved as %s and added to %s; %s worked out again.", res.Model.ID, blend, scores))
+				log.Printf("%s trained the aesthetic model %s and added it to the blend (profile %q)", who, res.Model.ID, in)
 			default:
-				if err := indexer.SaveTrained(st, res, false); err != nil {
+				if err := indexer.SaveTrainedFor(st, in, res, false); err != nil {
 					return lines, err
 				}
-				lines = append(lines, fmt.Sprintf("Saved as %s, but not added to the blend: it is not clearly better yet. Add it below, or train again with more judgements.", res.Model.ID))
+				lines = append(lines, fmt.Sprintf("Saved as %s, but not added to %s: it is not clearly better yet. Add it below, or train again with more judgements.", res.Model.ID, blend))
 			}
 			return lines, nil
 		})

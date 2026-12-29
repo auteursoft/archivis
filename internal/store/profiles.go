@@ -441,3 +441,83 @@ func (s *Store) Raters() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// A profile's sort: the photos by that profile's score, highest first (as
+// "aesthetic" sorts by the general taste's). Its name is "aesthetic:" and
+// the profile's name.
+
+const profileSortPrefix = "aesthetic:"
+
+var profileSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ProfileSort is the name of a profile's sort (see Filter.Sort).
+func ProfileSort(profile string) string { return profileSortPrefix + profile }
+
+// SortProfile is the profile a sort goes by, and whether the sort is a
+// profile's at all. Only a name a profile can have counts (ProfileName
+// makes them): the name becomes part of the query.
+func SortProfile(sort string) (string, bool) {
+	name, ok := strings.CutPrefix(sort, profileSortPrefix)
+	if !ok || name == GeneralProfile || len(name) > 40 || !profileSlug.MatchString(name) {
+		return "", false
+	}
+	return name, true
+}
+
+// profileKey is the SQL expression of a photo's score for the profile a
+// sort goes by (NULL: none), and whether the sort is a profile's. It
+// holds no comma and no " BY ", which Filter.order and qualify rely on.
+func profileKey(sort string) (string, bool) {
+	name, ok := SortProfile(sort)
+	if !ok {
+		return "", false
+	}
+	return `(SELECT score FROM profile_scores WHERE photo_id = photos.id AND profile = '` + name + `')`, true
+}
+
+// KnownSort is sort, unless it is the sort of a profile there is none of
+// (removed since a link was made): then "overall", as for any unknown
+// sort.
+func (s *Store) KnownSort(sort string) (string, error) {
+	name, ok := SortProfile(sort)
+	if !ok {
+		return sort, nil
+	}
+	p, err := s.Profile(name)
+	if err != nil {
+		return sort, err
+	}
+	if p == nil {
+		return "overall", nil
+	}
+	return sort, nil
+}
+
+// ProfileScoresOf returns a profile's score of each of the photos ids
+// that has one.
+func (s *Store) ProfileScoresOf(profile string, ids []int64) (map[int64]float64, error) {
+	out := map[int64]float64{}
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		rows, err := s.DB.Query(`SELECT photo_id, score FROM profile_scores WHERE profile = ? AND photo_id IN (`+
+			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, append([]any{profile}, int64sToAny(chunk)...)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			var v float64
+			if err := rows.Scan(&id, &v); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = v
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

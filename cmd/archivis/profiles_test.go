@@ -126,9 +126,12 @@ func TestAestheticProfiles(t *testing.T) {
 	if _, err := aesthetic(t, g, "suspects", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgements so far") {
 		t.Fatalf("too few in the profile: %v", err)
 	}
-	// train fits the general taste
-	if _, err := aesthetic(t, g, "train", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "--profile") {
-		t.Fatalf("train --profile: %v", err)
+	// train for the profile needs enough judgements of the profile too
+	if _, err := aesthetic(t, g, "train", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgements so far") {
+		t.Fatalf("train --profile with too few: %v", err)
+	}
+	if _, err := aesthetic(t, g, "train", "--profile", "fashion"); err == nil || !strings.Contains(err.Error(), "fashion") {
+		t.Fatalf("training a profile never added: %v", err)
 	}
 	// a profile with judgements stays
 	if _, err := aesthetic(t, g, "profile", "remove", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgement") {

@@ -374,16 +374,54 @@ func (c *Catalog) filtered(hits []vindex.Hit, f store.Filter, k int) ([]PhotoHit
 // SortHits re-orders search results by one of the browse orders (see
 // store.Filter.Sort); "" or "relevance" keeps the similarity ranking. It
 // is applied to the best matches, e.g. "newest among the best matches".
-func SortHits(hits []PhotoHit, by string) {
+// st is read only for a profile's sort (store.ProfileSort), for the
+// profile's scores of the results.
+func SortHits(st *store.Store, hits []PhotoHit, by string) error {
 	if by == "" || by == "relevance" {
-		return
+		return nil
 	}
-	less := PhotoLess(by)
+	ids := make([]int64, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ID
+	}
+	less, err := SortLess(st, by, ids)
+	if err != nil {
+		return err
+	}
 	sort.SliceStable(hits, func(i, j int) bool { return less(hits[i].Photo, hits[j].Photo) })
+	return nil
+}
+
+// SortLess is PhotoLess for the photos ids, also under a profile's sort
+// (store.ProfileSort): a Photo does not carry a profile's score of it, so
+// the scores of those photos are read from st, and a photo the profile
+// has no score for comes last, as an unscored one does under "aesthetic".
+// The sort of a profile there is none of is by overall score, as any
+// unknown sort.
+func SortLess(st *store.Store, by string, ids []int64) (func(a, b store.Photo) bool, error) {
+	profile, ok := store.SortProfile(by)
+	if !ok {
+		return PhotoLess(by), nil
+	}
+	if known, err := st.KnownSort(by); err != nil || known != by {
+		return PhotoLess(known), err
+	}
+	scores, err := st.ProfileScoresOf(profile, ids)
+	if err != nil {
+		return nil, err
+	}
+	of := func(p store.Photo) float64 {
+		if v, ok := scores[p.ID]; ok {
+			return v
+		}
+		return -1
+	}
+	return func(a, b store.Photo) bool { return of(a) > of(b) }, nil
 }
 
 // PhotoLess reports whether photo a comes before b in one of the browse
-// orders (see store.Filter.Sort; "overall" for "" or anything unknown).
+// orders (see store.Filter.Sort; "overall" for "" or anything unknown). A
+// profile's sort is not one of them: SortLess.
 func PhotoLess(by string) func(a, b store.Photo) bool {
 	aes := func(p store.Photo) float64 {
 		if p.Aesthetic.Valid {

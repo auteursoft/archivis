@@ -32,17 +32,14 @@
 </table>
 <button class="btn">Set the blend</button> <small class="note">{{if $in}}This profile's score of a photo is the weighted average of the models ticked. Its blend starts as the general one; changing it changes nothing of the general score.{{else}}The score shown is the weighted average of the models ticked. Every model ever used is kept, so going back is ticking the earlier ones again.{{end}}</small>
 </form>
+<div class="inviteform">
+  <form method="post" action="/admin/models/evaluate">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<button class="btn">Evaluate</button></form>
+  <form method="post" action="/admin/models/train">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<button class="btn primary">Train</button> <label class="check"><input type="checkbox" name="force" value="1"> add it to the blend even if not clearly better</label></form>
+  <form method="post" action="/admin/models/check">{{if $in}}<input type="hidden" name="profile" value="{{$in}}">{{end}}<button class="btn">Check the feedback</button></form>
+</div>
 {{if $in}}
-<div class="inviteform">
-  <form method="post" action="/admin/models/check"><input type="hidden" name="profile" value="{{$in}}"><button class="btn">Check the feedback</button></form>
-</div>
-<p class="note">Check the feedback looks for judgements and raters that pull this profile the wrong way, among the judgements given for it. It runs in the background. On the server: <code>archivis aesthetic suspects --profile {{$in}}</code>.</p>
+<p class="note">Evaluate fits a model to every judgement given for {{.Profile.Title}} and says how well it predicts judgements it did not see, changing nothing. Train does the same and adds the model to this profile's blend if it predicts them clearly better than the blend does now; the general score stays as it is. Once it has, <b>Most aesthetic ({{.Profile.Title}})</b> in the Sort menu lists photos by this profile's taste. Check the feedback looks for judgements and raters that pull this profile the wrong way, among the judgements given for it. Each runs in the background. On the server: <code>archivis aesthetic train --profile {{$in}} --dry-run</code>, <code>archivis aesthetic train --profile {{$in}}</code>, <code>archivis aesthetic suspects --profile {{$in}}</code>.</p>
 {{else}}
-<div class="inviteform">
-  <form method="post" action="/admin/models/evaluate"><button class="btn">Evaluate</button></form>
-  <form method="post" action="/admin/models/train"><button class="btn primary">Train</button> <label class="check"><input type="checkbox" name="force" value="1"> add it to the blend even if not clearly better</label></form>
-  <form method="post" action="/admin/models/check"><button class="btn">Check the feedback</button></form>
-</div>
 <p class="note">Evaluate fits a model to every judgement{{if .Profiles}} given for the general taste{{end}} and says how well it predicts judgements it did not see, changing nothing. Train does the same and adds the model to the blend if it predicts them clearly better. Check the feedback looks for judgements and raters that pull the model the wrong way. Each runs in the background. On the server: <code>archivis aesthetic train --dry-run</code>, <code>archivis aesthetic train</code>, <code>archivis aesthetic suspects</code>.</p>
 {{end}}
 
