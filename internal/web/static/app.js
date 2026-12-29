@@ -69,40 +69,6 @@
     }
   });
 
-  // help markers (beside Sort; for the badges on cards): the stylesheet
-  // shows their text on hover and on keyboard focus. Here a tap or click
-  // opens it too and a second one closes it, as do Escape and a click
-  // elsewhere.
-  document.querySelectorAll(".help").forEach((h) => {
-    const mark = h.querySelector(".helpmark");
-    if (!mark) return;
-    const toggle = () => {
-      if (h.classList.contains("open")) {
-        h.classList.remove("open");
-        mark.blur();
-      } else {
-        h.classList.add("open");
-      }
-    };
-    mark.addEventListener("click", toggle);
-    mark.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        toggle();
-      }
-    });
-    h.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      h.classList.remove("open");
-      if (h.contains(document.activeElement)) document.activeElement.blur();
-    });
-  });
-  document.addEventListener("click", (e) => {
-    document.querySelectorAll(".help.open").forEach((h) => {
-      if (!h.contains(e.target)) h.classList.remove("open");
-    });
-  });
-
   // aesthetic feedback on the photo page
   document.querySelectorAll(".aesthetic-feedback").forEach((f) =>
     f.addEventListener("click", async (e) => {
@@ -289,4 +255,37 @@
     })
   );
 
+  // help markers (beside Sort; for the badges on cards): the stylesheet
+  // shows their text on hover and on keyboard focus. Here a tap or click
+  // opens it too and a second one closes it, as do Escape and a click
+  // elsewhere.
+  document.querySelectorAll(".help").forEach((h) => {
+    const mark = h.querySelector(".helpmark");
+    if (!mark) return;
+    const toggle = () => {
+      if (h.classList.contains("open")) {
+        h.classList.remove("open");
+        mark.blur();
+      } else {
+        h.classList.add("open");
+      }
+    };
+    mark.addEventListener("click", toggle);
+    mark.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggle();
+      }
+    });
+    h.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      h.classList.remove("open");
+      if (h.contains(document.activeElement)) document.activeElement.blur();
+    });
+  });
+  document.addEventListener("click", (e) => {
+    document.querySelectorAll(".help.open").forEach((h) => {
+      if (!h.contains(e.target)) h.classList.remove("open");
+    });
+  });
 })();
