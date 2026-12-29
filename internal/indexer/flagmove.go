@@ -320,7 +320,15 @@ func SetStorage(st *store.Store, flag int, dir string, systemDisk bool) (Storage
 			n, is, kindName(flag), why, set, abs)
 	}
 	for _, l := range locs {
-		if (match != nil && l.ID == match.ID) || (taken != nil && l.ID == taken.ID) || (l.Kind == flag && l.Dir == abs) {
+		// the location that dir is by its marker (match, taken) needs
+		// no folder apart from itself: dir may be its own folder, as
+		// recorded or where a link there leads now, or one right away
+		// from it, its storage moved. A folder inside the one it was in,
+		// or holding it, is not where its storage moved to (the marker
+		// copied there, say): what is recorded of its files would be
+		// re-pointed into a folder they are not in
+		its := (match != nil && l.ID == match.ID) || (taken != nil && l.ID == taken.ID)
+		if (its && (l.Dir == abs || l.Dir == named || resolved(l.Dir) == abs)) || (l.Kind == flag && l.Dir == abs) {
 			continue // the location dir is, or was in this folder
 		}
 		if overlap(abs, l.Dir) || overlap(named, l.Dir) {

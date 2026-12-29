@@ -248,6 +248,10 @@ func (s *Store) TakeOverStorage(id int64, kind int, dir string, systemDisk bool)
 		return fmt.Errorf("%s is a location of that kind already", l.Dir)
 	case l.Current:
 		return fmt.Errorf("%s is where files are moved now: set another location first", l.Dir)
+	case TrimDir(l.Dir) != TrimDir(dir) && (InDir(dir, l.Dir) || InDir(l.Dir, dir)):
+		// not somewhere it can have moved to: what is recorded of its
+		// files would be re-pointed into a folder they are not in
+		return fmt.Errorf("%s and %s are one inside the other", l.Dir, dir)
 	}
 	// only slow storage becomes the delete location here (two kinds): the
 	// photos catalogued in it, or at dir, are not deleted files

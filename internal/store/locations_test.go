@@ -668,3 +668,40 @@ func TestForgetStorageKeepsWhatRestoresNeed(t *testing.T) {
 		}
 	}
 }
+
+// Taking a location over where it now is re-points what is recorded of
+// its files. A folder inside it, or holding it, is not somewhere it can
+// have moved to: refused, with nothing re-pointed.
+func TestTakeOverStorageRefusesANestedFolder(t *testing.T) {
+	st := pathStore(t, "/pics/1.jpg")
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/outer/trash", Token: "t1"})
+	st.SetFlagLocation(FlagDelete, FlagLocation{Dir: "/trash2", Token: "t2"})
+	ls, _ := st.StorageLocations(FlagDelete)
+	if len(ls) != 2 || ls[1].Dir != "/outer/trash" || ls[1].Current {
+		t.Fatalf("locations: %+v", ls)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at)
+		VALUES ('f1', 1, 1, '/pics/gone.jpg', '/outer/trash/gone.jpg', '{}', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"/outer/trash/sub", "/outer", "/"} {
+		if err := st.TakeOverStorage(ls[1].ID, FlagSlow, dir, false); err == nil {
+			t.Errorf("taken over at %s", dir)
+		}
+		var at string
+		if err := st.DB.QueryRow(`SELECT deleted_path FROM deleted_photos`).Scan(&at); err != nil || at != "/outer/trash/gone.jpg" {
+			t.Fatalf("at %s: the deleted photo's file is recorded at %s (%v)", dir, at, err)
+		}
+		if after, _ := st.StorageLocations(FlagDelete); !reflect.DeepEqual(after, ls) {
+			t.Fatalf("at %s: the locations changed: %+v", dir, after)
+		}
+	}
+	// where it is, and elsewhere, as before
+	if err := st.TakeOverStorage(ls[1].ID, FlagSlow, "/mnt/cold", false); err != nil {
+		t.Fatal(err)
+	}
+	var at string
+	if err := st.DB.QueryRow(`SELECT deleted_path FROM deleted_photos`).Scan(&at); err != nil || at != "/mnt/cold/gone.jpg" {
+		t.Fatalf("moved elsewhere: recorded at %s (%v)", at, err)
+	}
+}

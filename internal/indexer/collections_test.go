@@ -749,3 +749,93 @@ func TestAddCollectionWithARelativeDataFolder(t *testing.T) {
 		t.Fatalf("collections: %v", roots)
 	}
 }
+
+// A location used before is taken over for the other kind where it is, or
+// where its storage was moved to: not in a folder inside it or holding
+// it. With its marker copied into one, that folder is refused like any
+// folder not apart from a location, and what is recorded of the files in
+// the location (a deleted photo's file, here) is left as it is.
+func TestSetStorageRefusesAFolderNestedWithTheLocationItWouldTakeOver(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.trash)
+	// the delete location was base/outer/trash, and is no longer
+	old := filepath.Join(base, "outer", "trash")
+	sub := filepath.Join(old, "sub")
+	for _, d := range []string{sub, filepath.Join(base, "trash2")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{old, filepath.Join(base, "trash2")} {
+		if _, err := SetStorage(f.st, store.FlagDelete, d, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(old, "Archive1", "gone.jpg")
+	if _, err := f.st.DB.Exec(`INSERT INTO deleted_photos (fingerprint, size, mtime, path, deleted_path, given, deleted_at)
+		VALUES ('f1', 1, 1, '/pics/gone.jpg', ?, '{}', 1)`, file); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := os.ReadFile(filepath.Join(old, StorageMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.st.StorageLocations(0)
+	for name, dir := range map[string]string{"a folder inside it": sub, "the folder holding it": filepath.Dir(old)} {
+		copied := filepath.Join(dir, StorageMarker)
+		if err := os.WriteFile(copied, marker, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, flag := range []int{store.FlagSlow, store.FlagDelete} {
+			if _, err := SetStorage(f.st, flag, dir, true); err == nil || !(strings.Contains(err.Error(), "must be apart") || strings.Contains(err.Error(), "one inside the other")) {
+				t.Errorf("%s, with its marker, as the %s location: %v", name, kindName(flag), err)
+			}
+		}
+		os.Remove(copied)
+		if after, _ := f.st.StorageLocations(0); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s: the locations changed:\n%+v\nwere\n%+v", name, after, before)
+		}
+		var at string
+		if err := f.st.DB.QueryRow(`SELECT deleted_path FROM deleted_photos`).Scan(&at); err != nil || at != file {
+			t.Fatalf("%s: the deleted photo's file is recorded at %s, was at %s (%v)", name, at, file, err)
+		}
+	}
+}
+
+// The storage of a location used before, moved, with a link left where it
+// was: set where it is now, it is that location still (the link leads to
+// the same folder, not to one nested with it).
+func TestSetStorageTakesOverALocationMovedBehindALink(t *testing.T) {
+	f := newFlagMoveFixture(t, map[string]string{"a.jpg": "aaa"})
+	base := filepath.Dir(f.trash)
+	old, moved := filepath.Join(base, "old-trash"), filepath.Join(base, "moved", "trash")
+	for _, d := range []string{old, filepath.Join(base, "trash2"), filepath.Dir(moved)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{old, filepath.Join(base, "trash2")} {
+		if _, err := SetStorage(f.st, store.FlagDelete, d, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(old, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, old); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	c, err := SetStorage(f.st, store.FlagSlow, moved, true)
+	if err != nil {
+		t.Fatalf("set where its storage is now: %v", err)
+	}
+	if loc := f.st.FlagLocation(store.FlagSlow); c.Dir != moved || loc.Dir != moved {
+		t.Fatalf("%+v, slow storage at %s", c, loc.Dir)
+	}
+	ds, _ := f.st.StorageLocations(store.FlagDelete)
+	for _, d := range ds {
+		if d.Dir == old || d.Dir == moved {
+			t.Fatalf("still a delete location: %+v", d)
+		}
+	}
+}
