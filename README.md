@@ -207,5 +207,19 @@ provider (`coreml`, `coreml-gpu`, ...) against the same references, and
 compares its outputs and speed with the CPU's (see DEPLOY.md, "Comparing
 the Neural Engine, GPU and CPU").
 
+The pages are also tested at work in real browsers, with a keyboard, a
+mouse and (in Chrome's emulation of a phone) a finger. These tests are
+behind a build tag, so `go test ./...` needs no browser. They drive the
+browser through its own driver (chromedriver, geckodriver or safaridriver,
+which must be installed with it; Safari wants `sudo safaridriver --enable`
+once):
+
+```sh
+ARCHIVIS_BROWSER=safari go test -tags browser -run TestBrowser -v ./internal/web/
+```
+
+CI runs them in Chrome, Firefox and Safari. They cannot tell what a screen
+reader says aloud, nor stand in for a phone's own browser.
+
 The earlier Python prototype lives in the `legacy/` folder of
 [auteursoft/DoFISaC](https://github.com/auteursoft/DoFISaC) for reference.
