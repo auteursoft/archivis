@@ -8,6 +8,8 @@
 <p>Penalises clipped highlights (more than 1% of pixels at 250+), crushed shadows (more than 4% at 5 or below), a mean luminance far from the middle, and a compressed tonal range (flat or hazy frames). Low-key and high-key images are penalised by design: filter with care.</p>
 <h2 id="colour">White balance / colour cast</h2>
 <p>The colour of the light is estimated from image edges (the "grey-edge" method of van de Weijer et al.), which is less fooled by large coloured objects than averaging pixels. The cast is reported as the angle between that light colour and neutral grey, with its direction (warm/yellow, cool/blue, green, magenta). Half of ordinary photos measure under 3°, which counts as neutral; a 10% colour shift reads about 4–5°, and 12° or more is a strong cast. Black &amp; white images are detected and exempt. A single photo cannot always tell a coloured light from a coloured scene (a sunset, a yellow wall), so treat it as a flag, not a verdict.</p>
+<h2 id="colourfulness">Colourfulness</h2>
+<p>How vivid the photo's colours are, by Hasler and Süsstrunk's measure: how widely its colours spread, plus part of how far they sit from grey on average. About 0 is grey, 33 moderately colourful, and 60 or more vivid. It is shown on a photo's page and orders the <b>Most colourful</b> sort. It describes a photo and does not judge it: it is no part of the technical, aesthetic or overall score.</p>
 <h2 id="noise">Noise</h2>
 <p>Immerkær's noise operator, averaged over 16×16 blocks, read from the flattest tenth of the frame and reported as the standard deviation in 8-bit levels. Using only flat regions keeps fine texture (foliage, fabric, hair) from being mistaken for noise.</p>
 <h2 id="technical">Technical rating</h2>

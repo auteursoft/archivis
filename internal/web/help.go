@@ -26,7 +26,7 @@ var sortList = []sortChoice{
 	{"technical", "Best technical", "how well the photo is made (focus, exposure, noise, compression), as people rate it.", "technical"},
 	{"aesthetic", "Most aesthetic", "how appealing people are likely to find the photo: their predicted rating out of 10.", "aesthetic"},
 	{"sharpness", "Sharpest", "the best-focused photos first.", "focus"},
-	{"colorful", "Most colourful", "the most vivid colours first.", ""},
+	{"colorful", "Most colourful", "the most vivid colours first.", "colourfulness"},
 	{"newest", "Newest", "by the date taken, latest first.", ""},
 	{"oldest", "Oldest", "by the date taken, earliest first; photos with no date come last.", ""},
 	{"faces", "Most faces", "the photos with the most faces first.", "faces"},
