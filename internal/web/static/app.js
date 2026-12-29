@@ -91,19 +91,23 @@
     f.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-verdict],[data-rating]");
       if (!b) return;
-      const msg = f.querySelector(".fb-status");
+      // What was saved is said where "You said" is. The rest of the line
+      // stays, and so does that place: it says what was said for the next
+      // taste chosen.
+      const said = f.querySelector(".fb-said");
       const body = b.dataset.rating ? { rating: +b.dataset.rating } : { verdict: b.dataset.verdict };
+      const chosen = taste && taste.selectedOptions[0]; // as it was when clicked
       if (taste) body.profile = taste.value;
       try {
         await post(`/api/photo/${f.dataset.photo}/aesthetic`, body);
+        const what = b.dataset.rating ? `${b.dataset.rating} / 10` : b.textContent.toLowerCase();
+        if (chosen) chosen.dataset.said = what;
+        if (chosen && chosen !== taste.selectedOptions[0]) return; // another taste was chosen meanwhile: its line stands
         f.querySelectorAll("[aria-pressed]").forEach((x) => x.removeAttribute("aria-pressed"));
         b.setAttribute("aria-pressed", "true");
-        const said = b.dataset.rating ? `${b.dataset.rating} / 10` : b.textContent.toLowerCase();
-        if (taste) taste.selectedOptions[0].dataset.said = said;
-        msg.textContent = "Saved: " + said + (taste ? ` (${taste.selectedOptions[0].textContent})` : "") +
-          ". It will help train the next aesthetic model.";
+        said.textContent = "Saved: " + what + (chosen ? ` (${chosen.textContent})` : "") + ". ";
       } catch (err) {
-        msg.textContent = "Not saved: " + err.message;
+        said.textContent = "Not saved: " + err.message + ". ";
       }
     });
   });

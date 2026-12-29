@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -329,4 +330,36 @@ func TestPhotoPageSaysWhatWasSaidPerProfile(t *testing.T) {
 	}
 	page := (&browser{t: t, h: s.Handler()}).do("GET", fmt.Sprintf("/photo/%d", r.Photo.ID), nil).Body.String()
 	mustContain(t, "the photo page", page, "You said: 4 / 10.", `data-said="9 / 10"`, `data-said="4 / 10"`)
+}
+
+// The rating script says what was saved where "You said" is (.fb-said) and
+// leaves the rest of the status line alone. Replacing the whole line would
+// drop that place, and choosing another profile afterwards could no longer
+// say what was said for it.
+func TestRatingScriptKeepsWhatWasSaid(t *testing.T) {
+	js, err := staticFS.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := strings.Index(string(js), "// aesthetic feedback on the photo page")
+	to := strings.Index(string(js), "// flags:")
+	if from < 0 || to < from {
+		t.Fatalf("the rating script is not where it was: %d, %d", from, to)
+	}
+	block := string(js)[from:to]
+	if strings.Contains(block, "fb-status") {
+		t.Error("the rating script writes over the whole status line (.fb-status), and with it the place that says what was said")
+	}
+	for _, want := range []string{`said.textContent = "Saved: "`, `said.textContent = "Not saved: "`, "`You said: ${o.dataset.said}. `"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the rating script lacks %s", want)
+		}
+	}
+	// the page gives the script that place, with the rest of the line beside it
+	s, cat, _ := newTestServer(t)
+	id := starPhotos(t, cat, 1)[0]
+	body := get(t, s.Handler(), fmt.Sprintf("/photo/%d", id))
+	if !regexp.MustCompile(`<p class="note fb-status" role="status"><span class="fb-said">[^<]*</span>Your judgements train`).MatchString(body) {
+		t.Error("the photo page's status line is not a place for what was said, then the rest")
+	}
 }
