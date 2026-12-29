@@ -171,6 +171,29 @@ func TestApplyFlagsReport(t *testing.T) {
 			!strings.Contains(got, "flags: left 1 photos:") || !strings.Contains(got, "b.jpg: its file changed since it was indexed") {
 			t.Fatalf("log: %q", got)
 		}
+		// flagged for slow storage when it is there already: said once,
+		// and the flag is done
+		st.SetFlag(0, ids["a.jpg"], store.FlagSlow)
+		for _, c := range []struct {
+			o    indexer.FlagApplyOptions
+			want string
+		}{
+			{indexer.FlagApplyOptions{DryRun: true}, "flags: 1 photos are already in slow storage: would clear their flags\n"},
+			{indexer.FlagApplyOptions{Only: store.FlagSlow}, "flags: 1 photos are already in slow storage: cleared their flags\n"},
+			{indexer.FlagApplyOptions{Only: store.FlagSlow}, ""},
+		} {
+			log.Reset()
+			if !applyFlags(context.Background(), st, c.o, &log) {
+				t.Fatalf("a photo already in slow storage counted as a failure: %q", log.String())
+			}
+			got := log.String()
+			if i := strings.Index(got, "flags: left"); i >= 0 {
+				got = got[:i] // b.jpg, as before
+			}
+			if got != c.want {
+				t.Fatalf("log (dry run %v): %q, want %q", c.o.DryRun, got, c.want)
+			}
+		}
 	})
 }
 

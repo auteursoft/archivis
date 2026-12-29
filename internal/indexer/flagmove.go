@@ -541,9 +541,12 @@ type SkippedMove struct{ Path, Why string }
 type FlagApply struct {
 	Slow, Deleted []string // the files moved (their old paths), by kind
 	Finished      int      // moves an earlier run was stopped in the middle of, completed
-	Skipped       []SkippedMove
-	Failed        []SkippedMove
-	NotReady      []string // a location with photos waiting that nothing can be moved to, and why
+	// photos decided for slow storage that are in it already: nothing to
+	// move, and their flags are cleared as done (or would be)
+	Done     []string
+	Skipped  []SkippedMove
+	Failed   []SkippedMove
+	NotReady []string // a location with photos waiting that nothing can be moved to, and why
 	// what a person gave deleted photos, passed to an identical photo
 	// still catalogued
 	LabelsMoved, RatingsMoved, StarsMoved int
@@ -560,7 +563,7 @@ type FlagApply struct {
 // Nothing reports whether there was nothing to do or say.
 func (a FlagApply) Nothing() bool {
 	r := a.Restores
-	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting)+a.Forgotten == 0
+	return len(a.Slow)+len(a.Deleted)+a.Finished+len(a.Done)+len(a.Skipped)+len(a.Failed)+len(a.NotReady)+len(r.Restored)+len(r.Failed)+len(r.Waiting)+a.Forgotten == 0
 }
 
 // FlagApplyOptions say what ApplyFlags does.
@@ -725,6 +728,25 @@ func ApplyFlags(ctx context.Context, st *store.Store, o FlagApplyOptions) (FlagA
 				// which the next index reads again), but back in place
 				if !o.DryRun {
 					settle()
+				}
+				// flagged for slow storage, and in it already: there is
+				// nothing to move, so the decision is done. Left set,
+				// its flag would wait for every run to come. Not while a
+				// move of it that was cut short is still to be settled
+				if fi, err := os.Lstat(p.Path); flag == store.FlagSlow && store.InDir(p.Path, loc.Dir) && err == nil && fi.Mode().IsRegular() && (!was || knownGone(m)) {
+					if o.DryRun {
+						logf("%s is already in slow storage: would clear its flags\n", p.Path)
+					} else if err := st.SlowAlready(p.ID, p.Path); errors.Is(err, store.ErrNotDecided) {
+						a.Skipped = append(a.Skipped, SkippedMove{p.Path, "its flag changed while files were being moved"})
+						continue
+					} else if err != nil {
+						a.Failed = append(a.Failed, SkippedMove{p.Path, err.Error()})
+						continue
+					} else {
+						logf("%s is already in slow storage: cleared its flags\n", p.Path)
+					}
+					a.Done = append(a.Done, p.Path)
+					continue
 				}
 				a.Skipped = append(a.Skipped, SkippedMove{p.Path, why})
 				continue

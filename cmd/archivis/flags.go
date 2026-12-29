@@ -315,6 +315,13 @@ func applyFlags(ctx context.Context, st *store.Store, o indexer.FlagApplyOptions
 		}
 		fmt.Fprintln(w)
 	}
+	if n := len(a.Done); n > 0 {
+		cleared := "cleared"
+		if o.DryRun {
+			cleared = "would clear"
+		}
+		fmt.Fprintf(w, "flags: %d photos are already in slow storage: %s their flags\n", n, cleared)
+	}
 	for _, n := range a.NotReady {
 		fmt.Fprintf(w, "error: flags: %s\n", n)
 	}

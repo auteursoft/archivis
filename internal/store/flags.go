@@ -536,6 +536,36 @@ func (s *Store) MovedToSlow(id int64, from, newPath string, mtime int64, decided
 	return tx.Commit()
 }
 
+// SlowAlready records that the photo, decided for slow storage, is in it
+// already, catalogued at path: there is nothing to move, so the flags on
+// it are cleared as after a move (they are done). No move is logged, for
+// none was made, and a note of a move cut short is not touched. Only if
+// the photo is still at path and still decided for slow storage:
+// ErrNotDecided if a decider changed their flag meanwhile.
+func (s *Store) SlowAlready(id int64, path string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ok, err := decidedIn(tx, id, FlagSlow); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotDecided
+	}
+	var at bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM photos WHERE id = ? AND path = ?)`, id, path).Scan(&at); err != nil {
+		return err
+	}
+	if !at {
+		return fmt.Errorf("photo %d is no longer catalogued at %s", id, path)
+	}
+	if _, err := tx.Exec(`DELETE FROM flags WHERE photo_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // MovedToSlowFrom is where the photo now at path was catalogued when it was
 // moved there, to slow storage (the latest such move recorded), or "" if
 // no move to path is recorded.

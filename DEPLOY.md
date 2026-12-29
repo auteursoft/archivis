@@ -1638,6 +1638,9 @@ archivis flags apply               # move it
 - A photo already in slow storage that is then flagged **Delete** keeps
   the same folders in the delete location
   (`/Volumes/Cold/to-delete/Archive1/2024/trip/a.NEF`).
+- A photo already in slow storage that is flagged **Slow storage** again
+  is not moved: it is where it was asked to be, so the run clears its
+  flags and says how many photos that was.
 - A run that is killed while copying between drives can leave a partial
   file named like `a.NEF.archivis-moving-123456` in the location. It is
   never used or removed by a later run; delete it.
