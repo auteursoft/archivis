@@ -231,15 +231,29 @@ func (p *browserPage) tab() {
 	p.must(p.w.press(keyTab, p.tabMods...))
 }
 
-// tabTo presses Tab until the focus is on the element.
+// tabTo presses Tab until the focus is on the element. If it never gets
+// there, it says where the focus went instead.
 func (p *browserPage) tabTo(e elem) bool {
 	p.t.Helper()
+	var went []string
 	for i := 0; i < 80; i++ {
 		p.tab()
-		if a, err := p.w.active(); err == nil && a == e {
+		a, err := p.w.active()
+		if err == nil && a == e {
 			return true
 		}
+		if len(went) < 14 {
+			at := fmt.Sprint(err)
+			if err == nil {
+				html, _, _ := p.w.prop(a, "outerHTML")
+				at = fmt.Sprintf("%.60s", strings.Join(strings.Fields(html), " "))
+			}
+			if len(went) == 0 || went[len(went)-1] != at {
+				went = append(went, at)
+			}
+		}
 	}
+	p.t.Logf("Tab went to: %s", strings.Join(went, " | "))
 	return false
 }
 
@@ -507,53 +521,61 @@ func TestBrowserFiltersTouch(t *testing.T) {
 // marker; Tab goes on into the text's links and out of it; a link leads to
 // its section of the Scores page.
 func TestBrowserHelpKeyboard(t *testing.T) {
-	p := openBrowser(t, desktop)
 	for _, id := range []string{"sort-help", "badge-help"} {
-		h := p.findTab(id)
-		p.expect(h, "Tab onto the marker", true)
-		p.must(p.w.press(keyEscape))
-		p.expect(h, "Escape", false)
-		p.expectFocus(h, "Escape", h.mark, "the marker")
-		p.must(p.w.press(keySpace))
-		p.expect(h, "Space on the closed marker", true)
-		p.must(p.w.press(keySpace))
-		p.expect(h, "Space on the open marker", false)
-		p.expectFocus(h, "Space on the open marker", h.mark, "the marker")
-		p.must(p.w.press(keyEnter))
-		p.expect(h, "Enter on the closed marker", true)
-		// into the text
+		t.Run(id, func(t *testing.T) { helpKeyboard(t, id) })
+	}
+}
+
+// helpKeyboard uses one help from the keyboard, in a browser of its own:
+// its last step leaves the page by a link, and the next help starts as a
+// person's visit does, on a page just opened.
+func helpKeyboard(t *testing.T, id string) {
+	p := openBrowser(t, desktop)
+	h := p.findTab(id)
+	p.expect(h, "Tab onto the marker", true)
+	p.must(p.w.press(keyEscape))
+	p.expect(h, "Escape", false)
+	p.expectFocus(h, "Escape", h.mark, "the marker")
+	p.must(p.w.press(keySpace))
+	p.expect(h, "Space on the closed marker", true)
+	p.must(p.w.press(keySpace))
+	p.expect(h, "Space on the open marker", false)
+	p.expectFocus(h, "Space on the open marker", h.mark, "the marker")
+	p.must(p.w.press(keyEnter))
+	p.expect(h, "Enter on the closed marker", true)
+	// into the text
+	p.tab()
+	p.expectFocus(h, "Tab from the open marker", h.links[0], "the first link of the text")
+	p.expect(h, "Tab from the open marker", true)
+	p.must(p.w.press(keyEscape))
+	p.expect(h, "Escape on a link of the text", false)
+	p.expectFocus(h, "Escape on a link of the text", h.mark, "the marker")
+	// through it and out
+	p.must(p.w.press(keyEnter))
+	p.expect(h, "Enter again", true)
+	// the focus is on the marker: one Tab for each link ends on the last
+	for range h.links {
 		p.tab()
-		p.expectFocus(h, "Tab from the open marker", h.links[0], "the first link of the text")
-		p.expect(h, "Tab from the open marker", true)
-		p.must(p.w.press(keyEscape))
-		p.expect(h, "Escape on a link of the text", false)
-		p.expectFocus(h, "Escape on a link of the text", h.mark, "the marker")
-		// through it and out
-		p.must(p.w.press(keyEnter))
-		p.expect(h, "Enter again", true)
-		// the focus is on the marker: one Tab for each link ends on the last
-		for range h.links {
-			p.tab()
-		}
-		p.expectFocus(h, "Tab to the last link", h.links[len(h.links)-1], "the last link of the text")
-		p.expect(h, "Tab to the last link", true)
-		p.tab()
-		p.expect(h, "Tab out of the text", false)
-		// a link leads to its section
-		h = p.findTab(id)
-		p.tab()
-		p.expectFocus(h, "Tab from the marker", h.links[0], "the first link of the text")
-		href, _, err := p.w.attr(h.links[0], "href")
-		p.must(err)
-		p.must(p.w.press(keyEnter))
-		var at string
-		if !p.eventually(func() bool { at, _ = p.w.url(); return strings.HasSuffix(at, href) }) {
-			t.Errorf("%s: Enter on the first link (%s) led to %s", id, href, at)
-			continue
-		}
-		if _, err := p.w.find(`[id="` + href[strings.Index(href, "#")+1:] + `"]`); err != nil {
-			t.Errorf("%s: the page %s has no such section: %v", id, href, err)
-		}
+	}
+	p.expectFocus(h, "Tab to the last link", h.links[len(h.links)-1], "the last link of the text")
+	p.expect(h, "Tab to the last link", true)
+	p.tab()
+	p.expect(h, "Tab out of the text", false)
+	// a link leads to its section
+	h = p.findTab(id)
+	p.tab()
+	p.expectFocus(h, "Tab from the marker", h.links[0], "the first link of the text")
+	href, _, err := p.w.attr(h.links[0], "href")
+	p.must(err)
+	p.must(p.w.press(keyEnter))
+	var at string
+	if !p.eventually(func() bool { at, _ = p.w.url(); return strings.HasSuffix(at, href) }) {
+		t.Fatalf("%s: Enter on the first link (%s) led to %s", id, href, at)
+	}
+	// (the address changes before the new page is there to look in)
+	section := `[id="` + href[strings.Index(href, "#")+1:] + `"]`
+	if !p.eventually(func() bool { _, err = p.w.find(section); return err == nil }) {
+		t.Errorf("%s: the page %s has no such section: %v", id, href, err)
 	}
 }
 
