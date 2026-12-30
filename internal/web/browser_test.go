@@ -4,11 +4,17 @@ package web
 
 // Tests in real browsers. The other tests read the pages' markup, the
 // stylesheet and the script as text; what a person meets is those three at
-// work in a browser: whether the help opens when the pointer is on its
-// marker, where the focus goes, what the browser hands a screen reader.
-// These tests open the app's own pages in Chrome, Firefox or Safari and use
-// them with a keyboard, a mouse and a finger (the last in Chrome's
-// emulation of a phone).
+// work in a browser: whether Advanced opens and the form wraps within a
+// narrow screen, whether the help opens when the pointer is on its marker,
+// where the focus goes, what the browser hands a screen reader. These tests
+// open the app's own pages in Chrome, Firefox or Safari and use the filter
+// form (TestBrowserFilters…) and its two helps (TestBrowserHelp…) with a
+// keyboard, a mouse and a finger (the last in Chrome's emulation of a
+// phone).
+//
+// The pages are served by the web handler itself over a catalogue in a
+// temporary folder (newTestServer), as in the other tests of this package:
+// no models and no ONNX Runtime are needed to show them.
 //
 //	ARCHIVIS_BROWSER=chrome  go test -tags browser -run TestBrowser -v ./internal/web/
 //	ARCHIVIS_BROWSER=firefox go test -tags browser -run TestBrowser -v ./internal/web/
@@ -288,6 +294,211 @@ func (p *browserPage) reach(h *helpIn, part elem) {
 	dy := int(6 - x.Height/2)
 	p.must(p.w.hover(h.text, dx, dy))
 	p.must(p.w.hover(part, 0, 0))
+}
+
+// The filter form's Advanced, which holds every filter: what it is in the
+// page for one test.
+type advancedIn struct {
+	details, summary elem
+	field            elem // one of the filters under it
+}
+
+func (p *browserPage) loadAdvanced(query string) *advancedIn {
+	p.t.Helper()
+	p.must(p.w.get(p.site + "/" + query))
+	a := &advancedIn{}
+	var err error
+	a.details, err = p.w.find("form.filters details.advanced")
+	p.must(err)
+	a.summary, err = p.w.find("form.filters details.advanced > summary")
+	p.must(err)
+	a.field, err = p.w.find(`form.filters details.advanced [name="min_overall"]`)
+	p.must(err)
+	return a
+}
+
+// seen asks the browser whether an element is rendered: what is under a
+// closed Advanced is in the page but not on the screen.
+func (p *browserPage) seen(e elem) bool {
+	p.t.Helper()
+	v, err := p.w.script("return arguments[0].checkVisibility()", ref(e))
+	p.must(err)
+	return string(v) == "true"
+}
+
+// expectAdvanced checks that Advanced is open or closed: as the browser
+// has it, by whether a filter under it is on the screen, and by the arrow
+// the stylesheet draws on it.
+func (p *browserPage) expectAdvanced(a *advancedIn, after string, open bool) {
+	p.t.Helper()
+	arrow := "▸"
+	if open {
+		arrow = "▾"
+	}
+	var is string
+	var seen bool
+	var drawn string
+	ok := p.eventually(func() bool {
+		is, _, _ = p.w.prop(a.details, "open")
+		seen = p.seen(a.field)
+		v, err := p.w.script("return getComputedStyle(arguments[0], '::after').content", ref(a.summary))
+		p.must(err)
+		drawn = string(v)
+		return is == fmt.Sprint(open) && seen == open && strings.Contains(drawn, arrow)
+	})
+	if !ok {
+		p.t.Errorf("Advanced, %s: want it open %v with the arrow %s; the browser says open %s, a filter under it is on the screen %v, the arrow drawn is %s", after, open, arrow, is, seen, drawn)
+	}
+}
+
+// fits checks that the filter form is within the screen's width: the page
+// no wider than the screen, and every control of the form that is on the
+// screen wholly within it.
+func (p *browserPage) fits(when string) {
+	p.t.Helper()
+	v, err := p.w.script(`
+		const w = window.innerWidth, out = [];
+		for (const e of document.querySelectorAll("form.filters select, form.filters input, form.filters button, form.filters summary, form.filters a, form.filters .helpmark")) {
+			if (!e.checkVisibility()) continue;
+			const r = e.getBoundingClientRect();
+			if (r.width === 0 && r.height === 0) continue;
+			if (r.left < -0.5 || r.right > w + 0.5) out.push((e.name || e.textContent.trim().slice(0, 20) || e.tagName) + " from " + Math.round(r.left) + " to " + Math.round(r.right));
+		}
+		return [w, document.documentElement.scrollWidth, out.join("; ")];`)
+	p.must(err)
+	var got []any
+	if err := json.Unmarshal(v, &got); err != nil || len(got) != 3 {
+		p.t.Fatalf("the form's measures: %s (%v)", v, err)
+	}
+	screen, _ := got[0].(float64)
+	page, _ := got[1].(float64)
+	if screen > 800 {
+		p.t.Fatalf("this screen is not narrow: %.0f wide", screen)
+	}
+	if page > screen+0.5 {
+		p.t.Errorf("the filter form, %s: the page is %.0f wide on a screen %.0f wide", when, page, screen)
+	}
+	if out, _ := got[2].(string); out != "" {
+		p.t.Errorf("the filter form, %s: on a screen %.0f wide these run off it: %s", when, screen, out)
+	}
+}
+
+// The filter form in a browser: Sort shows, the filters are under Advanced
+// and off the screen until it is opened; a click on Advanced opens and
+// closes it, and so do Enter and Space with the focus on it; with a filter
+// set it is open by itself and says how many are set; and it has the one
+// arrow the stylesheet draws, the browser's own being hidden.
+func TestBrowserFiltersAdvanced(t *testing.T) {
+	p := openBrowser(t, desktop)
+	a := p.loadAdvanced("")
+	sort, err := p.w.find(`form.filters select[name="sort"]`)
+	p.must(err)
+	if !p.seen(sort) {
+		t.Error("Sort is not on the screen")
+	}
+	p.expectAdvanced(a, "the page just loaded", false)
+	if label, err := p.w.text(a.summary); err != nil || !strings.HasPrefix(strings.TrimSpace(label), "Advanced") || strings.Contains(label, "set") {
+		t.Errorf("with no filter set Advanced reads %q (%v)", label, err)
+	}
+	// the browser's own marker is hidden, or there would be two arrows
+	v, err := p.w.script("const s = arguments[0]; return [getComputedStyle(s).listStyleType, getComputedStyle(s).display, getComputedStyle(s, '::-webkit-details-marker').display]", ref(a.summary))
+	p.must(err)
+	var styles []string
+	if err := json.Unmarshal(v, &styles); err != nil || len(styles) != 3 {
+		t.Fatalf("the summary's styles: %s (%v)", v, err)
+	}
+	if styles[0] != "none" {
+		t.Errorf("Advanced keeps the browser's own marker: list-style-type is %q", styles[0])
+	}
+	if p.browser == "safari" {
+		// Safari draws its marker as a part of its own, whatever the list style
+		switch styles[2] {
+		case "none":
+		case styles[1], "":
+			t.Logf("Safari does not tell its marker's style apart from the summary's (%q): that Advanced shows one arrow there stays for a person to see", styles[2])
+		default:
+			t.Errorf("Safari's own marker on Advanced is displayed %q: there are two arrows", styles[2])
+		}
+	}
+	// the mouse
+	p.must(p.w.click(a.summary, 0, 0))
+	p.expectAdvanced(a, "a click on it", true)
+	p.must(p.w.click(a.summary, 0, 0))
+	p.expectAdvanced(a, "a second click on it", false)
+	// the keyboard
+	a = p.loadAdvanced("")
+	ways := [][]string{nil}
+	if p.browser == "safari" {
+		ways = append(ways, []string{keyAlt})
+	}
+	reached := false
+	for _, mods := range ways {
+		p.tabMods = mods
+		a = p.loadAdvanced("")
+		if reached = p.tabTo(a.summary); reached {
+			break
+		}
+	}
+	if !reached {
+		t.Fatal("Tab never reaches Advanced")
+	}
+	p.must(p.w.press(keyEnter))
+	p.expectAdvanced(a, "Enter with the focus on it", true)
+	if on, err := p.w.active(); err != nil || on != a.summary {
+		t.Errorf("after Enter the focus is not on Advanced (%v)", err)
+	}
+	p.must(p.w.press(keySpace))
+	p.expectAdvanced(a, "Space with the focus on it", false)
+	p.must(p.w.press(keySpace))
+	p.expectAdvanced(a, "Space again", true)
+	// under it, the next Tab is on its first filter
+	p.tab()
+	if on, err := p.w.active(); err != nil || on != a.field {
+		html := ""
+		if err == nil {
+			html, _, _ = p.w.prop(on, "outerHTML")
+		}
+		t.Errorf("Tab from the open Advanced is not on its first filter but on %.90s (%v)", html, err)
+	}
+	// a filter at work is never hidden
+	a = p.loadAdvanced("?min_focus=0.7&camera=D810")
+	p.expectAdvanced(a, "a page with two filters set", true)
+	if label, err := p.w.text(a.summary); err != nil || !strings.Contains(label, "2 set") {
+		t.Errorf("with two filters set Advanced reads %q (%v)", label, err)
+	}
+	focus, err := p.w.find(`form.filters select[name="min_focus"]`)
+	p.must(err)
+	if v, _, err := p.w.prop(focus, "value"); err != nil || v != "0.7" {
+		t.Errorf("the Focus filter shows %q (%v), want 0.7", v, err)
+	}
+	p.must(p.w.click(a.summary, 0, 0))
+	p.expectAdvanced(a, "a click on it while filters are set", false)
+}
+
+// In a narrow window, in every browser, the filter form wraps within the
+// window's width, with Advanced closed and open.
+func TestBrowserFiltersNarrowWindow(t *testing.T) {
+	p := openBrowser(t, desktop)
+	p.must(p.w.resize(600, 900))
+	a := p.loadAdvanced("")
+	p.fits("in a narrow window with Advanced closed")
+	p.must(p.w.click(a.summary, 0, 0))
+	p.expectAdvanced(a, "a click on it in a narrow window", true)
+	p.fits("in a narrow window with Advanced open")
+}
+
+// On a phone's screen with a finger (Chrome's emulation of both): the
+// filter form wraps within the screen's width, a tap on Advanced opens it
+// and a second tap closes it.
+func TestBrowserFiltersTouch(t *testing.T) {
+	p := openBrowser(t, phone)
+	a := p.loadAdvanced("")
+	p.fits("on a phone's screen with Advanced closed")
+	p.must(p.w.tap(a.summary, 0, 0))
+	p.expectAdvanced(a, "a tap on it", true)
+	p.fits("on a phone's screen with Advanced open")
+	p.must(p.w.tap(a.summary, 0, 0))
+	p.expectAdvanced(a, "a second tap on it", false)
 }
 
 // The helps (beside Sort, and for the badges) used from the keyboard: Tab

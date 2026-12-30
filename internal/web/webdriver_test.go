@@ -257,6 +257,15 @@ func (w *webdriver) rect(e elem) (box, error) {
 	return b, json.Unmarshal(v, &b)
 }
 
+// ref hands an element to a script as one of its arguments.
+func ref(e elem) map[string]string { return map[string]string{elementKey: string(e)} }
+
+// text is the element's text as the page shows it.
+func (w *webdriver) text(e elem) (string, error) {
+	s, _, err := w.str("/element/" + string(e) + "/text")
+	return s, err
+}
+
 // script runs a script in the page and returns its answer as JSON.
 func (w *webdriver) script(src string, args ...any) (json.RawMessage, error) {
 	if args == nil {
