@@ -243,27 +243,27 @@ func (p *browserPage) tabTo(e elem) bool {
 	return false
 }
 
-// findTab learns how the browser moves the focus to every control: Tab,
-// but Safari as it comes moves only between form fields and wants Option
-// held for the rest (its "Press Tab to highlight each item" setting).
+// findTab loads the page and moves the focus onto a help's marker with Tab
+// alone, which reaches it in every browser: it is in the Tab order by its
+// tabindex.
+//
+// From there on Safari differs. As it comes, Safari's Tab goes to form
+// fields and to what has a tabindex, and passes every link on every site;
+// Option-Tab goes to links too (or Tab alone, with its setting "Press Tab
+// to highlight each item on a webpage"). So in Safari the steps that
+// follow move on with Option-Tab, as someone using Safari from the
+// keyboard does to reach a link.
 func (p *browserPage) findTab(id string) *helpIn {
 	p.t.Helper()
-	ways := [][]string{nil}
+	p.tabMods = nil
+	h := p.load(id)
+	if !p.tabTo(h.mark) {
+		p.t.Fatalf("%s: Tab alone never reaches the marker", id)
+	}
 	if p.browser == "safari" {
-		ways = append(ways, []string{keyAlt})
+		p.tabMods = []string{keyAlt}
 	}
-	for _, mods := range ways {
-		p.tabMods = mods
-		h := p.load(id)
-		if p.tabTo(h.mark) {
-			if mods != nil {
-				p.t.Logf("Tab alone does not reach the marker in this %s; Option-Tab does", p.browser)
-			}
-			return h
-		}
-	}
-	p.t.Fatalf("%s: Tab never reaches the marker", id)
-	return nil
+	return h
 }
 
 // outside is a part of the page that does nothing when pressed and that no
@@ -540,10 +540,7 @@ func TestBrowserHelpKeyboard(t *testing.T) {
 		p.tab()
 		p.expect(h, "Tab out of the text", false)
 		// a link leads to its section
-		h = p.load(id)
-		if !p.tabTo(h.mark) {
-			t.Fatalf("%s: Tab does not reach the marker a second time", id)
-		}
+		h = p.findTab(id)
 		p.tab()
 		p.expectFocus(h, "Tab from the marker", h.links[0], "the first link of the text")
 		href, _, err := p.w.attr(h.links[0], "href")
