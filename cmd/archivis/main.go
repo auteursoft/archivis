@@ -41,20 +41,20 @@ Commands:
   search       search from the terminal: text, --face IMAGE or --like IMAGE
   list         list photos matching quality/metadata filters (paths, csv or json)
   export       symlink or copy matching photos into a folder (e.g. for Lightroom)
-  people       list | add NAME FACE_ID... | match | suspects | unlabel | rename | merge | delete
+  people       list | add NAME FACE_ID... | match | suspects | unlabel | keep | rename | merge | delete
   models       what learns from your feedback, and how to refine it
-  verify       read photos again and check their content against the catalogue
+  verify       read photos again and check their content against the catalogue: status | accept
   meta         what the files say about themselves (XMP, IPTC): backfill | keywords | show
   sidecars     write names given here into XMP sidecars (off by default): write | remove
   sets         photos put together by hand: list | create | add | remove | share | rename | delete | give
-  aesthetic    models | train | use ID[=W]... | import FILE | export ID | profiles
+  aesthetic    models | train | use ID[=W]... | import FILE | export ID | suspects | exclude | include | excluded | profiles | profile add NAME
   retag        recompute category tags from stored embeddings
   prune        drop catalogue entries for files that no longer exist
   stats        catalogue summary
   groups       bursts, stacks, duplicates and folders: status | rebuild
   quality      MUSIQ scores of photos indexed before it was installed: status | backfill
-  flags        photos flagged keep / slow storage / delete: status | set-cold | set-delete | apply
-  roots        the indexed folders Albums starts from: list | add | remove | name
+  flags        photos flagged keep / slow storage / delete: status | set-cold | set-delete | locations | forget | apply | deleted | restore
+  roots        the collections (the folders indexed, which Albums starts from): list | add | remove | name | relocate
   errors       show files that failed to index
   inspect      show what Archivis reads from photo files (camera, lens, preview, rotation)
   users        web accounts: list | add-admin | invite | reset | password | role | disable | enable | signout

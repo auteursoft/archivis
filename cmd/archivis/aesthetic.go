@@ -15,8 +15,8 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-func runAesthetic(g *globals, args []string) error {
-	fs := newFlagSet("aesthetic", `Aesthetic models: every model a catalogue has used is kept, with its
+// aestheticHelp is the command's help (archivis aesthetic -h).
+const aestheticHelp = `Aesthetic models: every model a catalogue has used is kept, with its
 score for every photo; the aesthetic score shown is a weighted blend of the
 active models.
   aesthetic models                list models, blend weights and feedback
@@ -57,7 +57,10 @@ own judgements:
                                   fits a model to the judgements given for the
                                   profile and adds it to the profile's blend
                                   if it predicts them better
-Also on the web interface's Models page.`)
+Also on the web interface's Models page.`
+
+func runAesthetic(g *globals, args []string) error {
+	fs := newFlagSet("aesthetic", aestheticHelp)
 	rater := fs.String("rater", "", "train: use only this rater's judgements (default: everyone's); exclude, include: every judgement of this rater")
 	name := fs.String("name", "", "train: name of the new model (default: the rater, or \"user\"; with --profile, the profile and the rater)")
 	minN := fs.Int("min", 20, "train: minimum number of judgements")

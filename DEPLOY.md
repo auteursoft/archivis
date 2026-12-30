@@ -1,25 +1,33 @@
 # Deploying Archivis on macOS and Ubuntu
 
 This guide sets Archivis up on one machine that can see your photo drives:
-the web interface runs as a background service that starts at boot, and an
-incremental index runs every night to pick up new photos.
+the web interface runs as a background service that starts by itself, and
+an incremental index runs every night to pick up new photos.
 
 * [Before you start](#before-you-start)
 * [macOS](#macos)
 * [Ubuntu](#ubuntu)
 * [Using it from other devices](#using-it-from-other-devices)
 * [Backups](#backups)
+* [Accounts](#accounts)
+* [Settings](#settings)
 * [Teaching it your taste](#teaching-it-your-taste)
+* [Dependencies and fallbacks](#dependencies-and-fallbacks)
 * [Updating](#updating)
+* [Comparing the Neural Engine, GPU and CPU](#comparing-the-neural-engine-gpu-and-cpu)
 * [Troubleshooting](#troubleshooting)
 
 **What was tested.** The Ubuntu steps were run end to end on Ubuntu 24.04
 from a fresh clone with an empty home directory: build, setup, indexing JPEG
 and HEIC, the web interface with a password, HTTPS through Caddy, backup and
-restore. The unit files were checked with `systemd-analyze verify`. The macOS
-steps follow the same commands but **have not been run on a Mac**; the
-launchd files were checked for valid syntax only. Please report anything that
-differs.
+restore. The unit files were checked with `systemd-analyze verify`. On macOS,
+the service steps this guide marks for it are run exactly as written on
+GitHub's macOS machines for every change to Archivis: both agents, the
+password, turning on `--prune`, `--backfill` and `--apply-flags`, switching
+providers, and the move to system services and back. What needs a real Mac
+is not run there: Full Disk Access, external drives, starting before anyone
+logs in, and the Homebrew, Caddy and nginx steps. Please report anything
+that differs.
 
 ## Before you start
 
@@ -228,9 +236,9 @@ photos), and the run read every folder and recorded every change. Otherwise
 the log has an `error: not removing deleted photos` line with each reason,
 nothing is removed, and the next run that sees everything catches up. A
 missing copy that Photos or another photo app made is kept if you named
-faces on it, rated it or starred it (nothing else holds those);
-`archivis prune` removes it. A deleted photo's names, ratings and stars
-move to an identical photo still catalogued, if there is one. To turn it on for a service set up without it:
+faces on it, rated it, starred it or put it in a set (nothing else holds
+those); `archivis prune` removes it. A deleted photo's names, ratings, stars
+and places in sets move to an identical photo still catalogued, if there is one. To turn it on for a service set up without it:
 
 <!-- ci: prune-on (run as written by the deploy job in .github/workflows/ci.yml) -->
 ```sh
@@ -482,9 +490,16 @@ UUID=1234-abcd  /mnt/archive1  ext4   ro,nofail,x-systemd.device-timeout=10s  0 
 UUID=5678-ef01  /mnt/archive2  exfat  ro,nofail,uid=1000,gid=1000,x-systemd.device-timeout=10s  0  0
 ```
 
-`ro` mounts read-only (Archivis never writes to your photos, so this is free
-protection). `nofail` lets the machine boot when a drive is unplugged.
-Then run `sudo mount -a`.
+`ro` mounts read-only: Archivis never changes a photo, so indexing, search
+and the web interface work the same, and the drive is protected. Leave `ro`
+out for a drive whose photos you will flag for slow storage or for deletion:
+the nightly `--apply-flags` (step 7) moves those files off the drive, and
+can't from a read-only one. They stay, the log lists them each night, and
+a move that fails holds `--prune` back (see [Flags and slow
+storage](#flags-and-slow-storage)). Leave it out too if you turn on
+[writing names into sidecars](#writing-the-names-given-here-into-sidecars),
+which puts `.xmp` files beside the photos. `nofail` lets the machine boot
+when a drive is unplugged. Then run `sudo mount -a`.
 
 ### 6. Run the web interface as a service
 
@@ -745,8 +760,10 @@ certificate itself.
 
 Things to know:
 
-- **One shared login.** Anyone with the password can view every photo,
-  download the originals, and rename or relabel people. The user name you
+- **One shared login.** Anyone with the password can do everything: view
+  every photo, download the originals, name and relabel people, flag photos
+  to be moved to slow storage or deleted, and change the settings, the
+  models and the storage paths. The user name you
   choose is recorded with each aesthetic rating. For several people, use
   [accounts](#accounts) instead: each person signs in with their own
   password and role, failed sign-ins are limited, and the shared password
@@ -765,7 +782,8 @@ same machine, serves HTTPS and passes requests to it. Forward ports 80 and
 443 on your router to the machine. As with Caddy, give Archivis a password
 or [accounts](#accounts) before nginx makes it reachable, and check that
 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8088` prints
-`401` (shared password) or `303` (accounts).
+`401` (with a shared password and with accounts alike; `200` means neither
+is set).
 
 1. Install nginx and certbot:
 
@@ -853,7 +871,7 @@ or [accounts](#accounts) before nginx makes it reachable, and check that
 5. From outside your network, check that a password is required:
 
    ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' https://photos.example.com   # expect 401 or 303
+   curl -s -o /dev/null -w '%{http_code}\n' https://photos.example.com   # expect: 401
    ```
 
 ## Backups
@@ -861,8 +879,9 @@ or [accounts](#accounts) before nginx makes it reachable, and check that
 Your originals are untouched, and the models and thumbnails can be
 recreated. What can't be recreated is the database: every name you have
 given, every face you have confirmed, and every aesthetic rating you have
-given (with the models trained from them). Back it up; this is safe while
-Archivis is running:
+given (with the models and profiles trained from them), along with the
+stars, flags and sets, the accounts and the settings. Back it up; this is
+safe while Archivis is running:
 
 ```sh
 sqlite3 ~/.archivis/archivis.db ".backup '/path/to/backups/archivis-$(date +%F).db'"
@@ -892,6 +911,7 @@ fingerprint of its whole content, and can read the files again and compare:
 archivis verify              # up to 1000 photos, those checked longest ago (or never) first
 archivis verify --for 2h     # for up to two hours, however many photos (--limit N to cap them too)
 archivis verify --all        # every photo
+archivis verify --collection /Volumes/Archive1   # only the photos below one folder
 archivis verify status       # how much is checked, what failed, photos with only one copy
 ```
 
@@ -952,7 +972,7 @@ log shows it.
 the same content is catalogued (on another drive or folder). The **Copies**
 filter (`archivis list --copies one`) lists photos with no other copy
 catalogued: if your backups don't cover a drive, those are the photos that
-a failure would lose. Archivis can't see your backups, so a photo listed
+a failure would lose (*more than one*, `--copies many`, lists the rest). Archivis can't see your backups, so a photo listed
 may still be in one. A link to a photo's file (symbolic or hard) inside an
 indexed folder is catalogued as a photo too: the photo's page looks at the
 disk and doesn't count it as a copy, but the **Copies** filter,
@@ -982,15 +1002,19 @@ Roles:
 
 | role   | can |
 |--------|-----|
-| viewer | browse, search, search by photo, rate photos |
-| editor | also name people, fix face labels, download originals |
-| admin  | also invite people and manage accounts |
+| viewer | browse, search, search by photo, rate photos, star and flag photos, make sets of their own |
+| editor | also name people, fix face labels, rename, merge and delete people, match faces again, download originals |
+| admin  | also invite people and manage accounts, decide flags, name albums, and use the Settings, Models and Storage pages |
 
 On the Users page an admin can change a role, make a password-reset link,
-sign someone out of every device, or disable an account (which signs it out
-at once). There is always at least one active admin. Locked out? On the
+sign someone out of every device, disable an account (which signs it out
+at once) and enable it again, and revoke an invitation not yet used. There
+is always at least one active admin. Locked out? On the
 server, `archivis users password yourname` sets a new password, and
-`archivis users list` shows everyone and any pending invitations.
+`archivis users list` shows everyone and any pending invitations. The rest
+can be done there too: `archivis users role NAME ROLE`, `users reset NAME`
+(a link to choose a new password), `users disable NAME`, `users enable
+NAME` and `users signout NAME`.
 
 How it is protected:
 
@@ -1023,6 +1047,13 @@ archivis settings set stack_bursts off   # show every shot on the Photos page
 archivis settings set stack_hamming 6    # stack only shots more alike (0-16, default 10)
 archivis settings set similar_clip 95    # stack only shots that look more alike (80-99, default 93; 0: off)
 ```
+
+`burst_gap` takes 1 to 60 seconds (3 by default), and `archivis settings
+get NAME` shows one setting. Three more are explained where they are used:
+`match_threshold` and `match_margin`, which decide when a face is named
+automatically ([The Models page](#the-models-page)), and `sidecars`
+([Writing the names given here into
+sidecars](#writing-the-names-given-here-into-sidecars)).
 
 **Stacks.** On the Photos page, alike shots of one scene show as one card:
 the best shot, with the number of shots on it. A scene is one camera's
@@ -1093,7 +1124,8 @@ the pages show the previous grouping and say so.
 The **Bursts** and **Duplicates** pages read groups that are worked out once
 and stored, so they open quickly however large the catalogue. An index run
 works them out when it finishes. A running `archivis serve` does it when it
-starts, at once after the burst gap changes, and otherwise at most every 30
+starts, at once after a setting they depend on changes (the burst gap, the
+scene gap or either similarity), and otherwise at most every 30
 minutes while new photos arrive. On a first run this takes about a minute
 per million photos, in the background. While it runs, the pages say so and
 show the previous grouping. Pages keep working, and naming faces is not
@@ -1175,6 +1207,27 @@ click elsewhere closes them. A line about something measured (a score,
 focus, colour, faces, each badge) links to its section of the **Scores**
 page. Best match, Albums in their order, Newest and Oldest are explained
 in their line alone and link nowhere.
+
+**The filters under Advanced** are **Overall**, **Focus**, **Exposure**,
+**Colour cast**, **Compression** and **Aesthetic** (the least score a photo
+may have, or the most cast or compression); **Faces** (with people, one
+person, groups of three or more, no people); **Person**; **Category**;
+**Starred only**; **My flag**; **B&W** (only, or left out); **Source** (see
+[Memes and screenshots](#memes-and-screenshots)); **Copies** (see [Checking
+your photos](#checking-your-photos-fixity)); **Years** (from and to);
+**Camera** and **Path** (text they contain); and **Words** and **Keyword**
+(see [What the files say about
+themselves](#what-the-files-say-about-themselves)). **Reset** clears them.
+On the command line, `list`, `search` and `export` take most of them as
+flags (`--min-focus`, `--faces`, `--mono`, `--year-from` and the like;
+`archivis list -h` shows them all).
+
+**The Sort menu** has **Best overall**, **Best technical**, **Most
+aesthetic**, **Sharpest**, **Most colourful**, **Newest**, **Oldest**,
+**Most faces** and **Worst first (cull)**. A search adds **Best match**, the
+album list **Albums in their order**, and each aesthetic profile **Most
+aesthetic (its name)** (see [Profiles](#profiles-more-than-one-taste)). On
+the command line it is `--sort`.
 
 ### Stars
 
@@ -1268,8 +1321,8 @@ archivis sidecars write --dry-run   # what would be written
   another program has saved since (its size, date or content are no
   longer those Archivis left) is looked into as well: if Archivis's names are no
   longer in it they are written again, and if they are it is left as
-  that program saved it. The photo's page says what was written, and
-  when.
+  that program saved it. While the setting is on, the photo's page says
+  what was written, and when.
 - **What is kept:** the photos are never changed, and the rest of a
   sidecar is kept as it is. Where a sidecar names a face, or a person,
   already, its name stands and Archivis's is not written (the index log
@@ -1323,8 +1376,8 @@ and screenshots put in a set show unless the filter hides them).
 
 - **Adding photos:** on a photo's page, the **Sets** box has a button for
   each of your sets (lit when the photo is in it; click again to take it
-  out) and a field to start a new one. Below any page of photos (Photos,
-  an album, a search, Starred), **Add the photos on this page to** adds
+  out) and a field to start a new one. Below a page of photos (Photos,
+  an album, a search, Starred, Flagged), **Add the photos on this page to** adds
   them all to a set, or to a new one: a name typed for a new set makes
   that set, whichever button (or Enter) sends the form, and the page then
   says what was done.
@@ -1354,8 +1407,9 @@ From the command line, the server sees and changes every set:
 
 ```sh
 archivis sets                                   # every set: number, name, photos, owner, sharing
-archivis sets create "Book picks" --user alice  # (--user only with accounts: its owner)
-archivis sets add "Book picks" 1234 5678        # photo ids, as archivis list --format csv shows them
+archivis sets create "Book picks" --user alice  # (with accounts, --user is needed: the set's owner)
+archivis sets add "Book picks" 1234 5678        # photo ids: the number in a photo page's address (/photo/1234)
+archivis sets remove "Book picks" 5678          # take photos out (sets rename and sets delete: the set itself)
 archivis sets share "Book picks" on
 archivis sets give "Old picks" --user alice     # hand a set to an account (one made before accounts, say)
 archivis export --set "Book picks" --limit 0 --copy ~/Desktop/book   # the set's photos, from every collection
@@ -1477,7 +1531,8 @@ the folder (with the marker file among them, the photos follow). A photo
 already in a location used before that is flagged slow storage again is
 moved to the current one.
 
-Changing a path waits for a running index or `flags apply` to finish.
+A path can't be changed while an index or `flags apply` is running: the
+page says so, and you try again afterwards.
 
 **Who may change them.** With accounts, admins. Without accounts, anyone
 the server admits can look, but only a browser on the server itself (not
@@ -1490,8 +1545,8 @@ of another site can make its own name lead to the server.
 ### Flags and slow storage
 
 Every photo has three small buttons, **K**, **S** and **D**, on its card
-(point at it) and on its page: **Keep**, **Move to slow storage** and
-**Delete**. On a photo's page the keys `k`, `s` and `d` set them and `x`
+(point at it), and the same three in words on its page: **Keep**, **Slow
+storage** and **Delete**. On a photo's page the keys `k`, `s` and `d` set them and `x`
 clears. Click the lit button to clear a flag. **Flagged** (in the menu)
 lists what you flagged, and the **My flag** filter narrows any page.
 
@@ -1541,7 +1596,8 @@ guard against it:
 - A folder on the same disk as the system, your home folder or the
   catalogue is refused when you set a location (plug the drive in first).
   If the folder really belongs on that disk, say so:
-  `archivis flags set-delete --on-system-disk ~/archivis-to-delete`.
+  `archivis flags set-delete --on-system-disk ~/archivis-to-delete`, or
+  tick **It belongs on the server's own disk** on the Storage page.
 - A location that later turns up on the system's disk is not used, unless
   it was set with `--on-system-disk`.
 
@@ -1555,12 +1611,16 @@ index (`--apply-flags`, in the job above), or now:
 ```sh
 archivis flags apply --dry-run     # list what would move
 archivis flags apply               # move it
+archivis flags apply --only delete # one kind alone (or --only cold)
 ```
 
 - A file keeps its folders under the location, below the indexed folder's
   name: `/Volumes/Archive1/2024/trip/a.NEF` goes to
-  `/Volumes/Cold/archivis/Archive1/2024/trip/a.NEF`. Its `.xmp` and `.AAE`
-  sidecars go with it.
+  `/Volumes/Cold/archivis/Archive1/2024/trip/a.NEF`. Where two collections'
+  folders have the same name, or the photo is in no collection, its whole
+  path is kept below the location instead. Its `.xmp` and `.AAE` sidecars
+  go with it; one that another photo of the same name shares (`a.xmp`
+  beside `a.NEF` and `a.JPG`) is copied, so both keep it.
 - **Slow storage:** the photo stays in the catalogue at its new path,
   marked *in slow storage*. It still shows in searches and on its page when
   that drive is unplugged, with its thumbnail (and its larger preview, if
@@ -1572,7 +1632,8 @@ archivis flags apply               # move it
   So are its places in sets.
 - **Restore:** on the Flags page, under *Moved*, **Restore** asks for a
   deleted photo back (`archivis flags restore ID`; `archivis flags deleted`
-  lists them). The server moves the file back where it was on its next run,
+  lists them), and **Take back** withdraws a restore asked for (`archivis
+  flags restore --cancel ID`). The server moves the file back where it was on its next run,
   with the sidecars that went with it. That is `archivis flags apply`, or
   the nightly index with `--apply-flags`, which does it before indexing, so
   the photo is back that night.
@@ -1690,14 +1751,16 @@ archivis flags apply               # move it
 
 To bring a photo back from slow storage, move its file back by hand to
 where it was (the Flags page's *Moved* list has both paths); the next index
-recognises it. To bring one back from the delete location, do the same: the
-next index catalogues it again (its earlier names and ratings stay with an
-identical copy, if they were passed to one).
+recognises it. A photo in the delete location is best brought back with
+**Restore** (above). Moved back by hand to where it was, it is catalogued
+again by the next index with what it was given, as described there; a
+rating that passed to an identical copy stays with that copy alone.
 
 ### Memes and screenshots
 
-Pages leave out memes and screenshots unless you ask for them. The
-**Source** filter offers:
+The Photos, Albums, Bursts and Duplicates pages leave out memes and
+screenshots unless you ask for them; a set's page shows the ones put in the
+set. The **Source** filter offers:
 - no memes or screenshots (the default);
 - everything;
 - camera photos;
@@ -1756,8 +1819,9 @@ model the wrong way. With accounts (or a password) on the web
 interface, each person's judgements are recorded under their name; `--rater NAME`
 trains on one person's judgements only (also those of a rater left out
 of everyone's training, below; with [profiles](#profiles-more-than-one-taste),
-those they gave for the general taste). `train` and `use` wait for a running index to finish (they say so;
-`train --dry-run` works meanwhile), since the indexer would keep scoring
+those they gave for the general taste). `train` and `use` don't run while an index does (they say so and
+stop: run them again when it has finished; `train --dry-run` works
+meanwhile), since the indexer would keep scoring
 new photos with the previous models. To go back to an earlier model:
 `archivis aesthetic use eva-ridge`. IDs can be shortened to any unique
 prefix.
@@ -1832,7 +1896,7 @@ aesthetic:PROFILE` for `list`, `search` and `export`. Until a profile's
 blend is changed or a model is trained for it, its order is the general
 one's.
 
-`profile add` waits for a running index, as `use` does. `profile remove
+`profile add` doesn't run while an index does, like `use`. `profile remove
 NAME` removes a profile no judgement was given for; one with judgements
 stays until they are sent elsewhere.
 
@@ -1866,10 +1930,11 @@ which do not, and does the above from the browser.
   `categories.txt`, then `archivis retag`.
 
 Training, changing the blend and matching run in the background, one at a
-time, and the page shows how they went. Training, the blend and matching
-wait for a running index, as on the command line (an index run matches
-at its end anyway); Evaluate and Check the feedback change nothing, and
-run meanwhile.
+time, and the page shows how they went. Training, the blend, matching and
+adding a profile don't run while an index does, as on the command line:
+the page says so, and you try again when it has finished (an index run
+matches at its end anyway). Evaluate and Check the feedback change
+nothing, and run meanwhile.
 
 **Feedback that pulls the models the wrong way.** A misnamed face, or one
 person's slip or very different taste, teaches the models a mistake. The
@@ -1879,8 +1944,9 @@ page lists:
   the person's other named ones, or that would match someone else. Each
   shows how many faces were auto-labelled because they look like it:
   auto-labelling matches against the most unlike of each person's named
-  faces, so one misnamed face spreads. You can take the name off, give the
-  right name, or keep it (it is not listed again while named the same,
+  faces, so one misnamed face spreads. You can take the name off, give it
+  to the person it looks like (offered where the face would match someone
+  else), or keep it (it is not listed again while named the same,
   also after its photo is indexed again or the person is merged into
   another).
   If the face has been named someone else since the page was loaded,
@@ -1921,7 +1987,7 @@ organization. If an original disappears or changes, Archivis keeps
 building and setting up.
 
 - **Downloaded files.** These are the ONNX Runtime, the face models, the
-  CLIP models and the camera test files. Each has a copy in the
+  CLIP models, MUSIQ and the camera test files. Each has a copy in the
   [`deps` release](https://github.com/auteursoft/archivis/releases/tag/deps).
   `archivis setup` tries the original first, then the copy, and checks
   every file against its pinned SHA-256 either way. So a missing original,
@@ -1949,6 +2015,12 @@ building and setting up.
 
 - **GitHub Actions** used by CI. If one goes, change its `uses:` line to
   `auteursoft/<name>@<same version>`.
+
+The documentation site is the exception: the Python packages it is built
+with (`docs/requirements.txt`, each pinned with its hashes) and the
+`setup-python` action of its CI job are not in `tools/deps/repos.txt`, so
+they are neither copied nor watched. Archivis itself builds, sets up and
+runs without them.
 
 A weekly job (`.github/workflows/deps.yml`) keeps the copies complete. It
 fails, naming what went, when an original file, repository or Go module
@@ -2070,7 +2142,7 @@ done
   These are single calls; indexing runs several photos at once, so judge
   a change by how many photos an index run does per second.
 - **Each model on its own provider.** `--clip-provider` and
-  `--face-provider` run CLIP (search, tags) or the face models on another
+  `--face-provider` run CLIP (search, tags; MUSIQ goes with it) or the face models on another
   provider than `--provider` gives the rest, for instance CLIP on the CPU
   and faces on CoreML: `--clip-provider cpu`.
 - **To switch the services,** set the flag right after `serve` and after
@@ -2125,5 +2197,5 @@ panics may panic during this run too: save your work first.
 | `address already in use` | Something else uses port 8088: change `--addr` (e.g. `127.0.0.1:8090`). |
 | Names can't be saved through a proxy ("cross-origin request refused") | The proxy rewrites the `Host` header. Pass it through unchanged. |
 | `another archivis index is already running on this catalogue` | Only one index runs at a time (for example, the nightly job while your first index is still going). Wait for it to finish, or stop it (`sudo systemctl stop archivis-index`, or Ctrl-C in its terminal); the next run resumes. |
-| `list` or `export` says "only the first 100" | Results are capped at `--limit` (default 100); pass a larger number, or `--limit 0` for all. |
+| `list` or `export` says "raise --limit, or 0 for all" | Results are capped at `--limit` (default 100); pass a larger number, or `--limit 0` for all. |
 | A run was interrupted | Run the same `index` command again; it resumes. `archivis errors` lists files that could not be read. |

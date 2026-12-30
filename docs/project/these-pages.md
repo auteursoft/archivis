@@ -17,7 +17,7 @@ written, and the code cites `VALIDATION.md`.
 | `README.md` | Home, Getting started, How it works, How well it works |
 | `DEPLOY.md` | Setting it up for good, Using Archivis, Dependencies, Neural Engine, GPU and CPU |
 | `VALIDATION.md` | Validation report |
-| `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE.md` | Project |
+| `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `LICENSE.md` | Project |
 
 So to change what a page says, edit the guide: each page's edit button opens
 it. A page in `docs/` brings a section in like this:
@@ -46,9 +46,9 @@ program's own help each time the pages are built.
 
 `docs/conf.py` names the guides (`archivis_guides`), and each must be
 included by a page. Every other Markdown file at the top of the repository
-is named there too, as left out and why (`archivis_left_out`): `SECURITY.md`
-is, until it is Archivis's own policy. A new file there stops the build
-until it is in one of the two lists.
+is named there too, as left out and why (`archivis_left_out`): `ROADMAP.md`
+is, as working notes. A new file there stops the build until it is in one
+of the two lists.
 
 The rules are in `docs/_ext/includes.py`, with tests beside it.
 

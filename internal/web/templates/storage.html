@@ -42,7 +42,7 @@
 
 <h2>Collections</h2>
 <p class="hint">The folders Archivis indexes. The nightly index (<code>archivis index</code> without folders) indexes each of them, and Albums starts from them.</p>
-{{if .NamedFolders}}<p class="newlink">The last nightly index was given its own list of folders ({{range $i, $f := .NamedFolders}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}). A job that names its folders indexes only those, and adds back any collection removed here. Remove the folders from the job's command line so that it follows this list (DEPLOY.md, “The nightly job”).</p>{{end}}
+{{if .NamedFolders}}<p class="newlink">The last nightly index was given its own list of folders ({{range $i, $f := .NamedFolders}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}). A job that names its folders indexes only those, and adds back any collection removed here. Remove the folders from the job's command line so that it follows this list (DEPLOY.md, “Index new photos every night” for macOS and “Index: first run and every night” for Ubuntu).</p>{{end}}
 <table class="users storage">
   <thead><tr><th scope="col">Collection</th><th scope="col">Photos</th><th scope="col">Now</th>{{if .CanChange}}<th scope="col"><span class="visually-hidden">Change</span></th>{{end}}</tr></thead>
   <tbody>

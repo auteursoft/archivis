@@ -17,8 +17,8 @@ interface's Sets page). On the server you see and change every set.
   sets                         list them, with their owner, photos and sharing
   sets create NAME             a new, empty set (with accounts, give --user:
                                the account it belongs to)
-  sets add SET PHOTO_ID...     add photos (ids as archivis list --format
-  sets remove SET PHOTO_ID...  csv shows them, or the web's /photo/ID)
+  sets add SET PHOTO_ID...     add photos (a photo's id is the number in
+  sets remove SET PHOTO_ID...  the address of its page: /photo/ID)
   sets share SET on|off        show it to everyone, or only its owner
   sets rename SET NAME
   sets delete SET              (its photos stay catalogued)

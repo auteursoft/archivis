@@ -25,8 +25,8 @@ review the others' flags on the web interface's Flags page.
                             erased: empty that folder yourself)
                             Both refuse a folder on the system's own disk
                             (what a drive that isn't mounted leaves behind)
-                            unless you add --on-system-disk, and wait
-                            for a running index or flags apply to end.
+                            unless you add --on-system-disk, and neither
+                            runs while an index or flags apply does.
                             A folder holding a location's marker is that
                             location, moved or mounted elsewhere: its
                             photos are re-pointed there. Any other folder
