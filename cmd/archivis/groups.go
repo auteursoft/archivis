@@ -10,12 +10,15 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-func runGroups(g *globals, args []string) error {
-	fs := newFlagSet("groups", `Bursts, stacks of alike shots, duplicates, and the
+// groupsHelp is the command's help (archivis groups -h).
+const groupsHelp = `Bursts, stacks of alike shots, duplicates, and the
 folders Albums shows:
   groups status     whether they are up to date
   groups rebuild    work them out again now (index runs and the web
-                    interface do this by themselves when photos change)`)
+                    interface do this by themselves when photos change)`
+
+func runGroups(g *globals, args []string) error {
+	fs := newFlagSet("groups", groupsHelp)
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {

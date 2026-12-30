@@ -12,8 +12,8 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-func runRoots(g *globals, args []string) error {
-	fs := newFlagSet("roots", `The collections: the folders indexed, which Albums starts from. An index
+// rootsHelp is the command's help (archivis roots -h).
+const rootsHelp = `The collections: the folders indexed, which Albums starts from. An index
 run without folders indexes them all (each run given folders records them).
 They are also on the web interface's Storage page.
   roots list             list them
@@ -29,7 +29,10 @@ They are also on the web interface's Storage page.
                          sample of them must be found at NEW first. The
                          next index confirms each by its content: a file
                          that differs is catalogued as a new photo, and
-                         the photo goes back to its path under OLD`)
+                         the photo goes back to its path under OLD`
+
+func runRoots(g *globals, args []string) error {
+	fs := newFlagSet("roots", rootsHelp)
 	dry := fs.Bool("dry-run", false, "relocate: check, and change nothing")
 	force := fs.Bool("force", false, "relocate: even if too few of the sampled photos are found at the new folder, or some are other files; files that differ are then catalogued as new photos, and do not take over the old ones' names and ratings")
 	g.register(fs)

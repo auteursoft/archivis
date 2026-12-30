@@ -13,15 +13,18 @@ import (
 	"github.com/auteursoft/archivis/internal/store"
 )
 
-func runQuality(g *globals, args []string) error {
-	fs := newFlagSet("quality", `MUSIQ's part of the technical score, for photos indexed before it was
+// qualityHelp is the command's help (archivis quality -h).
+const qualityHelp = `MUSIQ's part of the technical score, for photos indexed before it was
 installed (new photos get it as they are indexed):
   quality status              how many photos MUSIQ has scored, and how many not
   quality backfill [--for D]  score them now: each file is read again (about
                               a second of CPU each); stops after D (e.g. 2h) if
                               given, else when all are done; resumes where it
                               left off. index --backfill D does the same
-                              after a nightly index run`)
+                              after a nightly index run`
+
+func runQuality(g *globals, args []string) error {
+	fs := newFlagSet("quality", qualityHelp)
 	limit := fs.Duration("for", 0, "stop after this long (e.g. 2h); default: when every photo is scored")
 	workers := fs.Int("workers", max(1, runtime.NumCPU()/2), "photos read and scored at once")
 	g.register(fs)

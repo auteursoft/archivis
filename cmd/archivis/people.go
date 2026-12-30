@@ -35,8 +35,8 @@ func matchOptions(v store.Settings, fs *flag.FlagSet) catalog.MatchOptions {
 	return o
 }
 
-func runPeople(g *globals, args []string) error {
-	fs := newFlagSet("people", `Manage named people:
+// peopleHelp is the command's help (archivis people -h).
+const peopleHelp = `Manage named people:
   people list
   people add NAME FACE_ID...      label faces (IDs are shown in the web UI)
   people match [--threshold 0.45] auto-label faces matching confirmed ones
@@ -47,7 +47,10 @@ func runPeople(g *globals, args []string) error {
   people keep FACE_ID...          not suspect: don't list them again
   people rename OLD NEW           (merges if NEW exists)
   people merge INTO FROM
-  people delete NAME`)
+  people delete NAME`
+
+func runPeople(g *globals, args []string) error {
+	fs := newFlagSet("people", peopleHelp)
 	fs.Float64("threshold", 0, "minimum similarity for match (default: the match_threshold setting, 0.45 unless changed)")
 	person := fs.String("person", "", "suspects: only this person's faces")
 	fs.Float64("margin", -1, "required lead over the next person for match (default: the match_margin setting, 0.08 unless changed)")

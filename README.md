@@ -19,21 +19,28 @@ everything runs locally, nothing leaves your machine.
   applied defects — plus a technical score calibrated on 10,000 photos rated by
   people, with Google Research's MUSIQ image-quality model blended in, and an aesthetic score fit to ~30 people's ratings of appeal per
   photo, which learns your own taste from ratings you give on photo pages.
+  Aesthetic profiles keep more than one taste side by side (a
+  photojournalist's and a picture editor's, say), each with its own score
+  for every photo.
   Filter ("sharp, well exposed, neutral colour, no heavy
   compression"), see warning badges on thumbnails, and sort
-  ("worst first" for culling). The *Scores* page in the UI explains each
-  number.
+  ("worst first" for culling). The form shows Sort alone, with the filters
+  under Advanced; help beside Sort and the badges says what each means where
+  it appears, and the *Scores* page in the UI explains each number.
 * **Journalistic triage.** Bursts/sequences with the best frame first,
   duplicate detection (identical copies anywhere, and highly similar shots of
   one scene by visual similarity; also per album), zero-shot categories (protest, speech, sports, crowd,
   portrait, document/screenshot, …; editable), EXIF/camera/lens/date filters,
   export of picks as symlinks or copies (e.g. to import into Lightroom).
+  Alike shots of one scene stack as one card, the best shot on top.
   Flag photos keep / slow storage / delete as you go; admins review the
   flags, and the server moves the files to the folders you name (nothing is
-  erased).
+  erased, and a photo moved for deletion can be restored with the names,
+  ratings, stars and places in sets it had).
   Albums browse the indexed folders, with every Apple Photos library together
   as one "iPhone" album. Memes and screenshots (no camera in the metadata,
-  and they look like one) are left out unless asked for. Each account stars the
+  and they look like one) are left out of the pages unless asked for (the
+  command line lists everything unless given `--source`). Each account stars the
   photos it likes and lists them under Starred, and puts photos from any
   folder together in sets, private or shared.
 * **Reads what your files say about themselves.** Titles, captions,
@@ -44,6 +51,20 @@ everything runs locally, nothing leaves your machine.
   changes is read again by the next index. Turned on, the names you give
   faces go into the photos' XMP sidecars, for other tools and whoever has
   the photos next (the photos themselves are never written).
+* **Learns from several people, and shows what it learned.** With accounts,
+  everyone can rate photos, viewers too, and each person's judgements are
+  kept under their name. The *Models* page shows which models learn from
+  feedback and how much they have, trains and changes the aesthetic blend
+  from the browser, and lists feedback that pulls a model the wrong way: a
+  face that may be misnamed, a rating far from everyone else's, a rater
+  whose taste differs.
+* **Looks after the archive.** `verify` reads photos again and compares
+  each with the fingerprint taken when it was catalogued, so a file gone bad
+  on a drive is found while a backup still has it, and the Copies filter
+  lists photos with no other copy catalogued. The *Storage* page lists the
+  folders indexed (the collections) and follows them when a drive is
+  mounted elsewhere or copied to a bigger one, keeping everything people
+  gave the photos.
 * **Built for scale.** Parallel, incremental and resumable indexing (Ctrl-C any
   time, rerun to continue). Moved/renamed files and byte-identical copies are
   recognised by content fingerprint and not re-analysed. RAW files are read via
@@ -52,13 +73,17 @@ everything runs locally, nothing leaves your machine.
   `prune` keeps entries on drives that look offline: a folder whose
   catalogued files are all missing and that is itself gone or empty is held
   back unless you pass `--all-missing`. A removed photo's hand-given names,
-  ratings and stars move to an identical photo still catalogued, if any. `index --prune` prunes after each
+  ratings, stars and places in sets move to an identical photo still catalogued, if any. `index --prune` prunes after each
   complete run, and only when every folder it indexes is there and not
   empty, before and after the run, and the run read and recorded
   everything; otherwise it logs why and prunes nothing (not with `--force`,
   which doesn't recognise moved photos).
 
-Your original files are only ever read, never modified.
+Your photos are never altered. A file is moved only when it is flagged for
+slow storage or for deletion, an admin has decided (where there are
+accounts) and you have set where such photos go. With the sidecars setting
+on, names are written into XMP sidecars beside the photos, never into the
+photos.
 
 ## Install
 
@@ -76,16 +101,19 @@ archivis setup          # downloads ONNX Runtime + models (~900 MB) into ~/.arch
 Or skip the clone: `go install github.com/auteursoft/archivis/cmd/archivis@latest`
 puts it in `$(go env GOPATH)/bin`.)
 
-`setup` fetches ONNX Runtime 1.29 for your platform, InsightFace buffalo_l
-(face detection + recognition) and OpenAI CLIP ViT-B/32 as ONNX. The
+`setup` fetches ONNX Runtime 1.29 for your platform, and as ONNX models
+InsightFace buffalo_l (face detection + recognition), OpenAI CLIP ViT-B/32
+and Google Research's MUSIQ (image quality, for the technical score). The
 aesthetic model is built in. Every download, including the ONNX Runtime
 archive, is checked against a pinned SHA-256 before it is used. Data lives in
 `~/.archivis` (override with `--data DIR` or `ARCHIVIS_DATA`).
 
 Prebuilt ONNX Runtime archives exist for Apple Silicon Macs, Linux x64/arm64
 and Windows x64. Microsoft no longer ships one for Intel Macs: there, install
-ONNX Runtime 1.29 yourself (for example `brew install onnxruntime`) and pass
-`--ort-lib /path/to/libonnxruntime.dylib`, or run `setup --skip-runtime`.
+ONNX Runtime 1.29 yourself (for example `brew install onnxruntime`) and run
+`archivis setup --skip-runtime`. Archivis finds the library in
+`/usr/local/lib` and `/opt/homebrew/lib`; anywhere else, pass
+`--ort-lib /path/to/libonnxruntime.dylib`.
 
 Note: the InsightFace models are released for **non-commercial research use
 only**. That fits a personal archive; check the licence before any commercial
@@ -132,11 +160,17 @@ archivis index --prune /Volumes/Archive1 /Volumes/Archive2   # index, then forge
 archivis quality backfill   # MUSIQ-score photos indexed before it was installed (or nightly: index --backfill 2h)
 archivis flags set-cold /Volumes/Cold/archivis   # where photos flagged "slow storage" go (set-delete: "delete")
 archivis flags apply --dry-run   # what the flags would move (apply moves it; nightly: index --apply-flags)
+archivis flags deleted           # photos moved to the delete location (flags restore ID brings one back)
+archivis verify --for 2h         # read photos again: has any gone bad on disk? (verify status; nightly: index --verify 30m)
+archivis roots                   # the collections: the folders indexed (roots relocate OLD NEW when a drive moves; also the Storage page)
+archivis sets                    # sets of photos put together by hand (export --set "Book picks" --limit 0 --copy DIR)
+archivis groups                  # are bursts, stacks, duplicates and albums up to date? (groups rebuild)
 archivis list --keyword protest --words "paris march"   # keywords and words the files carry
 archivis meta backfill --for 2h   # read them for photos catalogued before (meta show FILE: one file)
 archivis settings set sidecars on   # write the names given here into XMP sidecars (archivis sidecars)
 archivis stats ; archivis errors
 archivis inspect --previews ~/Desktop/check /Volumes/Card/DCIM   # what Archivis reads from your camera's files
+archivis version        # which build is installed, to check an update took
 ```
 
 ## Performance and hardware
@@ -172,12 +206,16 @@ million photos: let it run overnight, interrupt freely, it resumes.
 ```
 cmd/archivis          CLI (setup, index, serve, search, list, export, people, …)
 internal/imageio      decoding, EXIF, RAW preview extraction, orientation, resampling, pHash
-internal/quality      focus / exposure / colour cast / noise / colourfulness metrics
-internal/ml           ONNX Runtime: SCRFD, ArcFace (+alignment), CLIP (+BPE tokenizer), aesthetic head
-internal/indexer      parallel incremental pipeline, thumbnails, zero-shot categories
-internal/store        SQLite catalogue (photos, faces, people, tags)
+internal/quality      focus / exposure / colour cast / noise / colourfulness metrics, technical rating models
+internal/ml           ONNX Runtime: SCRFD, ArcFace (+alignment), CLIP (+BPE tokenizer), MUSIQ, aesthetic head and its fitting
+internal/xmp          what files say about themselves: reading XMP, IPTC and sidecars; writing names into sidecars
+internal/indexer      parallel incremental pipeline, thumbnails, zero-shot categories; aesthetic training and
+                      profiles, fixity checks, flag moves and restores, sidecar writing, collections
+internal/store        SQLite catalogue (photos, faces, people, tags; accounts, stars, flags, sets, settings,
+                      groups, file metadata, aesthetic feedback and profiles, fixity)
 internal/vindex       in-memory int8 vector index (cosine, multi-query)
-internal/catalog      search, person auto-matching, people discovery
+internal/catalog      search, person auto-matching, people discovery, faces that may be misnamed
+internal/auth         password hashing (Argon2id), sign-in and invitation tokens, limits on failed sign-ins
 internal/web          local web UI (Go templates, no build step)
 ```
 

@@ -40,17 +40,16 @@ archivis_nav = [
     ("Reference", ["Commands <reference/commands>", "reference/dependencies",
                    "Neural Engine, GPU and CPU <reference/providers>"]),
     ("Inside Archivis", ["about/how-it-works", "about/how-well", "Validation report <about/validation>"]),
-    ("Project", ["project/contributing", "project/code-of-conduct", "project/license",
+    ("Project", ["project/contributing", "project/code-of-conduct", "project/security", "project/license",
                  "project/these-pages"]),
 ]
 # The guides the pages are made from. Each must be included by a page, and
 # every section of each must be on one.
 archivis_guides = ["README.md", "DEPLOY.md", "VALIDATION.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
-                   "LICENSE.md"]
+                   "SECURITY.md", "LICENSE.md"]
 # The other Markdown files at the top of the repository, left out on purpose,
 # and why. The build stops at a file there that is in neither list.
 archivis_left_out = {
-    "SECURITY.md": "still the policy of another project (Aveloxis), with its versions, logins and database",
     "20261026-release.md": "the steps of one upgrade, kept as notes",
     "ROADMAP.md": "a dated list of tasks ahead and their order, kept as working notes",
     "osx-index-nightly-agent.md": "a launch agent as one shell command, kept as notes; DEPLOY.md has the steps",

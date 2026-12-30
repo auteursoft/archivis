@@ -536,7 +536,7 @@ class ConfTest(unittest.TestCase):
         conf = self.conf
         site, pages = self.real()
         self.assertEqual(sorted(site.sources), sorted(conf["archivis_guides"]))
-        self.assertIn("SECURITY.md", conf["archivis_left_out"])  # another project's policy still
+        self.assertNotIn("SECURITY.md", conf["archivis_left_out"])  # Archivis's own policy now: a page
         nav = [d.split("<")[-1].rstrip(">").strip() + ".md" for _, docs in conf["archivis_nav"] for d in docs]
         self.assertEqual(sorted(set(pages) - {"index.md"} - set(nav)), [])  # each assembled page is in the menu
 
@@ -544,6 +544,36 @@ class ConfTest(unittest.TestCase):
         conf = self.conf
         return assemble(DOCS, os.path.abspath(os.path.join(DOCS, conf["archivis_root"])), conf["archivis_repo"],
                         conf["archivis_branch"], conf["archivis_guides"], conf["archivis_left_out"])
+
+    def test_the_security_policy_is_a_page(self):
+        # SECURITY.md is Archivis's own policy: the site has it, in the menu, and the page on how
+        # the site is made lists it with the other guides
+        conf = self.conf
+        site, pages = self.real()
+        self.assertIn("SECURITY.md", conf["archivis_guides"])
+        self.assertEqual(site.where[("SECURITY.md", "security-policy")][0], "project/security.md")
+        self.assertIn("## Reporting a vulnerability", pages["project/security.md"])
+        # its links into DEPLOY.md lead to the pages those sections are on
+        self.assertIn("(../using/accounts.md#accounts)", pages["project/security.md"])
+        nav = [d for _, docs in conf["archivis_nav"] for d in docs]
+        self.assertIn("project/security", nav)
+        with open(os.path.join(DOCS, "project", "these-pages.md"), encoding="utf-8") as f:
+            these = f.read()
+        for guide in conf["archivis_guides"]:
+            self.assertIn(f"`{guide}`", these.split("## Previewing")[0], f"these-pages.md does not name {guide}")
+        self.assertNotIn("until it is Archivis's own policy", these)
+
+    def test_the_guide_lists_every_section_at_its_top(self):
+        # DEPLOY.md opens with a list of its sections: each "##" section is in it, in order
+        site, _ = self.real()
+        deploy = site.source("DEPLOY.md")
+        sections = [h.slug for h in deploy.headings if h.level == 2]
+        first = min(h.line for h in deploy.headings if h.level == 2)
+        with open(os.path.join(DOCS, "..", "DEPLOY.md"), encoding="utf-8") as f:
+            opening = "".join(f.readlines()[:first])
+        listed = re.findall(r"^\* \[[^\]]+\]\(#([^)]+)\)$", opening, re.M)
+        self.assertGreater(len(sections), 8)
+        self.assertEqual(listed, sections)
 
     def test_the_install_page_starts_with_the_clone(self):
         # README.md's Install is read on GitHub, in the clone; the site's reader has none yet
