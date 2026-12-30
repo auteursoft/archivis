@@ -153,7 +153,16 @@ func (s *Server) matchCards(cs []albumCard, f store.Filter, bySort bool, fail fu
 		}
 	}
 	if bySort {
-		sort.SliceStable(out, func(i, j int) bool { return less(*out[i].Cover, *out[j].Cover) })
+		// under a profile's sort the covers are compared by its scores of them
+		ids := make([]int64, len(out))
+		for i, c := range out {
+			ids[i] = c.Cover.ID
+		}
+		less, err := catalog.SortLess(s.cat.Store, f.Sort, ids)
+		fail(err)
+		if err == nil {
+			sort.SliceStable(out, func(i, j int) bool { return less(*out[i].Cover, *out[j].Cover) })
+		}
 	}
 	return out
 }

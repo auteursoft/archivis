@@ -271,6 +271,10 @@ func (f Filter) order() string {
 }
 
 func (f Filter) orderBy() string {
+	if key, ok := profileKey(f.Sort); ok {
+		// a profile's score: as "aesthetic", the unscored (NULL) last
+		return " ORDER BY " + key + " DESC"
+	}
 	switch f.Sort {
 	case "technical":
 		return " ORDER BY technical DESC"
@@ -307,10 +311,13 @@ func (s *Store) Browse(f Filter) ([]Photo, int, error) {
 // total stays the count of every matching photo: counting what stacking
 // leaves would take a full scan.
 func (s *Store) BrowsePage(f Filter) ([]Photo, int, bool, error) {
+	var err error
+	if f.Sort, err = s.KnownSort(f.Sort); err != nil {
+		return nil, 0, false, err
+	}
 	where, args := f.where()
 	total := -1
 	if !f.SkipCount {
-		var err error
 		if total, err = s.FilterCount(f); err != nil {
 			return nil, 0, false, err
 		}

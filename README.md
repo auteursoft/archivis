@@ -152,6 +152,8 @@ archivis people rename "Alice" "Alice Smith"
 archivis people merge "Alice Smith" "A. Smith"      # fold the second into the first
 archivis people delete "Unknown 3"                  # its faces become unlabelled
 archivis aesthetic train   # learn your taste from ratings given in the web UI
+archivis aesthetic train --profile photojournalism   # the same for one aesthetic profile (DEPLOY.md, Profiles)
+archivis list --sort aesthetic:photojournalism --limit 50   # the photos by that profile's score
 archivis aesthetic models  # every aesthetic model used, and the current blend
 archivis models            # what learns from your feedback, and how to refine it (also the Models page)
 archivis retag          # after editing ~/.archivis/categories.txt

@@ -1096,14 +1096,14 @@ func TestSearchPageMore(t *testing.T) {
 		return out
 	}
 	f := store.Filter{Limit: 120}
-	if page, more := searchPage(hits(120), f); len(page) != 120 || more {
+	if page, more, _ := searchPage(nil, hits(120), f); len(page) != 120 || more {
 		t.Fatalf("exactly a page: %d, more %v", len(page), more)
 	}
-	if page, more := searchPage(hits(121), f); len(page) != 120 || !more || page[119].ID != 120 {
+	if page, more, _ := searchPage(nil, hits(121), f); len(page) != 120 || !more || page[119].ID != 120 {
 		t.Fatalf("a page and one: %d, more %v", len(page), more)
 	}
 	f.Offset = 120
-	if page, more := searchPage(hits(200), f); len(page) != 80 || more || page[0].ID != 121 {
+	if page, more, _ := searchPage(nil, hits(200), f); len(page) != 80 || more || page[0].ID != 121 {
 		t.Fatalf("second page: %d, more %v", len(page), more)
 	}
 }

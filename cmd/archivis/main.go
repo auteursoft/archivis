@@ -793,7 +793,7 @@ func filterFlags(fs *flag.FlagSet) *store.Filter {
 	fs.IntVar(&f.Year, "year", 0, "year taken")
 	fs.IntVar(&f.YearFrom, "year-from", 0, "taken in this year or later")
 	fs.IntVar(&f.YearTo, "year-to", 0, "taken in this year or earlier")
-	fs.StringVar(&f.Sort, "sort", "overall", "overall|technical|aesthetic|sharpness|newest|oldest|colorful|faces|worst|path")
+	fs.StringVar(&f.Sort, "sort", "overall", "overall|technical|aesthetic|aesthetic:PROFILE|sharpness|newest|oldest|colorful|faces|worst|path (aesthetic:PROFILE: by an aesthetic profile's score; archivis aesthetic profiles lists them)")
 	fs.IntVar(&f.Limit, "limit", 100, "maximum results (0 = all)")
 	return f
 }
@@ -814,6 +814,33 @@ func useSet(st *store.Store, f *store.Filter, ref string) error {
 	}
 	f.Set = x.ID
 	return nil
+}
+
+// profileSort refuses --sort aesthetic:PROFILE for a profile there is
+// none of, with the ones there are.
+func profileSort(st *store.Store, f *store.Filter) error {
+	name, ok := strings.CutPrefix(f.Sort, "aesthetic:")
+	if !ok {
+		return nil
+	}
+	if in, ok := store.SortProfile(f.Sort); ok {
+		p, err := st.Profile(in)
+		if err != nil || p != nil {
+			return err
+		}
+	}
+	ps, err := st.Profiles()
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, p := range ps {
+		names = append(names, p.Name)
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("--sort aesthetic:%s: %w %q, and none has been added (archivis aesthetic profile add NAME)", name, store.ErrNoProfile, name)
+	}
+	return fmt.Errorf("--sort aesthetic:%s: %w %q (there are: %s)", name, store.ErrNoProfile, name, strings.Join(names, ", "))
 }
 
 func personFilter(cat *catalog.Catalog, name string, f *store.Filter) error {
@@ -856,6 +883,9 @@ func runSearch(g *globals, args []string) error {
 	if err := personFilter(cat, *person, f); err != nil {
 		return err
 	}
+	if err := profileSort(cat.Store, f); err != nil {
+		return err
+	}
 	if f.Limit <= 0 {
 		f.Limit = math.MaxInt32 // --limit 0: everything
 	}
@@ -878,7 +908,9 @@ func runSearch(g *globals, args []string) error {
 		if err != nil {
 			return err
 		}
-		catalog.SortHits(ph, explicitSort(fs, f))
+		if err := catalog.SortHits(cat.Store, ph, explicitSort(fs, f)); err != nil {
+			return err
+		}
 		return printPhotos(ph, *format)
 	case *likeImg != "":
 		q, err := cat.AnalyzeQueryFile(*likeImg)
@@ -889,14 +921,18 @@ func runSearch(g *globals, args []string) error {
 		if err != nil {
 			return err
 		}
-		catalog.SortHits(hits, explicitSort(fs, f))
+		if err := catalog.SortHits(cat.Store, hits, explicitSort(fs, f)); err != nil {
+			return err
+		}
 		return printPhotos(hits, *format)
 	default:
 		hits, err := cat.SearchText(text, *f, f.Limit)
 		if err != nil {
 			return err
 		}
-		catalog.SortHits(hits, explicitSort(fs, f))
+		if err := catalog.SortHits(cat.Store, hits, explicitSort(fs, f)); err != nil {
+			return err
+		}
 		return printPhotos(hits, *format)
 	}
 }
@@ -915,6 +951,9 @@ func runList(g *globals, args []string) error {
 	}
 	defer cat.Close()
 	if err := personFilter(cat, *person, f); err != nil {
+		return err
+	}
+	if err := profileSort(cat.Store, f); err != nil {
 		return err
 	}
 	if err := useSet(cat.Store, f, *set); err != nil {
@@ -968,6 +1007,9 @@ func runExport(g *globals, args []string) error {
 	if err := personFilter(cat, *person, f); err != nil {
 		return err
 	}
+	if err := profileSort(cat.Store, f); err != nil {
+		return err
+	}
 	if err := useSet(cat.Store, f, *set); err != nil {
 		return err
 	}
@@ -981,7 +1023,9 @@ func runExport(g *globals, args []string) error {
 		if err != nil {
 			return err
 		}
-		catalog.SortHits(hits, explicitSort(fs, f))
+		if err := catalog.SortHits(cat.Store, hits, explicitSort(fs, f)); err != nil {
+			return err
+		}
 		for _, h := range hits {
 			ps = append(ps, h.Photo)
 		}

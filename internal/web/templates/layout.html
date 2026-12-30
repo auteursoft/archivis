@@ -154,8 +154,8 @@
   {{with $p.iphone}}<input type="hidden" name="iphone" value="{{.}}">{{end}}
   {{with $p.asort}}<input type="hidden" name="asort" value="{{.}}">{{end}}
   {{with $p.lf}}<input type="hidden" name="lf" value="{{.}}">{{end}}
-  {{/* the menu and its help are one list (sortChoices): Best match on a search, the albums' own order on the album list */}}
-  {{$sort := index $p "sort"}}{{$choices := sortChoices (ne $.Query "") (ne (index $p "albumlist") "")}}
+  {{/* the menu and its help are one list (sortChoices): Best match on a search, the albums' own order on the album list, and a sort for each aesthetic profile */}}
+  {{$sort := index $p "sort"}}{{$choices := sortChoices (ne $.Query "") (ne (index $p "albumlist") "") $.Profiles}}
   <label>Sort
     <select name="sort">
       {{range $choices}}<option value="{{.Value}}" {{if or (eq $sort .Value) (and (eq .Value "relevance") (eq $sort ""))}}selected{{end}}>{{.Label}}</option>

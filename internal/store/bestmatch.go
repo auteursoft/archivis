@@ -23,10 +23,17 @@ const walkShare = 200
 // any), keeping each group's best: one pass, as counting the matches for
 // the Photos page takes. That pass is done in SQL, unless the groups nest
 // (a photo in two of them), when it is done here with less.
+//
+// Under a profile's sort (ProfileSort) the photos are compared by that
+// profile's score, which a Photo does not carry: less is not used.
 func (s *Store) BestMatches(f Filter, groups [][]string, sizes []int, less func(a, b Photo) bool) ([]*Photo, error) {
 	out := make([]*Photo, len(groups))
 	if len(groups) == 0 {
 		return out, nil
+	}
+	var err error
+	if f.Sort, err = s.KnownSort(f.Sort); err != nil {
+		return nil, err
 	}
 	smallest, sum := math.MaxInt, 0
 	for _, n := range sizes {
@@ -216,6 +223,9 @@ func compound(sort string) bool {
 // bestByScan and the Photos page's comparator count it (no aesthetic score:
 // below any, as it sorts last), so it is never left out.
 func bestKey(sort string) (expr string, max bool) {
+	if key, ok := profileKey(sort); ok {
+		return "COALESCE(" + key + ", -1)", true // as "aesthetic": the unscored below any
+	}
 	switch sort {
 	case "worst":
 		return "COALESCE(overall, 0)", false
@@ -340,7 +350,16 @@ func (s *Store) bestByScan(f Filter, groups [][]string, less func(a, b Photo) bo
 		}
 	}
 	where, args := g.where()
-	rows, err := s.DB.Query(`SELECT id, path, COALESCE(overall, 0), COALESCE(technical, 0), aesthetic, COALESCE(focus_score, 0), COALESCE(sharpness, 0),
+	aesthetic := "aesthetic"
+	if key, ok := profileKey(f.Sort); ok {
+		// a profile's sort: its score is read in the general one's place,
+		// and compared as that one is (the unscored below any)
+		aesthetic = key
+		less = func(a, b Photo) bool {
+			return a.Aesthetic.Valid && (!b.Aesthetic.Valid || a.Aesthetic.Float64 > b.Aesthetic.Float64)
+		}
+	}
+	rows, err := s.DB.Query(`SELECT id, path, COALESCE(overall, 0), COALESCE(technical, 0), `+aesthetic+`, COALESCE(focus_score, 0), COALESCE(sharpness, 0),
 		taken_at, COALESCE(colorfulness, 0), face_count FROM photos`+where, args...)
 	if err != nil {
 		return nil, err

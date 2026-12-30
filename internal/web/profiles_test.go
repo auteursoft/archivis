@@ -185,8 +185,15 @@ func TestModelsProfiles(t *testing.T) {
 	page := b.do("GET", "/admin/models?profile="+pj, nil).Body.String()
 	mustContain(t, "a new profile's page", page, "Aesthetic score: Photojournalism", "0 photos judged",
 		`name="profile" value="photojournalism"`, `name="on_`+ml.BuiltinAestheticID+`" value="1" aria-label="`+ml.BuiltinAestheticID+` in the blend" checked`)
-	if strings.Contains(page, `action="/admin/models/train"`) {
-		t.Error("a profile's page offers to train the general model")
+	// what its page evaluates, trains, checks and blends is the profile's, never the general taste's
+	forms := regexp.MustCompile(`(?s)<form method="post" action="/admin/models/(evaluate|train|check|blend)"[^>]*>(.*?)</form>`).FindAllStringSubmatch(page, -1)
+	if len(forms) != 4 {
+		t.Fatalf("a profile's page has %d of the forms to evaluate, train, check and blend", len(forms))
+	}
+	for _, f := range forms {
+		if !strings.Contains(f[2], `name="profile" value="photojournalism"`) {
+			t.Errorf("a profile's page offers to %s for the general taste", f[1])
+		}
 	}
 	if rec := b.do("GET", "/admin/models?profile=fashion", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("the page of a profile never added: %d", rec.Code)
