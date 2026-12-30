@@ -279,4 +279,79 @@
     })
   );
 
+  // help markers (beside Sort; for the badges on cards). Each is a
+  // disclosure: a marker and the text it opens, which has links to follow.
+  // The stylesheet shows the text on hover and on keyboard focus, so it
+  // works without this script. Here a tap or click opens it too and a
+  // second one closes it, as do Escape and a click elsewhere; the marker
+  // says whether the text is open (aria-expanded); and closing it from the
+  // keyboard leaves the focus on the marker (.shut keeps the text closed
+  // while it has the focus).
+  const helps = []; // each help's own way to say on its marker whether it is open
+  document.querySelectorAll(".help").forEach((h) => {
+    const mark = h.querySelector(".helpmark");
+    if (!mark) return;
+    const shown = () =>
+      !h.classList.contains("shut") && (h.classList.contains("open") || h.matches(":hover") || h.matches(":focus-within"));
+    const sync = () => mark.setAttribute("aria-expanded", shown() ? "true" : "false");
+    const open = () => {
+      h.classList.remove("shut");
+      h.classList.add("open");
+      sync();
+    };
+    // shut: closed though the pointer is over it or it has the focus, until
+    // the pointer comes back or the focus leaves. The focus stays on (or
+    // comes back to) the marker.
+    const shut = () => {
+      h.classList.remove("open");
+      h.classList.add("shut");
+      if (h.contains(document.activeElement) && document.activeElement !== mark) mark.focus();
+      sync();
+    };
+    // a tap or click opens it and a second one closes it, also with the
+    // pointer still over it (a touch screen keeps "hovering" after a tap)
+    mark.addEventListener("click", () => {
+      if (h.classList.contains("open")) shut();
+      else open();
+    });
+    mark.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (shown()) shut();
+        else open();
+      }
+    });
+    h.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && shown()) shut();
+    });
+    // coming back to it opens it again; what the stylesheet shows and
+    // hides by itself is told on the marker once the move is over
+    h.addEventListener("mouseenter", () => {
+      h.classList.remove("shut");
+      sync();
+    });
+    h.addEventListener("mouseleave", sync);
+    h.addEventListener("focusin", sync);
+    h.addEventListener("focusout", (e) => {
+      if (!h.contains(e.relatedTarget)) {
+        h.classList.remove("shut");
+        if (e.relatedTarget) h.classList.remove("open"); // the focus went on to something else
+      }
+      setTimeout(sync, 0);
+    });
+    helps.push({ h, sync, shut });
+    sync();
+  });
+  // a click elsewhere closes one that was opened. If the focus stays in it
+  // (on its marker, or on a link of the text), it is shut until the focus
+  // leaves, with the focus on the marker: never on a link that no longer
+  // shows
+  document.addEventListener("click", (e) => {
+    helps.forEach(({ h, sync, shut }) => {
+      if (h.contains(e.target)) return;
+      if (h.contains(document.activeElement)) return shut();
+      h.classList.remove("open");
+      sync();
+    });
+  });
 })();

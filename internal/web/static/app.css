@@ -35,6 +35,26 @@ input[type=search], input[type=text], input[type=number], input:not([type]), sel
 .filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
 .filters label { display: flex; flex-direction: column; font-size: 11px; color: var(--muted); gap: 3px; }
 .filters input[type=number] { width: 5.5em; }
+/* help where the words appear (beside Sort; for the badges on cards): a marker whose text shows on
+   hover and on keyboard focus by these rules alone, and on a tap or click (.open, app.js) */
+.help { position: relative; display: inline-flex; align-self: end; }
+.help.badges { margin-left: auto; }
+.helpmark { display: inline-block; min-width: 24px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 14px; font-size: 12px; font-weight: 700; text-align: center; color: var(--muted); cursor: help; user-select: none; white-space: nowrap; }
+.helpmark:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.helptext { display: none; position: absolute; top: 100%; left: 0; z-index: 20; width: min(30em, 86vw); padding: 10px 12px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); font-size: 13px; line-height: 1.45; }
+.help.badges .helptext { left: auto; right: 0; }
+.help:hover .helptext, .help:focus-within .helptext, .help.open .helptext { display: block; }
+.help.shut .helptext { display: none; }
+.helptext ul { margin: 0; padding-left: 1.1em; }
+.helptext li + li { margin-top: 4px; }
+/* on a narrow screen the text takes the form's width under its marker's line: beside the marker
+   it would run off the screen */
+@media (max-width: 800px) {
+  .filters { position: relative; }
+  .help { position: static; display: block; }
+  .helpmark { vertical-align: top; }
+  .helptext, .help.badges .helptext { top: auto; left: 12px; right: 12px; width: auto; }
+}
 /* Sort shows alone; the filters are under Advanced, which takes the form's width when open */
 .filters .advanced[open] { flex-basis: 100%; }
 .filters .advanced summary { list-style: none; font-size: 13px; user-select: none; }

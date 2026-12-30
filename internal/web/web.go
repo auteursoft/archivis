@@ -421,16 +421,10 @@ var funcs = template.FuncMap{
 		}
 		return time.Unix(t, 0).UTC().Format("2 Jan 2006 15:04")
 	},
-	"scoreClass": func(v float64) string {
-		switch {
-		case v >= 75:
-			return "good"
-		case v >= 50:
-			return "ok"
-		default:
-			return "bad"
-		}
-	},
+	"scoreClass":  scoreClass,
+	"sortChoices": sortChoices,
+	"warnings":    warnings,
+	"badgeHelp":   badgeHelp,
 	"unitClass": func(v float64) string {
 		switch {
 		case v >= 0.75:
