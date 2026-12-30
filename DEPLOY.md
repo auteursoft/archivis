@@ -1224,9 +1224,10 @@ flags (`--min-focus`, `--faces`, `--mono`, `--year-from` and the like;
 
 **The Sort menu** has **Best overall**, **Best technical**, **Most
 aesthetic**, **Sharpest**, **Most colourful**, **Newest**, **Oldest**,
-**Most faces** and **Worst first (cull)**. A search adds **Best match**, and
-the album list **Albums in their order**. On the command line it is
-`--sort`.
+**Most faces** and **Worst first (cull)**. A search adds **Best match**, the
+album list **Albums in their order**, and each aesthetic profile **Most
+aesthetic (its name)** (see [Profiles](#profiles-more-than-one-taste)). On
+the command line it is `--sort`.
 
 ### Stars
 

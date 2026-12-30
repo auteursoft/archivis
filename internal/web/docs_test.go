@@ -76,7 +76,10 @@ func paragraph(t *testing.T, text, start string) string {
 // Sort menu, as the form has them: read from the pages themselves, so a
 // filter or sort added to the form is added to the guide.
 func TestGuideNamesEveryFilterAndSort(t *testing.T) {
-	s, _, _ := newTestServer(t)
+	s, cat, _ := newTestServer(t)
+	if _, err := cat.Store.AddProfile("Photojournalism", "root"); err != nil {
+		t.Fatal(err)
+	}
 	h := s.Handler()
 	page := func(path string) string {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -108,19 +111,23 @@ func TestGuideNamesEveryFilterAndSort(t *testing.T) {
 		}
 	}
 
-	n := 0
+	n, profiles := 0, 0
 	for _, body := range []string{photos, page("/albums")} {
 		sel := regexp.MustCompile(`(?s)<select name="sort">.*?</select>`).FindString(body)
 		for _, m := range regexp.MustCompile(`<option[^>]*>([^<]+)</option>`).FindAllStringSubmatch(sel, -1) {
 			n++
 			label := html.UnescapeString(strings.TrimSpace(m[1]))
+			if label == "Most aesthetic (Photojournalism)" {
+				profiles++
+				label = "Most aesthetic (its name)" // a profile's choice, whatever it is called
+			}
 			if !strings.Contains(sorts, "**"+label+"**") {
 				t.Errorf("the guide's list of sort options does not name %q: %s", label, sorts)
 			}
 		}
 	}
-	if n < 18 {
-		t.Fatalf("found %d sort options on Photos and Albums", n)
+	if n < 20 || profiles != 2 {
+		t.Fatalf("found %d sort options on Photos and Albums, %d of them a profile's", n, profiles)
 	}
 }
 

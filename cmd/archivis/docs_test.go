@@ -64,7 +64,7 @@ func TestUsageNamesEverySubcommand(t *testing.T) {
 	helps := map[string]string{
 		"flags": flagsHelp, "roots": rootsHelp, "people": peopleHelp, "verify": verifyHelp,
 		"users": usersHelp, "meta": metaHelp, "sidecars": sidecarsHelp, "sets": setsHelp,
-		"settings": settingsHelp, "groups": groupsHelp, "quality": qualityHelp,
+		"settings": settingsHelp, "groups": groupsHelp, "quality": qualityHelp, "aesthetic": aestheticHelp,
 	}
 	lines := map[string]string{}
 	for _, l := range strings.Split(usage, "\n") {

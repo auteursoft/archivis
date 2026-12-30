@@ -1,6 +1,6 @@
 # Archivis roadmap
 
-As of December 30, 2026. One pull request is open: [97](https://github.com/auteursoft/archivis/pull/97), for issue 85. What each step means is in its issue.
+As of December 30, 2026. Every pull request so far is merged. What each step means is in its issue.
 
 ## Finished
 
@@ -20,12 +20,9 @@ As of December 30, 2026. One pull request is open: [97](https://github.com/auteu
 - **Finished** December 30: The Sort options and badges explained where they appear ([pull request 94](https://github.com/auteursoft/archivis/pull/94)).
 - **Finished** December 30: Viewer accounts can rate photos ([pull request 95](https://github.com/auteursoft/archivis/pull/95)).
 - **Finished** December 30: The pages tested in Chrome, Firefox and Safari ([pull request 96](https://github.com/auteursoft/archivis/pull/96)).
+- **Finished** December 30: Train a model for a profile, and sort by a profile's score ([pull request 97](https://github.com/auteursoft/archivis/pull/97)).
 
-## Next, in order
-
-1. [Train, validate and sort by profile (issue 85)](https://github.com/auteursoft/archivis/issues/85): in review as [pull request 97](https://github.com/auteursoft/archivis/pull/97).
-
-Alongside:
+## Next
 
 - [Photojournalists’ ratings (issue 84)](https://github.com/auteursoft/archivis/issues/84): waiting on the raters, who now need only viewer accounts.
 

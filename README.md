@@ -21,7 +21,7 @@ everything runs locally, nothing leaves your machine.
   photo, which learns your own taste from ratings you give on photo pages.
   Aesthetic profiles keep more than one taste side by side (a
   photojournalist's and a picture editor's, say), each with its own score
-  for every photo.
+  for every photo, its own trained model and its own choice in the Sort menu.
   Filter ("sharp, well exposed, neutral colour, no heavy
   compression"), see warning badges on thumbnails, and sort
   ("worst first" for culling). The form shows Sort alone, with the filters
