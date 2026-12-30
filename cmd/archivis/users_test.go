@@ -135,3 +135,16 @@ func TestUsersCommand(t *testing.T) {
 		}
 	}
 }
+
+// The command's help says what each role may do as the web interface has
+// it: viewers rate photos too.
+func TestUsersHelpNamesWhatViewersDo(t *testing.T) {
+	for _, want := range []string{"viewer browses, searches and rates photos;", "editor also names people and\ndownloads originals;"} {
+		if !strings.Contains(usersHelp, want) {
+			t.Errorf("the users help lacks %q:\n%s", want, usersHelp)
+		}
+	}
+	if strings.Contains(usersHelp, "editor also names people, rates photos") {
+		t.Error("the users help still says rating is an editor's")
+	}
+}
