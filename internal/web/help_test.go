@@ -407,7 +407,7 @@ func TestDeployHelpSaysWhichLinesLink(t *testing.T) {
 	}
 	sentence := para[strings.LastIndex(para[:k], ". ")+1 : k]
 	linked := 0
-	for _, c := range append(sortChoices(true, true), sortChoices(false, false)...) {
+	for _, c := range append(sortChoices(true, true, []store.Profile{{Name: "photojournalism", Title: "Photojournalism"}}), sortChoices(false, false, nil)...) {
 		named := strings.Contains(sentence, c.Label)
 		if c.Anchor == "" && !named {
 			t.Errorf("%q links nowhere, and the guide does not say so: %s", c.Label, sentence)
