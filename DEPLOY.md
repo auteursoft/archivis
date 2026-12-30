@@ -1167,7 +1167,7 @@ under **Advanced**. It opens by itself while any filter is set, so a filter
 at work is never hidden, and says how many are set.
 
 **Help where the words appear.** The **?** beside Sort says in a line each
-what every option of the menu sorts by. **Badges ?** at the end of the form
+what every option of the menu sorts by, an aesthetic profile's among them. **Badges ?** at the end of the form
 says what the marks on photos mean: the number (the overall score) and
 *soft*, *exposure*, *cast* and *JPEG*, with what sets each off. Both open
 on hover, on a tap and on keyboard focus; Escape, a second press or a
@@ -1784,6 +1784,9 @@ archivis aesthetic profile assign pat photojournalism --move   # pat's ratings g
 archivis aesthetic profiles                                    # each profile's blend, judgements and raters
 archivis aesthetic suspects --profile photojournalism          # check that profile's judgements, among themselves
 archivis aesthetic use --profile photojournalism ID[=WEIGHT]...
+archivis aesthetic train --profile photojournalism --dry-run   # how a model fitted to its judgements would do
+archivis aesthetic train --profile photojournalism             # save it; it joins the profile's blend if better
+archivis list --sort aesthetic:photojournalism                 # the photos by that profile's score
 ```
 
 Which profile a judgement belongs to is said in two ways:
@@ -1807,9 +1810,27 @@ leaves a rater out of that profile alone, and `excluded --profile PROFILE`
 lists what is left out of it. A judgement's ID belongs to the taste it was
 given for: `exclude ID --profile PROFILE` leaves one of the profile's out,
 and an ID given for another taste is refused, with the command for it.
-`aesthetic train` fits the general taste's model, from the judgements
-given for the general taste: judgements given for a profile no longer pull
-it.
+
+**Training a profile.** `aesthetic train --profile PROFILE` (or **Train**
+on the profile's Models page) fits a model to the judgements given for
+that profile. It is tested as any trained model is: on judgements held out
+from fitting, against the profile's blend as it stands. It joins the
+profile's blend only if it predicts them clearly better (`--force` adds it
+anyway). Then every photo's score for the profile is worked out again from
+its stored embedding. The general blend and score stay as they are, and
+without `--profile`, `aesthetic train` fits the general taste's model from
+the judgements given for the general taste alone: judgements given for a
+profile no longer pull it. The model is named after the profile
+(`photojournalism-…`), or after the profile and the rater with `--rater`.
+
+**Sorting by a profile.** Each profile adds a choice to the Sort menu,
+after Most aesthetic: **Most aesthetic (Photojournalism)** lists photos by
+that profile's score, highest first, on Photos, Albums, Bursts, Duplicates
+and set pages and in a search. A photo the profile has no score for (one
+without an embedding) comes last. On the command line it is `--sort
+aesthetic:PROFILE` for `list`, `search` and `export`. Until a profile's
+blend is changed or a model is trained for it, its order is the general
+one's.
 
 `profile add` waits for a running index, as `use` does. `profile remove
 NAME` removes a profile no judgement was given for; one with judgements
@@ -1830,8 +1851,9 @@ which do not, and does the above from the browser.
   - **Profiles**: add one, say whose ratings are given for it (and move
     there the ones they gave until now), and remove one no judgement was
     given for. With profiles, links at the top of this part switch it
-    between the general taste and each profile: the blend, the feedback,
-    the check and what is left out are then that profile's own.
+    between the general taste and each profile: the blend, Evaluate and
+    Train, the feedback, the check and what is left out are then that
+    profile's own.
 - **People**, whose auto-labelling learns from faces named by hand:
   - how many faces are named and how many are labelled automatically;
   - the two match settings: how alike a face must be (45% by default),

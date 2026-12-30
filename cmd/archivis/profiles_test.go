@@ -86,7 +86,9 @@ func TestAestheticProfiles(t *testing.T) {
 		t.Fatalf("models summary: %v\n%s", err, out)
 	}
 	// leaving out, per profile
-	mustAesthetic(t, g, "exclude", "--rater", "zed", "--profile", "photojournalism")
+	if out := mustAesthetic(t, g, "exclude", "--rater", "zed", "--profile", "photojournalism"); !strings.Contains(out, "(archivis aesthetic train --profile photojournalism)") {
+		t.Fatalf("exclude --rater --profile does not say how the profile's model follows:\n%s", out)
+	}
 	if out := mustAesthetic(t, g, "excluded"); !strings.Contains(out, "nothing is left out") {
 		t.Fatalf("left out of the general taste:\n%s", out)
 	}
@@ -119,18 +121,14 @@ func TestAestheticProfiles(t *testing.T) {
 	if out := mustAesthetic(t, g, "excluded", "--profile", "photojournalism") + mustAesthetic(t, g, "excluded"); strings.Count(out, "nothing is left out") != 2 {
 		t.Fatalf("something was left out by an id of another taste:\n%s", out)
 	}
-	// (it names no command to train with: train fits the general taste's
-	// model, and refuses --profile)
-	if out := mustAesthetic(t, g, "exclude", zedID, "--profile", "photojournalism"); !strings.Contains(out, "excluded 1 judgements given for the profile photojournalism") || strings.Contains(out, "aesthetic train") {
+	// (the profile's own model is what follows it)
+	if out := mustAesthetic(t, g, "exclude", zedID, "--profile", "photojournalism"); !strings.Contains(out, "excluded 1 judgements given for the profile photojournalism") || !strings.Contains(out, "(archivis aesthetic train --profile photojournalism)") {
 		t.Fatalf("exclude ID --profile:\n%s", out)
-	}
-	if _, err := aesthetic(t, g, "train", "--profile", "photojournalism"); err == nil {
-		t.Fatal("train --profile is not refused: the line after exclude ID --profile should name it")
 	}
 	if _, err := aesthetic(t, g, "include", zedID); !errors.Is(err, store.ErrFeedbackProfile) {
 		t.Fatalf("the profile's judgement taken back without --profile: %v", err)
 	}
-	if out := mustAesthetic(t, g, "include", zedID, "--profile", "photojournalism"); !strings.Contains(out, "included 1 judgements given for the profile photojournalism") || strings.Contains(out, "aesthetic train") {
+	if out := mustAesthetic(t, g, "include", zedID, "--profile", "photojournalism"); !strings.Contains(out, "included 1 judgements given for the profile photojournalism") || !strings.Contains(out, "(archivis aesthetic train --profile photojournalism)") {
 		t.Fatalf("include ID --profile:\n%s", out)
 	}
 	// its own blend
@@ -164,9 +162,12 @@ func TestAestheticProfiles(t *testing.T) {
 	if _, err := aesthetic(t, g, "suspects", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgements so far") {
 		t.Fatalf("too few in the profile: %v", err)
 	}
-	// train fits the general taste
-	if _, err := aesthetic(t, g, "train", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "--profile") {
-		t.Fatalf("train --profile: %v", err)
+	// train for the profile needs enough judgements of the profile too
+	if _, err := aesthetic(t, g, "train", "--profile", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgements so far") {
+		t.Fatalf("train --profile with too few: %v", err)
+	}
+	if _, err := aesthetic(t, g, "train", "--profile", "fashion"); err == nil || !strings.Contains(err.Error(), "fashion") {
+		t.Fatalf("training a profile never added: %v", err)
 	}
 	// a profile with judgements stays
 	if _, err := aesthetic(t, g, "profile", "remove", "photojournalism"); err == nil || !strings.Contains(err.Error(), "judgement") {

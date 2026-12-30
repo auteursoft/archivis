@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -51,26 +50,25 @@ own judgements:
                                   unless they choose another when rating;
                                   --move takes there the ones they gave for
                                   the profile they rated for until now
-  --profile NAME                  models, use, suspects, exclude, include and
-                                  excluded then work on that profile (default:
-                                  the general taste); an ID given for another
-                                  taste is refused; train fits the general
-                                  taste's model
+  --profile NAME                  models, train, use, suspects, exclude,
+                                  include and excluded then work on that
+                                  profile (default: the general taste); an ID
+                                  given for another taste is refused; train
+                                  fits a model to the judgements given for the
+                                  profile and adds it to the profile's blend
+                                  if it predicts them better
 Also on the web interface's Models page.`)
 	rater := fs.String("rater", "", "train: use only this rater's judgements (default: everyone's); exclude, include: every judgement of this rater")
-	name := fs.String("name", "", "train: name of the new model (default: the rater, or \"user\")")
+	name := fs.String("name", "", "train: name of the new model (default: the rater, or \"user\"; with --profile, the profile and the rater)")
 	minN := fs.Int("min", 20, "train: minimum number of judgements")
 	dry := fs.Bool("dry-run", false, "train: evaluate and report, but do not save the model")
 	force := fs.Bool("force", false, "train: add the model to the blend even if it is not better")
-	profile := fs.String("profile", "", "models, use, suspects, exclude, include, excluded: the aesthetic profile to work on (default: the general taste)")
+	profile := fs.String("profile", "", "models, train, use, suspects, exclude, include, excluded: the aesthetic profile to work on (default: the general taste)")
 	move := fs.Bool("move", false, "profile assign: also move the ratings the rater gave until now")
 	g.register(fs)
 	pos := parseInterleaved(fs, args)
 	if len(pos) == 0 {
 		pos = []string{"models"}
-	}
-	if pos[0] == "train" && *profile != "" {
-		return fmt.Errorf("aesthetic train fits the general taste's model: --profile is for models, use, suspects, exclude, include and excluded")
 	}
 	// The database alone: these commands need no vector index.
 	if err := os.MkdirAll(g.data, 0o755); err != nil {
@@ -131,23 +129,19 @@ Also on the web interface's Models page.`)
 		return runProfile(st, pos[1:], *move)
 	case "train":
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: aesthetic train [--rater NAME] [--name NAME] [--dry-run] [--force]")
+			return fmt.Errorf("usage: aesthetic train [--profile NAME] [--rater NAME] [--name NAME] [--dry-run] [--force]")
 		}
-		fb, embs, err := st.LatestFeedback(*rater)
+		// the profile's own judgements, from its own blend
+		res, err := indexer.TrainProfile(st, in, *rater, indexer.TrainOptions{Name: *name, MinSamples: *minN})
 		if err != nil {
 			return err
 		}
-		active, err := indexer.ActiveAesthetics(st)
-		if err != nil {
-			return err
+		given := ""
+		if in != "" {
+			given = " given for the profile " + in
 		}
-		res, err := indexer.TrainAesthetic(indexer.FeedbackSamples(fb, embs), active,
-			indexer.TrainOptions{Name: cmp.Or(*name, *rater, "user"), MinSamples: *minN})
-		if err != nil {
-			return err
-		}
-		fmt.Printf("trained %s on %d judgements (%d ratings, %d verdicts), λ=%g\n",
-			res.Model.ID, res.Samples, res.Ratings, res.Samples-res.Ratings, res.Lambda)
+		fmt.Printf("trained %s on %d judgements%s (%d ratings, %d verdicts), λ=%g\n",
+			res.Model.ID, res.Samples, given, res.Ratings, res.Samples-res.Ratings, res.Lambda)
 		fmt.Printf("on judgements held out from fitting:\n")
 		fmt.Printf("  %-28s error %.2f points%s\n", "current blend", res.PriorRMSE, rho(res.PriorRho))
 		fmt.Printf("  %-28s error %.2f points%s\n", "new model", res.RMSE, rho(res.Rho))
@@ -159,16 +153,20 @@ Also on the web interface's Models page.`)
 			fmt.Println("dry run: nothing saved")
 			return nil
 		case res.Better || *force:
-			if err := indexer.SaveTrained(st, res, true); err != nil {
+			if err := indexer.SaveTrainedFor(st, in, res, true); err != nil {
 				return err
+			}
+			if in != "" {
+				fmt.Printf("saved and added to the blend of the profile %s; its scores updated (%s)\n", in, weightsText(res.Weights))
+				break
 			}
 			fmt.Printf("saved and added to the blend; aesthetic scores updated (%s)\n", weightsText(res.Weights))
 		default:
-			if err := indexer.SaveTrained(st, res, false); err != nil {
+			if err := indexer.SaveTrainedFor(st, in, res, false); err != nil {
 				return err
 			}
 			fmt.Println("saved but not added to the blend: it is not clearly better yet (more judgements help;",
-				"--force adds it anyway, or `aesthetic use` later)")
+				"--force adds it anyway, or `aesthetic use"+also+"` later)")
 		}
 		return nil
 	case "use":
@@ -252,7 +250,7 @@ Also on the web interface's Models page.`)
 				return err
 			}
 			if in != "" {
-				fmt.Printf("%sd every judgement %s gave for the profile %s\n", pos[0], *rater, in)
+				fmt.Printf("%sd every judgement %s gave for the profile %s; train again for its model to follow (archivis aesthetic train%s)\n", pos[0], *rater, in, also)
 				return nil
 			}
 			fmt.Printf("%sd every judgement of %s; train again for the model to follow (archivis aesthetic train)\n", pos[0], *rater)
@@ -296,9 +294,7 @@ Also on the web interface's Models page.`)
 			return err
 		}
 		if in != "" {
-			// no model is trained from a profile's judgements: they are
-			// compared with each other (aesthetic suspects --profile)
-			fmt.Printf("%sd %d judgements given for the profile %s\n", pos[0], n, in)
+			fmt.Printf("%sd %d judgements given for the profile %s; train again for its model to follow (archivis aesthetic train%s)\n", pos[0], n, in, also)
 			return nil
 		}
 		fmt.Printf("%sd %d judgements; train again for the model to follow (archivis aesthetic train)\n", pos[0], n)

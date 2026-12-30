@@ -1263,6 +1263,13 @@ func (s *Store) GroupMembers(kind int, id int64) ([]Photo, error) {
 // groupSort maps a sort name to the photo_groups column and direction a
 // page of groups is ordered by (ties: newer group id first).
 func groupSort(name string) string {
+	if profile, ok := SortProfile(name); ok {
+		// a profile's sort: by the best of its scores of the members (no
+		// column records it, so it is worked out for each group); groups
+		// none of whose members it scored come last. It holds no comma:
+		// qualify splits the order at them.
+		return `(SELECT MAX(s.score) FROM json_each(members) AS m JOIN profile_scores AS s ON s.photo_id = m.value AND s.profile = '` + profile + `') DESC`
+	}
 	switch name {
 	case "worst":
 		return "min_overall ASC"
@@ -1307,10 +1314,13 @@ func (s *Store) GroupPage(kind int, f Filter, minSize int, summary bool) ([]Grou
 	var info GroupPageInfo
 	limit := max(1, f.Limit)
 	offset := max(0, f.Offset)
+	var err error
+	if f.Sort, err = s.KnownSort(f.Sort); err != nil {
+		return nil, info, err
+	}
 	order := groupSort(f.Sort) + ", id DESC"
 	where, args := f.where()
 	var ids []int64
-	var err error
 	switch {
 	case where == "":
 		ids, err = s.groupIDs(`SELECT id FROM photo_groups WHERE kind = ? AND size >= ? ORDER BY `+order+` LIMIT ? OFFSET ?`,
@@ -1417,7 +1427,11 @@ func (s *Store) orderGroups(kind, minSize int, ids []int64, order string, n int)
 func qualify(order, prefix string) string {
 	parts := strings.Split(order, ",")
 	for i, p := range parts {
-		parts[i] = prefix + strings.TrimSpace(p)
+		p = strings.TrimSpace(p)
+		if !strings.HasPrefix(p, "(") { // an expression of its own (a profile's sort) names the groups' columns only
+			p = prefix + p
+		}
+		parts[i] = p
 	}
 	return strings.Join(parts, ", ")
 }

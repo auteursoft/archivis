@@ -476,6 +476,8 @@ type page struct {
 	Keywords []store.KeywordCount
 	Params   map[string]string
 	Years    []int // years with photos, for the filter form's year pickers
+	// the aesthetic profiles, for the filter form's Sort menu
+	Profiles []store.Profile
 
 	User    *store.User // signed in; nil without accounts
 	CanEdit bool        // may change labels, rate and download originals
@@ -711,6 +713,7 @@ func (s *Server) filterForm(r *http.Request, p *page, action string) {
 	p.Tags, _ = s.cat.Store.TagCounts()
 	p.Keywords, _ = s.cat.Store.KeywordCounts(200)
 	p.Years = s.yearList()
+	p.Profiles, _ = s.cat.Store.Profiles()
 }
 
 // yearList is the list of years with photos, re-read when photos have
@@ -775,7 +778,10 @@ func (s *Server) browse(r *http.Request, p *page, f store.Filter, text, path str
 		if err != nil {
 			p.Error = err.Error()
 		} else {
-			d.Photos, d.HasMore = searchPage(hits, f)
+			d.Photos, d.HasMore, err = searchPage(s.cat.Store, hits, f)
+			if err != nil {
+				p.Error = err.Error()
+			}
 			d.Total = len(d.Photos)
 		}
 	} else {
@@ -811,15 +817,19 @@ func (s *Server) browse(r *http.Request, p *page, f store.Filter, text, path str
 // searchPage cuts page f out of the best hits of a search, fetched one
 // past the page (offset+limit+1, best first): the extra hit, if there is
 // one, only says that another page follows.
-func searchPage(hits []catalog.PhotoHit, f store.Filter) ([]catalog.PhotoHit, bool) {
+// st is read only for a profile's sort (catalog.SortHits).
+func searchPage(st *store.Store, hits []catalog.PhotoHit, f store.Filter) ([]catalog.PhotoHit, bool, error) {
 	want := f.Offset + f.Limit
 	more := len(hits) > want
 	hits = hits[:min(len(hits), want)]
-	catalog.SortHits(hits, f.Sort) // "Best match" (relevance) unless another order is chosen
-	if f.Offset >= len(hits) {
-		return nil, more
+	// "Best match" (relevance) unless another order is chosen
+	if err := catalog.SortHits(st, hits, f.Sort); err != nil {
+		return nil, more, err
 	}
-	return hits[f.Offset:], more
+	if f.Offset >= len(hits) {
+		return nil, more, nil
+	}
+	return hits[f.Offset:], more, nil
 }
 
 // searchStacked returns the best n hits for a text search; with stacking,

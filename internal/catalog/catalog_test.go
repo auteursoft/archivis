@@ -443,7 +443,9 @@ func TestSortHits(t *testing.T) {
 	base := []PhotoHit{mk("/b", 200, 50), mk("/a", 0, 90), mk("/c", 100, 70)} // relevance order
 	order := func(by string) string {
 		h := append([]PhotoHit(nil), base...)
-		SortHits(h, by)
+		if err := SortHits(nil, h, by); err != nil { // the browse orders need no catalogue
+			t.Fatal(err)
+		}
 		var s string
 		for _, x := range h {
 			s += x.Path
@@ -654,5 +656,75 @@ func TestOpenLoadsProfileBlends(t *testing.T) {
 	ps := c.Eng.Profiles
 	if len(ps) != 1 || ps[0].Name != "photojournalism" || len(ps[0].Models) != 1 || ps[0].Models[0].ID != ml.BuiltinAestheticID {
 		t.Fatalf("profiles loaded: %+v", ps)
+	}
+}
+
+// Search results sorted by a profile go by that profile's score of each,
+// highest first, the unscored last; album cards compare their covers the
+// same way (SortLess). A profile there is none of sorts by overall score.
+func TestSortHitsByProfile(t *testing.T) {
+	c, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Store.AddProfile("Photojournalism", "root"); err != nil {
+		t.Fatal(err)
+	}
+	var rs []*store.Result
+	for i, x := range []struct {
+		path             string
+		overall, profile float64
+	}{{"/b", 50, 2}, {"/a", 90, 7}, {"/c", 70, -1}, {"/d", 10, 9}} {
+		r := &store.Result{Photo: store.Photo{Path: x.path, Size: 1, MTime: 1, Fingerprint: fmt.Sprint(i), Overall: x.overall,
+			Aesthetic: sql.NullFloat64{Float64: x.overall / 10, Valid: true}, Version: store.SchemaVersion}}
+		if x.profile >= 0 {
+			r.ProfileScores = map[string]float64{"photojournalism": x.profile}
+		}
+		rs = append(rs, r)
+	}
+	if err := c.Store.Save(rs); err != nil {
+		t.Fatal(err)
+	}
+	var base []PhotoHit // relevance order: as saved
+	var ids []int64
+	for _, r := range rs {
+		p, err := c.Store.Photo(r.Photo.ID)
+		if err != nil || p == nil {
+			t.Fatal(err)
+		}
+		base = append(base, PhotoHit{Photo: *p})
+		ids = append(ids, p.ID)
+	}
+	order := func(by string) string {
+		h := append([]PhotoHit(nil), base...)
+		if err := SortHits(c.Store, h, by); err != nil {
+			t.Fatal(err)
+		}
+		var s string
+		for _, x := range h {
+			s += x.Path
+		}
+		return s
+	}
+	for by, want := range map[string]string{
+		store.ProfileSort("photojournalism"): "/d/a/b/c",
+		"aesthetic":                          "/a/c/b/d",
+		"":                                   "/b/a/c/d",
+		store.ProfileSort("fashion"):         "/a/c/b/d", // none such: by overall
+	} {
+		if got := order(by); got != want {
+			t.Errorf("%q: %s, want %s", by, got, want)
+		}
+	}
+	less, err := SortLess(c.Store, store.ProfileSort("photojournalism"), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, a, unscored := base[3].Photo, base[1].Photo, base[2].Photo; !less(d, a) || less(a, d) || !less(a, unscored) || less(unscored, a) {
+		t.Error("SortLess does not go by the profile's scores")
+	}
+	if less, err := SortLess(c.Store, "newest", nil); err != nil || less == nil {
+		t.Fatalf("a browse order: %v", err)
 	}
 }
