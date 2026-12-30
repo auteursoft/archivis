@@ -14,7 +14,7 @@
   <label>Name <input name="name" required maxlength="64" autocomplete="off"></label>
   <label>Role <select name="role">{{range .Roles}}<option{{if eq . "viewer"}} selected{{end}}>{{.}}</option>{{end}}</select></label>
   <button class="btn primary">Create invitation link</button>
-  <p class="note"><b>viewer</b> browses and searches · <b>editor</b> also names people, rates photos and downloads originals · <b>admin</b> also manages accounts</p>
+  <p class="note"><b>viewer</b> browses, searches and rates photos · <b>editor</b> also names people and downloads originals · <b>admin</b> also manages accounts</p>
 </form>
 
 <table class="users">

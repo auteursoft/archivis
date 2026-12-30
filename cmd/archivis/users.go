@@ -30,7 +30,7 @@ with their own name and password, and --auth / ARCHIVIS_AUTH is no longer used.
   users disable NAME            block sign-in and end all sessions
   users enable NAME
   users signout NAME            end all sessions
-Roles: viewer browses and searches; editor also names people, rates photos and
+Roles: viewer browses, searches and rates photos; editor also names people and
 downloads originals; admin also manages accounts (in the web interface too).`
 
 func runUsers(g *globals, args []string) error {
