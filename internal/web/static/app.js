@@ -315,16 +315,18 @@
       }
       setTimeout(sync, 0);
     });
-    helps.push({ h, sync });
+    helps.push({ h, sync, shut });
     sync();
   });
-  // a click elsewhere closes one that was opened, also if the focus stays
-  // on its marker (then it is shut until the focus leaves)
+  // a click elsewhere closes one that was opened. If the focus stays in it
+  // (on its marker, or on a link of the text), it is shut until the focus
+  // leaves, with the focus on the marker: never on a link that no longer
+  // shows
   document.addEventListener("click", (e) => {
-    helps.forEach(({ h, sync }) => {
+    helps.forEach(({ h, sync, shut }) => {
       if (h.contains(e.target)) return;
+      if (h.contains(document.activeElement)) return shut();
       h.classList.remove("open");
-      if (h.contains(document.activeElement)) h.classList.add("shut");
       sync();
     });
   });

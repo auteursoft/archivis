@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"html"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -376,5 +377,49 @@ func TestHelpScript(t *testing.T) {
 	out, err := exec.Command(node, "testdata/help_script.js", "static/app.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("the help script: %v\n%s", err, out)
+	}
+}
+
+// The guide's paragraph on the help says which lines link to the Scores
+// page as the code has it: the options with nothing measured to explain
+// are named as linking nowhere, and it does not say that every line links.
+func TestDeployHelpSaysWhichLinesLink(t *testing.T) {
+	b, err := os.ReadFile("../../DEPLOY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
+	i := strings.Index(doc, "**Help where the words appear.**")
+	if i < 0 {
+		t.Fatal("DEPLOY.md has no paragraph on the help")
+	}
+	para := doc[i:]
+	if j := strings.Index(para, "\n\n"); j >= 0 {
+		para = para[:j]
+	}
+	para = strings.Join(strings.Fields(para), " ")
+	if strings.Contains(para, "Each line links") {
+		t.Errorf("the guide says every line links: %s", para)
+	}
+	k := strings.Index(para, "link nowhere")
+	if k < 0 {
+		t.Fatalf("the guide does not say which lines link nowhere: %s", para)
+	}
+	sentence := para[strings.LastIndex(para[:k], ". ")+1 : k]
+	linked := 0
+	for _, c := range append(sortChoices(true, true), sortChoices(false, false)...) {
+		named := strings.Contains(sentence, c.Label)
+		if c.Anchor == "" && !named {
+			t.Errorf("%q links nowhere, and the guide does not say so: %s", c.Label, sentence)
+		}
+		if c.Anchor != "" {
+			linked++
+			if named {
+				t.Errorf("%q links to the Scores page, and the guide says it links nowhere: %s", c.Label, sentence)
+			}
+		}
+	}
+	if linked == 0 {
+		t.Fatal("no option links: the test checks nothing")
 	}
 }

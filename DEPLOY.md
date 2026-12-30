@@ -1171,8 +1171,10 @@ what every option of the menu sorts by. **Badges ?** at the end of the form
 says what the marks on photos mean: the number (the overall score) and
 *soft*, *exposure*, *cast* and *JPEG*, with what sets each off. Both open
 on hover, on a tap and on keyboard focus; Escape, a second press or a
-click elsewhere closes them. Each line links to its section of the
-**Scores** page, where there is something measured to explain.
+click elsewhere closes them. A line about something measured (a score,
+focus, colour, faces, each badge) links to its section of the **Scores**
+page. Best match, Albums in their order, Newest and Oldest are explained
+in their line alone and link nowhere.
 
 ### Stars
 
