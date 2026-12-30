@@ -293,7 +293,7 @@ jobs:
         if: matrix.browser == 'safari'
         run: sudo safaridriver --enable
       - name: Browser tests
-        shell: bash
+        shell: bash # -eo pipefail: a failing go test fails the step through tee
         env:
           ARCHIVIS_BROWSER: ${{ matrix.browser }}
         run: |

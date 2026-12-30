@@ -624,6 +624,33 @@ func TestBrowserHelpMouse(t *testing.T) {
 	}
 }
 
+// A click elsewhere that leaves the focus where it was (a script's click
+// stands in for it: a real mouse click moves the focus away first, a tap
+// on some touch screens does not) closes the help and puts the focus on
+// its marker, not on a link that no longer shows.
+func TestBrowserHelpClosedFromOutside(t *testing.T) {
+	p := openBrowser(t, desktop)
+	for _, id := range []string{"sort-help", "badge-help"} {
+		h := p.load(id)
+		out := p.outside()
+		p.must(p.w.click(h.mark, 0, 0))
+		p.expect(h, "a click on the marker", true)
+		_, err := p.w.script("arguments[0].focus()", ref(h.links[0]))
+		p.must(err)
+		p.expectFocus(h, "a script put the focus on the first link", h.links[0], "that link")
+		p.expect(h, "the focus on a link of the text", true)
+		_, err = p.w.script("arguments[0].click()", ref(out))
+		p.must(err)
+		p.expect(h, "a click elsewhere with the focus still on a link", false)
+		p.expectFocus(h, "a click elsewhere with the focus still on a link", h.mark, "the marker")
+		// and it opens again on the next visit
+		p.must(p.w.click(out, 0, 0))
+		p.expect(h, "a real click elsewhere", false)
+		p.must(p.w.hover(h.mark, 0, 0))
+		p.expect(h, "the pointer back on the marker", true)
+	}
+}
+
 // What the browser hands a screen reader for each help: a button with the
 // help's name that controls a group of the same name. (Whether it is open
 // is aria-expanded, which the other tests follow at every step.) What a
