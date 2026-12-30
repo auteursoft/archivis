@@ -402,11 +402,12 @@ var funcs = template.FuncMap{
 		}
 		return out
 	},
-	"f0":    func(v float64) string { return fmt.Sprintf("%.0f", v) },
-	"f1":    func(v float64) string { return fmt.Sprintf("%.1f", v) },
-	"f2":    func(v float64) string { return fmt.Sprintf("%.2f", v) },
-	"f3":    func(v float32) string { return fmt.Sprintf("%.3f", v) },
-	"deref": func(p *int) int { return *p },
+	"filtersSet": filtersSet,
+	"f0":         func(v float64) string { return fmt.Sprintf("%.0f", v) },
+	"f1":         func(v float64) string { return fmt.Sprintf("%.1f", v) },
+	"f2":         func(v float64) string { return fmt.Sprintf("%.2f", v) },
+	"f3":         func(v float32) string { return fmt.Sprintf("%.3f", v) },
+	"deref":      func(p *int) int { return *p },
 	"stars": func(n int) string {
 		return strings.Repeat("★", max(0, min(n, 5))) + strings.Repeat("☆", 5-max(0, min(n, 5)))
 	},
@@ -630,6 +631,40 @@ type browseData struct {
 	// built here: a query string put into the template as text would be
 	// escaped into a single parameter, and the filters lost.
 	Prev, Next template.URL
+}
+
+// advancedFilters are the filter form's fields under Advanced: every one
+// but Sort. Years is one filter with two fields.
+var advancedFilters = []string{"min_overall", "min_focus", "min_exposure", "max_cast", "max_jpeg", "min_aesthetic", "faces", "person",
+	"tag", "starred", "flag", "mono", "copies", "camera", "path", "words", "keyword"}
+
+// filtersSet counts the filters the form shows as set (p: its values, as
+// filterForm made them), for Advanced to open by itself and say so: a
+// filter at work is never hidden. Sort is not one. Source counts when it
+// is not what the page shows anyway (source_default: a set shows memes and
+// screenshots too, and says so).
+func filtersSet(p map[string]string) int {
+	n := 0
+	for _, name := range advancedFilters {
+		if strings.TrimSpace(p[name]) != "" {
+			n++
+		}
+	}
+	if strings.TrimSpace(p["year_from"]) != "" || strings.TrimSpace(p["year_to"]) != "" {
+		n++
+	}
+	// a source the form does not offer is read as its first choice, as the
+	// filter reads it (sourceFilter)
+	source := p["source"]
+	switch source {
+	case "all", "camera", "saved", "memes":
+	default:
+		source = ""
+	}
+	if source != p["source_default"] {
+		n++
+	}
+	return n
 }
 
 // filterForm fills in what the shared filter form shows: the request's
