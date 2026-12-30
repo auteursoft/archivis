@@ -265,6 +265,51 @@ jobs:
           msg=$(grep -E -- '--- FAIL|_test\.go:[0-9]+:|^FAIL|panic:' test.log | head -60 | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
           echo "::error title=camera files (${{ runner.os }})::${msg}"
 
+  # The pages at work in real browsers: Chrome and Firefox as the Linux
+  # runner has them, Safari on the macOS runner. The tests (browser_test.go,
+  # behind the build tag "browser") use the app's own pages with a keyboard,
+  # a mouse and, in Chrome's emulation of a phone, a finger, through each
+  # browser's own driver. They need nothing installed that the runners lack.
+  browsers:
+    name: browsers (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chrome
+            os: ubuntu-latest
+          - browser: firefox
+            os: ubuntu-latest
+          - browser: safari
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Let Safari be driven
+        if: matrix.browser == 'safari'
+        run: sudo safaridriver --enable
+      - name: Browser tests
+        shell: bash # -eo pipefail: a failing go test fails the step through tee
+        env:
+          ARCHIVIS_BROWSER: ${{ matrix.browser }}
+        run: |
+          go test -tags browser -count=1 -v -run 'TestBrowser|TestWebDriverClient' ./internal/web/ 2>&1 | tee test.log
+      - name: Report the browser and failing tests
+        if: always()
+        shell: bash
+        run: |
+          # which browser ran, and the failure lines, as annotations
+          # (readable through the API). A grep that finds nothing is no
+          # failure of this step: a run with nothing to report is the aim.
+          ran=$(grep -m1 -E '_test\.go:[0-9]+: browser: ' test.log | sed 's/.*: browser: //' || true)
+          echo "::notice title=browsers (${{ matrix.browser }})::ran in ${ran:-no browser}"
+          msg=$(grep -E -- '--- (FAIL|SKIP)|_test\.go:[0-9]+:|^FAIL|panic:' test.log | grep -v ': browser: ' | head -60 | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' || true)
+          if [ -n "$msg" ]; then echo "::warning title=browsers (${{ matrix.browser }})::${msg}"; fi
+
   install:
     name: go install
     runs-on: ubuntu-latest
