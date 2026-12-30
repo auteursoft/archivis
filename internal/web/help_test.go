@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"html"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -330,6 +331,39 @@ func TestHelpIsADisclosure(t *testing.T) {
 	}
 }
 
+// On a narrow screen the help's text takes the form's width under its
+// marker's line. Beside the marker, as on a wide screen, the Sort help ran
+// off a phone's screen (seen in Chrome's emulation of one). The rules come
+// after the ones they change, since a media query adds no weight.
+func TestHelpFitsANarrowScreen(t *testing.T) {
+	b, err := staticFS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (a Windows checkout can end the stylesheet's lines its own way)
+	css := strings.ReplaceAll(string(b), "\r\n", "\n")
+	wide := strings.Index(css, ".help.badges .helptext { left: auto; right: 0; }")
+	at := strings.Index(css, "@media (max-width: 800px) {\n  .filters { position: relative; }")
+	if wide < 0 || at < wide {
+		t.Fatalf("no rules for a narrow screen after the wide screen's (wide at %d, narrow at %d)", wide, at)
+	}
+	narrow := css[at:]
+	narrow = narrow[:strings.Index(narrow, "\n}")]
+	for _, want := range []string{
+		// the text is placed in the form, not beside the marker
+		".filters { position: relative; }",
+		".help { position: static; display: block; }",
+		// under the marker's line (where it would be in the flow), the form's width
+		".helptext, .help.badges .helptext { top: auto; left: 12px; right: 12px; width: auto; }",
+		// no room under the marker that is neither marker nor text
+		".helpmark { vertical-align: top; }",
+	} {
+		if !strings.Contains(narrow, want) {
+			t.Errorf("the narrow screen's rules lack %s:\n%s", want, narrow)
+		}
+	}
+}
+
 // The help's script, run against a stand-in page (testdata/help_script.js):
 // hover, keyboard focus, Enter, Space, Escape, a tap, a second tap under
 // the pointer and a click elsewhere each leave the text open or closed as
@@ -343,5 +377,49 @@ func TestHelpScript(t *testing.T) {
 	out, err := exec.Command(node, "testdata/help_script.js", "static/app.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("the help script: %v\n%s", err, out)
+	}
+}
+
+// The guide's paragraph on the help says which lines link to the Scores
+// page as the code has it: the options with nothing measured to explain
+// are named as linking nowhere, and it does not say that every line links.
+func TestDeployHelpSaysWhichLinesLink(t *testing.T) {
+	b, err := os.ReadFile("../../DEPLOY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
+	i := strings.Index(doc, "**Help where the words appear.**")
+	if i < 0 {
+		t.Fatal("DEPLOY.md has no paragraph on the help")
+	}
+	para := doc[i:]
+	if j := strings.Index(para, "\n\n"); j >= 0 {
+		para = para[:j]
+	}
+	para = strings.Join(strings.Fields(para), " ")
+	if strings.Contains(para, "Each line links") {
+		t.Errorf("the guide says every line links: %s", para)
+	}
+	k := strings.Index(para, "link nowhere")
+	if k < 0 {
+		t.Fatalf("the guide does not say which lines link nowhere: %s", para)
+	}
+	sentence := para[strings.LastIndex(para[:k], ". ")+1 : k]
+	linked := 0
+	for _, c := range append(sortChoices(true, true), sortChoices(false, false)...) {
+		named := strings.Contains(sentence, c.Label)
+		if c.Anchor == "" && !named {
+			t.Errorf("%q links nowhere, and the guide does not say so: %s", c.Label, sentence)
+		}
+		if c.Anchor != "" {
+			linked++
+			if named {
+				t.Errorf("%q links to the Scores page, and the guide says it links nowhere: %s", c.Label, sentence)
+			}
+		}
+	}
+	if linked == 0 {
+		t.Fatal("no option links: the test checks nothing")
 	}
 }

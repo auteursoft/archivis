@@ -649,7 +649,15 @@ func filtersSet(p map[string]string) int {
 	if strings.TrimSpace(p["year_from"]) != "" || strings.TrimSpace(p["year_to"]) != "" {
 		n++
 	}
-	if p["source"] != p["source_default"] {
+	// a source the form does not offer is read as its first choice, as the
+	// filter reads it (sourceFilter)
+	source := p["source"]
+	switch source {
+	case "all", "camera", "saved", "memes":
+	default:
+		source = ""
+	}
+	if source != p["source_default"] {
 		n++
 	}
 	return n

@@ -72,6 +72,16 @@ document.listeners.click({ target: other });
 assert.equal(open(), "false", "a click elsewhere closes it while the marker has the focus");
 moveFocus(other); assert.ok(!h.classList.contains("shut"), "ready for the next visit");
 moveFocus(mark); assert.equal(open(), "true"); moveFocus(other);
+// a click elsewhere while a link of the text has the focus (a click that
+// does not move the focus, as on some touch screens): closed, and the
+// focus is on the marker, not left on a link that no longer shows
+mark.fire("click"); assert.equal(open(), "true"); document.activeElement = link;
+document.listeners.click({ target: other });
+assert.equal(open(), "false", "a click elsewhere closes it while a link has the focus");
+assert.equal(document.activeElement, mark, "the focus comes back to the marker from a link that closed");
+assert.ok(h.classList.contains("shut") && !h.classList.contains("open"));
+moveFocus(other); assert.ok(!h.classList.contains("shut"), "ready for the next visit");
+moveFocus(mark); assert.equal(open(), "true"); moveFocus(other);
 // and when only the pointer is over it, a click elsewhere changes nothing
 h.hover = true; h.fire("mouseenter"); document.listeners.click({ target: other }); assert.equal(open(), "true");
 h.hover = false; h.fire("mouseleave");
